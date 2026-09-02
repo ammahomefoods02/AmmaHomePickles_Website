@@ -37,7 +37,13 @@ if not JWT_SECRET:
     raise RuntimeError("JWT_SECRET is missing. Check backend/.env")
 
 app=FastAPI(title="Amma Home Foods API", version="5.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=[FRONTEND_URL, "http://localhost:5173"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=[
+    FRONTEND_URL,
+    "https://ammahomepickles.in",
+    "https://www.ammahomepickles.in",
+    "https://ammahomepickles-website.pages.dev",
+    "http://localhost:5173",
+], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 def now(): return datetime.now(timezone.utc)
 
