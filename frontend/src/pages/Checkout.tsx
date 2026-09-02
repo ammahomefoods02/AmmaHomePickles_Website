@@ -1,0 +1,436 @@
+﻿import { useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import {
+  ArrowLeft,
+  Check,
+  CreditCard,
+  MapPin,
+  ShieldCheck,
+  ShoppingBag,
+  Truck,
+} from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { formatINR } from "../lib/currency";
+import { api } from "../lib/api";
+import { getLastOrder, setLastOrder } from "../lib/storage";
+import type { Address } from "../lib/order";
+
+type CartItem = {
+  product: {
+    _id: string;
+    name: string;
+    images?: string[];
+    variants?: { weight: string; price: number }[];
+  };
+  weight: string;
+  price: number;
+  quantity: number;
+};
+
+export default function Checkout() {
+  const nav = useNavigate();
+
+  const [user, setUser] = useState<any>(null);
+  const [addresses, setAddresses] = useState<Address[]>([]);
+  const [selected, setSelected] = useState("");
+  const [method, setMethod] = useState<"cod" | "razorpay">("razorpay");
+  const [loading, setLoading] = useState(true);
+  const [placing, setPlacing] = useState(false);
+  const [error, setError] = useState("");
+
+  const cart: CartItem[] = JSON.parse(
+    localStorage.getItem("cart") || "[]",
+  );
+
+  const subtotal = useMemo(
+    () => cart.reduce((sum, item) => sum + item.price * item.quantity, 0),
+    [cart],
+  );
+  
+ const [deliverySettings, setDeliverySettings] = useState({
+  enabled: false,
+  charge: 0,
+});
+
+useEffect(() => {
+  api("/delivery-settings")
+    .then((data) => {
+      setDeliverySettings({
+        enabled: Boolean(data?.enabled),
+        charge: Number(data?.charge || 0),
+      });
+    })
+    .catch(() => {
+      setDeliverySettings({
+        enabled: false,
+        charge: 0,
+      });
+    });
+}, []);
+
+const delivery = deliverySettings.enabled
+  ? deliverySettings.charge
+  : 0;
+
+const total = subtotal + delivery;
+
+  useEffect(() => {
+    const token = localStorage.getItem("token");
+
+    if (!token) {
+      nav("/login");
+      return;
+    }
+
+    Promise.all([api("/auth/me"), api("/addresses")])
+      .then(([u, a]) => {
+        setUser(u);
+        setAddresses(a || []);
+
+        const saved = localStorage.getItem("checkoutAddressId");
+
+        if (saved && (a || []).some((x: Address) => x._id === saved)) {
+          setSelected(saved);
+        } else if (a?.[0]) {
+          setSelected(a[0]._id);
+        }
+      })
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [nav]);
+
+  const placeOrder = async () => {
+    setError("");
+
+    if (!cart.length) {
+      setError("Your cart is empty.");
+      nav("/cart");
+      return;
+    }
+
+    if (!selected) {
+      setError("Please select a delivery address.");
+      nav("/delivery");
+      return;
+    }
+
+    try {
+      setPlacing(true);
+
+      const order = await api("/orders", {
+        method: "POST",
+        body: JSON.stringify({
+          items: cart.map((item) => ({
+            product_id: item.product._id,
+            weight: item.weight,
+            quantity: item.quantity,
+            price: item.price,
+          })),
+          address_id: selected,
+          payment_method: method,
+        }),
+      });
+
+     if (method === "cod") {
+  localStorage.setItem("lastOrder", order.order_number);
+
+  // Play success sound only for a successfully created COD order
+  sessionStorage.setItem(`order_success_sound:${order.id}`, "1");
+
+  localStorage.removeItem("cart");
+  localStorage.removeItem("checkoutAddressId");
+
+  nav(`/success/${order.id}`);
+  return;
+} 
+
+      const Razorpay = (window as any).Razorpay;
+
+      if (!Razorpay) {
+        setError("Online payment is unavailable. Please try again.");
+        return;
+      }
+
+      const options = {
+        key: order.key_id,
+        amount: order.amount,
+        currency: order.currency || "INR",
+        name: "Amma Home Foods",
+        description: "Fresh homemade foods",
+        order_id: order.razorpay_order_id,
+        prefill: {
+          name: user?.name || "",
+          email: user?.email || "",
+          contact: user?.phone || "",
+        },
+        theme: {
+          color: "#315b3f",
+        },
+        handler: async (response: any) => {
+  try {
+    await api(`/orders/${order.id}/verify-payment`, {
+      method: "POST",
+      body: JSON.stringify(response),
+    });
+
+    // Only set this AFTER backend payment verification succeeds
+    sessionStorage.setItem(`order_success_sound:${order.id}`, "1");
+
+    setLastOrder(order.order_number);
+    localStorage.removeItem("cart");
+    localStorage.removeItem("checkoutAddressId");
+
+    nav(`/success/${order.id}`);
+  } catch (e: any) {
+    setError(e.message || "Payment verification failed.");
+  } finally {
+    setPlacing(false);
+  }
+},
+        modal: {
+          ondismiss: () => setPlacing(false),
+        },
+      };
+
+      new Razorpay(options).open();
+    } catch (e: any) {
+      setError(e.message || "Unable to place order.");
+      setPlacing(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <main className="premium-page-center">
+        <motion.div
+          animate={{ rotate: 360 }}
+          transition={{ repeat: Infinity, duration: 1 }}
+          className="checkout-loader"
+        >
+          <ShoppingBag size={28} />
+        </motion.div>
+        <p>Preparing your checkout...</p>
+      </main>
+    );
+  }
+
+  const address = addresses.find((a) => a._id === selected);
+
+  return (
+    <main className="premium-checkout-page">
+      <motion.div
+        className="premium-checkout-shell"
+        initial={{ opacity: 0, y: 24 }}
+        animate={{ opacity: 1, y: 0 }}
+      >
+        <button className="premium-back" onClick={() => nav("/delivery")}>
+          <ArrowLeft size={18} />
+          Delivery details
+        </button>
+
+        <header className="premium-checkout-header">
+          <div>
+            <span className="eyebrow">AMMA HOME FOODS</span>
+            <h1>Secure Checkout</h1>
+            <p>Fresh homemade goodness, delivered to your door.</p>
+          </div>
+
+          <div className="secure-badge">
+            <ShieldCheck size={19} />
+            Secure payment
+          </div>
+        </header>
+
+        <div className="checkout-progress">
+          {["Delivery", "Order", "Payment", "Confirm"].map((step, i) => (
+            <div className="checkout-progress-step" key={step}>
+              <span className={i <= 1 ? "done" : ""}>
+                {i === 0 ? <Check size={15} /> : i + 1}
+              </span>
+              <small>{step}</small>
+            </div>
+          ))}
+        </div>
+
+        {error && <div className="premium-error">{error}</div>}
+
+        <div className="premium-checkout-grid">
+          <section className="premium-checkout-main">
+            <motion.div
+              className="premium-card"
+              initial={{ opacity: 0, x: -20 }}
+              animate={{ opacity: 1, x: 0 }}
+            >
+              <div className="card-heading">
+                <div className="heading-icon">
+                  <MapPin size={21} />
+                </div>
+                <div>
+                  <h2>Delivery address</h2>
+                  <p>We'll deliver your order here.</p>
+                </div>
+              </div>
+
+              {address ? (
+                <div className="selected-address-premium">
+                  <div className="selected-address-top">
+                    <strong>{address.label || "Address"}</strong>
+                    <span>
+                      <Check size={14} /> Selected
+                    </span>
+                  </div>
+
+                  <h3>{address.name}</h3>
+                  <p>{address.phone}</p>
+                  <p>
+                    {address.address}, {address.city},{" "}
+                    {address.state || "Telangana"} - {address.pincode}
+                  </p>
+
+                  <button
+                    className="change-address"
+                    onClick={() => nav("/delivery")}
+                  >
+                    Change / Manage address
+                  </button>
+                </div>
+              ) : (
+                <button
+                  className="add-delivery-button"
+                  onClick={() => nav("/delivery")}
+                >
+                  <MapPin size={19} />
+                  Add delivery address
+                </button>
+              )}
+            </motion.div>
+
+            <motion.div
+              className="premium-card"
+              initial={{ opacity: 0, x: -20 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ delay: 0.08 }}
+            >
+              <div className="card-heading">
+                <div className="heading-icon">
+                  <CreditCard size={21} />
+                </div>
+                <div>
+                  <h2>Payment method</h2>
+                  <p>Choose how you'd like to pay.</p>
+                </div>
+              </div>
+
+              <div className="payment-options">
+                <button
+                  className={`payment-option ${
+                    method === "razorpay" ? "selected" : ""
+                  }`}
+                  onClick={() => setMethod("razorpay")}
+                >
+                  <div className="payment-option-icon">
+                    <CreditCard size={21} />
+                  </div>
+                  <div>
+                    <strong>Online Payment</strong>
+                    <span>UPI, cards & net banking</span>
+                  </div>
+                  <span className="radio-dot" />
+                </button>
+
+                <button
+                  className={`payment-option ${
+                    method === "cod" ? "selected" : ""
+                  }`}
+                  onClick={() => setMethod("cod")}
+                >
+                  <div className="payment-option-icon">
+                    <Truck size={21} />
+                  </div>
+                  <div>
+                    <strong>Cash on Delivery</strong>
+                    <span>Pay when your order arrives</span>
+                  </div>
+                  <span className="radio-dot" />
+                </button>
+              </div>
+            </motion.div>
+          </section>
+
+          <aside className="premium-order-summary">
+            <div className="premium-card summary-card">
+              <div className="card-heading">
+                <div className="heading-icon">
+                  <ShoppingBag size={21} />
+                </div>
+                <div>
+                  <h2>Order summary</h2>
+                  <p>{cart.length} item(s)</p>
+                </div>
+              </div>
+
+              <div className="checkout-items">
+                {cart.map((item, index) => (
+                  <motion.div
+                    className="checkout-item"
+                    key={`${item.product._id}-${item.weight}-${index}`}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ delay: index * 0.04 }}
+                  >
+                    <img
+                      src={item.product.images?.[0] || "/placeholder.jpg"}
+                      alt={item.product.name}
+                    />
+                    <div>
+                      <strong>{item.product.name}</strong>
+                      <span>
+                        {item.weight} × {item.quantity}
+                      </span>
+                    </div>
+                    <b>{formatINR(item.price * item.quantity)}</b>
+                  </motion.div>
+                ))}
+              </div>
+
+              <div className="summary-lines">
+                <div>
+                  <span>Subtotal</span>
+                  <b>{formatINR(subtotal)}</b>
+                </div>
+                <div>
+                  <span>Delivery</span>
+                  <b>{delivery ? formatINR(delivery) : "FREE"}</b>
+                </div>
+                <div className="summary-total">
+                  <span>Total</span>
+                  <strong>{formatINR(total)}</strong>
+                </div>
+              </div>
+
+              <button
+                className="premium-place-order"
+                onClick={placeOrder}
+                disabled={placing || !selected}
+              >
+                {placing ? (
+                  "Processing..."
+                ) : (
+                  <>
+                    Place Order
+                    <ArrowLeft className="rotate-arrow" size={19} />
+                  </>
+                )}
+              </button>
+
+              <div className="checkout-trust">
+                <ShieldCheck size={17} />
+                Your information is securely protected.
+              </div>
+            </div>
+          </aside>
+        </div>
+      </motion.div>
+    </main>
+  );
+}
