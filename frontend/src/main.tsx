@@ -863,16 +863,46 @@ function Footer() {
         </div>
 
         <div className="footer-legal">
-          <button onClick={() => nav("/privacy")}>
-            Privacy Policy
-          </button>
 
-          <i>•</i>
+  <a
+    href="/legal/Privacy-Policy.pdf"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    Privacy Policy
+  </a>
 
-          <button onClick={() => nav("/terms")}>
-            Terms &amp; Conditions
-          </button>
-        </div>
+  <i>•</i>
+
+  <a
+    href="/legal/Terms-and-Conditions.pdf"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    Terms &amp; Conditions
+  </a>
+
+  <i>•</i>
+
+  <a
+    href="/legal/Shipping-and-Delivery-Policy.pdf"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    Shipping &amp; Delivery
+  </a>
+
+  <i>•</i>
+
+  <a
+    href="/legal/Cancellation-and-Refund-Policy.pdf"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    Returns &amp; Refunds
+  </a>
+
+</div>
 
       </div>
 
