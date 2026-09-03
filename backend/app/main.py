@@ -1774,7 +1774,6 @@ def invoice_pdf(order):
 
     return buf.getvalue()
 
-
 # =========================================================
 # ORDER ID PDF
 # =========================================================
@@ -2115,16 +2114,20 @@ def order_id_pdf(order):
         )
 
         try:
+
             qty = int(
                 item.get(
                     "quantity",
                     1,
                 )
             )
+
         except Exception:
+
             qty = 1
 
         try:
+
             amount = (
                 float(
                     item.get(
@@ -2134,7 +2137,9 @@ def order_id_pdf(order):
                 )
                 * qty
             )
+
         except Exception:
+
             amount = 0.0
 
         display_name = (
@@ -2258,6 +2263,7 @@ def order_id_pdf(order):
     buf.seek(0)
 
     return buf.getvalue()
+
 # =========================================================
 # EMAIL
 # =========================================================
@@ -3052,7 +3058,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
 "cod_collected_at": None,
 
 "status": (
-    "confirmed"
+    "pending"
     if x.payment_method == "cod"
     else "payment_pending"
 ),
@@ -3063,7 +3069,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
 "status_history": [
     {
         "status": (
-    "confirmed"
+    "pending"
     if x.payment_method == "cod"
     else "payment_pending"
 ),
@@ -3094,17 +3100,17 @@ def create_order(x:OrderIn,u=Depends(auth)):
     r = db.orders.insert_one(d)
     d["_id"] = r.inserted_id
 
-    # COD orders are confirmed at placement, so create the Shiprocket
-    # shipment immediately. A Shiprocket failure must not cancel the COD order.
-    if x.payment_method == "cod":
-        shiprocket_result = create_shiprocket_safely(d)
-        d = db.orders.find_one({"_id": d["_id"]}) or d
-    else:
-        shiprocket_result = {
-            "ok": True,
-            "pending": True,
-            "reason": "waiting_for_razorpay_payment",
-        }
+    # Shiprocket creation is ALWAYS manual from the Admin panel.
+    # Customer order/payment status is independent from Shiprocket status.
+    shiprocket_result = {
+        "ok": True,
+        "pending": True,
+        "reason": (
+            "waiting_for_admin_shipment_creation"
+            if x.payment_method == "cod"
+            else "waiting_for_razorpay_payment"
+        ),
+    }
 
     email_result = (
         send_email(d, "order_confirmation")
@@ -3289,10 +3295,13 @@ def verify_payment(
     )
 
     # ---------------------------------------------
-    # 5. CREATE SHIPROCKET ORDER AUTOMATICALLY
+    # 5. SHIPROCKET CREATION IS MANUAL
     # ---------------------------------------------
-    shiprocket_result = create_shiprocket_safely(order)
-    order = db.orders.find_one({"_id": order["_id"]}) or order
+    shiprocket_result = {
+        "ok": True,
+        "pending": True,
+        "reason": "waiting_for_admin_shipment_creation",
+    }
 
     # ---------------------------------------------
     # 6. SEND CONFIRMATION ONCE
@@ -3806,12 +3815,6 @@ async def razorpay_webhook(
             "_id": order["_id"]
         })
 
-        # Automatically create the Shiprocket order from the successful
-        # Razorpay webhook as a second reliable path. Duplicate creation is
-        # prevented by create_shiprocket_safely().
-        create_shiprocket_safely(order)
-        order = db.orders.find_one({"_id": order["_id"]}) or order
-
         # Send confirmation email ONLY ONCE
         if not order.get(
             "confirmation_email_sent"
@@ -3852,12 +3855,6 @@ async def razorpay_webhook(
         "event": event
     }
 
-    send_whatsapp(
-        o,
-        f"Amma Home Foods: Order "
-        f"{o['order_number']} payment received. "
-        f"Total ₹{o['total']:.0f}."
-    )
 # ---------- SHIPROCKET ----------
 
 def shiprocket_token():
@@ -4068,11 +4065,10 @@ def shiprocket_create_for_order(o):
 
 def create_shiprocket_safely(o):
     """
-    Create the Shiprocket order automatically without allowing a Shiprocket
-    failure to turn a successful customer payment/order into a failure.
+    Safely create a Shiprocket shipment when explicitly requested by Admin.
 
-    The atomic lock prevents Razorpay verification and the Razorpay webhook
-    from creating duplicate Shiprocket orders when both arrive close together.
+    This helper is kept for compatibility. Customer order creation and
+    Razorpay payment verification never call it automatically.
     """
     oid_obj = o["_id"]
 
@@ -4174,12 +4170,36 @@ def shiprocket_create(
         except Exception:
             pass
 
+        db.orders.update_one(
+            {"_id": oid_obj},
+            {
+                "$set": {
+                    "shiprocket_status": "failed",
+                    "shiprocket_error": detail or str(e),
+                    "shiprocket_last_attempt_at": now(),
+                    "updated_at": now(),
+                }
+            },
+        )
+
         raise HTTPException(
             502,
             f"Shiprocket error: {detail or str(e)}"
         )
 
     except Exception as e:
+        db.orders.update_one(
+            {"_id": oid_obj},
+            {
+                "$set": {
+                    "shiprocket_status": "failed",
+                    "shiprocket_error": str(e),
+                    "shiprocket_last_attempt_at": now(),
+                    "updated_at": now(),
+                }
+            },
+        )
+
         raise HTTPException(
             502,
             f"Shiprocket error: {e}"
