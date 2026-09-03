@@ -3175,10 +3175,8 @@ function Account() {
             <b>{o.order_number}</b>
 
             <small>
-              {new Date(
-                o.created_at
-              ).toLocaleString()}
-            </small>
+  {o.created_at ? formatIST(o.created_at) : ""}
+</small>
           </div>
 
           <strong>
