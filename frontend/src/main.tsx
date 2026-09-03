@@ -707,139 +707,146 @@ function Footer() {
             <span>›</span> Best Sellers
           </button>
         </div>
+         
+         {/* COMPANY */}
+<div className="footer-column">
+  <h3>
+    <span className="footer-column-icon">⌂</span>
+    Company
+  </h3>
 
-        {/* COMPANY */}
-        <div className="footer-column">
-          <h3>
-            <span className="footer-column-icon">⌂</span>
-            Company
-          </h3>
+  <button onClick={() => goHomeSection("about")}>
+    <span>›</span> About Us
+  </button>
 
-          <button onClick={() => goHomeSection("about")}>
-            <span>›</span> About Us
-          </button>
+  <button onClick={() => goHomeSection("about")}>
+    <span>›</span> Our Story
+  </button>
 
-          <button onClick={() => goHomeSection("about")}>
-            <span>›</span> Our Story
-          </button>
+  <button onClick={() => goHomeSection("gallery")}>
+    <span>›</span> Gallery
+  </button>
 
-          <button onClick={() => goHomeSection("gallery")}>
-            <span>›</span> Gallery
-          </button>
+  <button onClick={() => goHomeSection("about")}>
+    <span>›</span> Quality Promise
+  </button>
 
-          <button onClick={() => goHomeSection("about")}>
-            <span>›</span> Quality Promise
-          </button>
+  <button onClick={() => goHomeSection("contact")}>
+    <span>›</span> Reviews
+  </button>
+</div>
 
-          <button onClick={() => goHomeSection("contact")}>
-            <span>›</span> Reviews
-          </button>
-        </div>
+{/* CUSTOMER */}
+<div className="footer-column">
+  <h3>
+    <span className="footer-column-icon">♡</span>
+    Customer
+  </h3>
 
-        <button onClick={() => nav("/track")}>
-  <span>›</span> Track Order
-</button>
+  <button onClick={() => nav("/track")}>
+    <span>›</span> Track Order
+  </button>
 
-<button
-  onClick={() =>
-    window.open(
-      "/legal/Shipping-and-Delivery-Policy.pdf",
-      "_blank",
-      "noopener,noreferrer"
-    )
-  }
->
-  <span>›</span> Shipping &amp; Delivery
-</button>
+  <button
+    onClick={() =>
+      window.open(
+        "/legal/Shipping-and-Delivery-Policy.pdf",
+        "_blank",
+        "noopener,noreferrer"
+      )
+    }
+  >
+    <span>›</span> Shipping &amp; Delivery
+  </button>
 
-<button
-  onClick={() =>
-    window.open(
-      "/legal/Cancellation-and-Refund-Policy.pdf",
-      "_blank",
-      "noopener,noreferrer"
-    )
-  }
->
-  <span>›</span> Returns &amp; Refunds
-</button>
+  <button
+    onClick={() =>
+      window.open(
+        "/legal/Cancellation-and-Refund-Policy.pdf",
+        "_blank",
+        "noopener,noreferrer"
+      )
+    }
+  >
+    <span>›</span> Returns &amp; Refunds
+  </button>
 
-<button onClick={() => goHomeSection("contact")}>
-  <span>›</span> FAQ
-</button>
+  <button onClick={() => goHomeSection("contact")}>
+    <span>›</span> FAQ
+  </button>
 
-<button onClick={() => goHomeSection("contact")}>
-  <span>›</span> Contact Us
-</button>
+  <button onClick={() => goHomeSection("contact")}>
+    <span>›</span> Contact Us
+  </button>
 
-<button
-  onClick={() =>
-    window.open(
-      "/legal/Privacy-Policy.pdf",
-      "_blank",
-      "noopener,noreferrer"
-    )
-  }
->
-  <span>›</span> Privacy Policy
-</button>
+  <button
+    onClick={() =>
+      window.open(
+        "/legal/Privacy-Policy.pdf",
+        "_blank",
+        "noopener,noreferrer"
+      )
+    }
+  >
+    <span>›</span> Privacy Policy
+  </button>
 
-<button
-  onClick={() =>
-    window.open(
-      "/legal/Terms-and-Conditions.pdf",
-      "_blank",
-      "noopener,noreferrer"
-    )
-  }
->
-  <span>›</span> Terms &amp; Conditions
-</button>
+  <button
+    onClick={() =>
+      window.open(
+        "/legal/Terms-and-Conditions.pdf",
+        "_blank",
+        "noopener,noreferrer"
+      )
+    }
+  >
+    <span>›</span> Terms &amp; Conditions
+  </button>
+</div>
 
-          <button onClick={() => goHomeSection("contact")}>
-            <span>›</span> Contact Us
-          </button>
-        </div>
+{/* CONTACT */}
+<div className="footer-contact-column">
+  <h3>
+    <span className="footer-column-icon">☎</span>
+    Contact Us
+  </h3>
 
-        {/* CONTACT */}
-        <div className="footer-contact-column">
-          <h3>
-            <span className="footer-column-icon">☎</span>
-            Contact Us
-          </h3>
+  <a href="https://maps.google.com/?q=Bellampalli,Telangana">
+    <span className="contact-symbol">⌖</span>
+    <span>Bellampalli, Telangana – 504251</span>
+  </a>
 
-          <a href="https://maps.google.com/?q=Bellampalli,Telangana">
-            <span className="contact-symbol">⌖</span>
-            <span>Bellampalli, Telangana – 504251</span>
-          </a>
+  <a href="tel:+916300787801">
+    <span className="contact-symbol">☎</span>
+    <span>+91 6300787801</span>
+  </a>
 
-          <a href="tel:+916300787801">
-            <span className="contact-symbol">☎</span>
-            <span>+91 6300787801</span>
-          </a>
+  <a href="mailto:ammahomefoods02@gmail.com">
+    <span className="contact-symbol">✉</span>
+    <span>ammahomefoods02@gmail.com</span>
+  </a>
 
-          <a href="mailto:ammahomefoods02@gmail.com">
-            <span className="contact-symbol">✉</span>
-            <span>ammahomefoods02@gmail.com</span>
-          </a>
+  <div className="footer-open-time">
+    <span className="contact-symbol">◷</span>
+    <span>Mon – Sat · 9:00 AM – 7:00 PM</span>
+  </div>
 
-          <div className="footer-open-time">
-            <span className="contact-symbol">◷</span>
-            <span>Mon – Sat · 9:00 AM – 7:00 PM</span>
-          </div>
+  <div className="homemade-badge">
+    <div className="homemade-icon">♕</div>
 
-          <div className="homemade-badge">
-            <div className="homemade-icon">♕</div>
-            <div>
-              <strong>100% Homemade</strong>
-              <span>Made with pure love</span>
-              <small>No preservatives • No chemicals</small>
-            </div>
-          </div>
-        </div>
+    <div>
+      <strong>100% Homemade</strong>
+      <span>Made with pure love</span>
+      <small>No preservatives • No chemicals</small>
+    </div>
+      </div>
+</div> {/* footer-contact-column */}
 
-      {/* BENEFITS */}
-      <div className="footer-benefits">
+</div> {/* footer-main */}
+  
+
+{/* BENEFITS */}
+<div className="footer-benefits">
 
         <div className="footer-benefit">
           <div className="benefit-icon">♧</div>
