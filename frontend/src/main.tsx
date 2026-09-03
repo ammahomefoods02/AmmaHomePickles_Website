@@ -736,57 +736,65 @@ function Footer() {
           </button>
         </div>
 
-        {/* CUSTOMER */}
-<div className="footer-column">
-  <h3>
-    <span className="footer-column-icon">♡</span>
-    Customer
-  </h3>
+        <button onClick={() => nav("/track")}>
+  <span>›</span> Track Order
+</button>
 
-  <button onClick={() => nav("/track")}>
-    <span>›</span> Track Order
-  </button>
+<button
+  onClick={() =>
+    window.open(
+      "/legal/Shipping-and-Delivery-Policy.pdf",
+      "_blank",
+      "noopener,noreferrer"
+    )
+  }
+>
+  <span>›</span> Shipping &amp; Delivery
+</button>
 
-  <a
-    href="/legal/Shipping-and-Delivery-Policy.pdf"
-    target="_blank"
-    rel="noopener noreferrer"
-  >
-    <span>›</span> Shipping &amp; Delivery
-  </a>
+<button
+  onClick={() =>
+    window.open(
+      "/legal/Cancellation-and-Refund-Policy.pdf",
+      "_blank",
+      "noopener,noreferrer"
+    )
+  }
+>
+  <span>›</span> Returns &amp; Refunds
+</button>
 
-  <a
-    href="/legal/Cancellation-and-Refund-Policy.pdf"
-    target="_blank"
-    rel="noopener noreferrer"
-  >
-    <span>›</span> Returns &amp; Refunds
-  </a>
+<button onClick={() => goHomeSection("contact")}>
+  <span>›</span> FAQ
+</button>
 
-  <button onClick={() => goHomeSection("contact")}>
-    <span>›</span> FAQ
-  </button>
+<button onClick={() => goHomeSection("contact")}>
+  <span>›</span> Contact Us
+</button>
 
-  <button onClick={() => goHomeSection("contact")}>
-    <span>›</span> Contact Us
-  </button>
+<button
+  onClick={() =>
+    window.open(
+      "/legal/Privacy-Policy.pdf",
+      "_blank",
+      "noopener,noreferrer"
+    )
+  }
+>
+  <span>›</span> Privacy Policy
+</button>
 
-  <a
-    href="/legal/Privacy-Policy.pdf"
-    target="_blank"
-    rel="noopener noreferrer"
-  >
-    <span>›</span> Privacy Policy
-  </a>
-
-  <a
-    href="/legal/Terms-and-Conditions.pdf"
-    target="_blank"
-    rel="noopener noreferrer"
-  >
-    <span>›</span> Terms &amp; Conditions
-  </a>
-</div>
+<button
+  onClick={() =>
+    window.open(
+      "/legal/Terms-and-Conditions.pdf",
+      "_blank",
+      "noopener,noreferrer"
+    )
+  }
+>
+  <span>›</span> Terms &amp; Conditions
+</button>
 
           <button onClick={() => goHomeSection("contact")}>
             <span>›</span> Contact Us
