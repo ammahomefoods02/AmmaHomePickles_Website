@@ -674,7 +674,7 @@ function Footer() {
           </p>
 
           <div className="footer-socials">
-            <a href="#" aria-label="Instagram">◎</a>
+            <a href="#" aria-label="Instagram"></a>
             <a href="#" aria-label="Facebook">f</a>
             <a href="#" aria-label="WhatsApp">◔</a>
           </div>
@@ -737,27 +737,56 @@ function Footer() {
         </div>
 
         {/* CUSTOMER */}
-        <div className="footer-column">
-          <h3>
-            <span className="footer-column-icon">♡</span>
-            Customer
-          </h3>
+<div className="footer-column">
+  <h3>
+    <span className="footer-column-icon">♡</span>
+    Customer
+  </h3>
 
-          <button onClick={() => nav("/track")}>
-            <span>›</span> Track Order
-          </button>
+  <button onClick={() => nav("/track")}>
+    <span>›</span> Track Order
+  </button>
 
-          <button onClick={() => goHomeSection("contact")}>
-            <span>›</span> Shipping &amp; Delivery
-          </button>
+  <a
+    href="/legal/Shipping-and-Delivery-Policy.pdf"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    <span>›</span> Shipping &amp; Delivery
+  </a>
 
-          <button onClick={() => goHomeSection("contact")}>
-            <span>›</span> Returns &amp; Refunds
-          </button>
+  <a
+    href="/legal/Cancellation-and-Refund-Policy.pdf"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    <span>›</span> Returns &amp; Refunds
+  </a>
 
-          <button onClick={() => goHomeSection("contact")}>
-            <span>›</span> FAQ
-          </button>
+  <button onClick={() => goHomeSection("contact")}>
+    <span>›</span> FAQ
+  </button>
+
+  <button onClick={() => goHomeSection("contact")}>
+    <span>›</span> Contact Us
+  </button>
+
+  <a
+    href="/legal/Privacy-Policy.pdf"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    <span>›</span> Privacy Policy
+  </a>
+
+  <a
+    href="/legal/Terms-and-Conditions.pdf"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    <span>›</span> Terms &amp; Conditions
+  </a>
+</div>
 
           <button onClick={() => goHomeSection("contact")}>
             <span>›</span> Contact Us
@@ -800,8 +829,6 @@ function Footer() {
             </div>
           </div>
         </div>
-
-      </div>
 
       {/* BENEFITS */}
       <div className="footer-benefits">
@@ -861,48 +888,6 @@ function Footer() {
           <b>♡</b>
           <span />
         </div>
-
-        <div className="footer-legal">
-
-  <a
-    href="/legal/Privacy-Policy.pdf"
-    target="_blank"
-    rel="noopener noreferrer"
-  >
-    Privacy Policy
-  </a>
-
-  <i>•</i>
-
-  <a
-    href="/legal/Terms-and-Conditions.pdf"
-    target="_blank"
-    rel="noopener noreferrer"
-  >
-    Terms &amp; Conditions
-  </a>
-
-  <i>•</i>
-
-  <a
-    href="/legal/Shipping-and-Delivery-Policy.pdf"
-    target="_blank"
-    rel="noopener noreferrer"
-  >
-    Shipping &amp; Delivery
-  </a>
-
-  <i>•</i>
-
-  <a
-    href="/legal/Cancellation-and-Refund-Policy.pdf"
-    target="_blank"
-    rel="noopener noreferrer"
-  >
-    Returns &amp; Refunds
-  </a>
-
-</div>
 
       </div>
 
