@@ -3856,49 +3856,103 @@ async def razorpay_webhook(
     }
 
 # ---------- SHIPROCKET ----------
-
 def shiprocket_token():
-    email = os.getenv("SHIPROCKET_EMAIL", "")
+    """
+    Authenticate with Shiprocket using the API-user credentials stored
+    in the backend environment.
+
+    IMPORTANT:
+    - Never log the password.
+    - Never log the returned bearer token.
+    - Shiprocket authentication is performed only when an Admin action
+      explicitly needs Shiprocket.
+    """
+    email = str(os.getenv("SHIPROCKET_EMAIL", "")).strip()
     password = os.getenv("SHIPROCKET_PASSWORD", "")
 
     if not email or not password:
         raise HTTPException(
-            500,
-            "SHIPROCKET_EMAIL / SHIPROCKET_PASSWORD missing"
+            status_code=500,
+            detail="Shiprocket API credentials are not configured"
         )
 
-    rr = requests.post(
-        "https://apiv2.shiprocket.in/v1/external/auth/login",
-        json={
-            "email": email,
-            "password": password
-        },
-        timeout=20
+    url = "https://apiv2.shiprocket.in/v1/external/auth/login"
+
+    try:
+        response = requests.post(
+            url,
+            json={
+                "email": email,
+                "password": password,
+            },
+            timeout=20,
+        )
+    except requests.RequestException as exc:
+        print(
+            f"[SHIPROCKET] auth network error: {type(exc).__name__}: {exc}"
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to Shiprocket authentication service"
+        )
+
+    print(
+        "[SHIPROCKET] auth "
+        f"status={response.status_code} "
+        f"content_type={response.headers.get('content-type', '')}"
     )
 
-    rr.raise_for_status()
-
-    data = rr.json()
-
-    if not data.get("token"):
-        raise HTTPException(
-            502,
-            "Shiprocket authentication did not return a token"
+    if response.status_code >= 400:
+        # Safe: response body only. Password/token are never logged.
+        print(
+            "[SHIPROCKET] auth response="
+            f"{response.text[:2000]}"
         )
 
-    return data["token"]
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Shiprocket authentication failed "
+                f"(HTTP {response.status_code}): "
+                f"{response.text[:1000]}"
+            ),
+        )
+
+    try:
+        data = response.json()
+    except ValueError:
+        raise HTTPException(
+            status_code=502,
+            detail="Shiprocket authentication returned invalid JSON"
+        )
+
+    token = data.get("token")
+
+    if not token:
+        raise HTTPException(
+            status_code=502,
+            detail="Shiprocket authentication did not return a token"
+        )
+
+    return token
 
 
 def shiprocket_create_for_order(o):
     """
-    Create the order in Shiprocket.
+    Create exactly one Shiprocket order for an existing Amma Home Foods
+    order.
 
     IMPORTANT:
-    This creates the Shiprocket shipment.
-    Courier/AWB assignment happens separately.
+    - This function is called ONLY by the Admin shipment endpoint.
+    - Customer checkout NEVER calls this function automatically.
+    - Razorpay verification NEVER calls this function automatically.
+    - Shiprocket failure NEVER changes the customer's order.status.
+    - Courier/AWB assignment happens separately.
     """
 
-    # Prevent duplicate Shiprocket orders
+    # ---------------------------------------------------------
+    # DUPLICATE PROTECTION
+    # ---------------------------------------------------------
     if o.get("shiprocket_order_id") or o.get("shipment_id"):
         return {
             "ok": True,
@@ -3908,102 +3962,281 @@ def shiprocket_create_for_order(o):
             "awb": o.get("awb"),
             "courier": o.get("courier"),
             "tracking_url": o.get("tracking_url"),
+            "shiprocket_status": o.get(
+                "shiprocket_status",
+                "created",
+            ),
         }
 
-    tok = shiprocket_token()
+    order_number_value = str(
+        o.get("order_number", "")
+    ).strip()
+
+    if not order_number_value:
+        raise HTTPException(
+            status_code=400,
+            detail="Order number is missing"
+        )
 
     shipping = o.get("shipping") or {}
 
+    if not isinstance(shipping, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid shipping address"
+        )
+
+    required_shipping_fields = [
+        "name",
+        "phone",
+        "address",
+        "city",
+        "pincode",
+    ]
+
+    missing_shipping = [
+        field
+        for field in required_shipping_fields
+        if not str(shipping.get(field, "")).strip()
+    ]
+
+    if missing_shipping:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Shipping address is incomplete. Missing: "
+                + ", ".join(missing_shipping)
+            ),
+        )
+
+    # ---------------------------------------------------------
+    # ORDER ITEMS
+    # ---------------------------------------------------------
     order_items = []
 
     for item in o.get("items", []):
-        order_items.append({
-            "name": str(item.get("name", "")),
-            "sku": str(item.get("product_id", "")),
-            "units": int(item.get("quantity", 1)),
-            "selling_price": float(item.get("price", 0)),
-        })
+        try:
+            quantity = int(item.get("quantity", 1))
+        except Exception:
+            quantity = 1
 
-    # Shiprocket requires billing_last_name.
-    # Keep the full customer name in billing_customer_name and derive
-    # a safe last-name value from the customer's/shipping name.
+        if quantity < 1:
+            quantity = 1
+
+        try:
+            selling_price = float(item.get("price", 0))
+        except Exception:
+            selling_price = 0.0
+
+        order_items.append(
+            {
+                "name": str(item.get("name", "")).strip(),
+                "sku": str(item.get("product_id", "")).strip(),
+                "units": quantity,
+                "selling_price": selling_price,
+            }
+        )
+
+    if not order_items:
+        raise HTTPException(
+            status_code=400,
+            detail="Order has no products"
+        )
+
+    # ---------------------------------------------------------
+    # CUSTOMER NAME
+    # ---------------------------------------------------------
     customer_name = str(
         o.get("customer_name")
-        or shipping.get("name", "")
+        or shipping.get("name")
         or "Customer"
     ).strip()
+
+    if not customer_name:
+        customer_name = "Customer"
+
     name_parts = customer_name.split()
-    billing_last_name = name_parts[-1] if len(name_parts) >= 2 else "Customer"
 
-    payload = {
-        "order_id": o["order_number"],
-        "order_date": (
-            o["created_at"].isoformat()
-            if hasattr(o.get("created_at"), "isoformat")
-            else str(o.get("created_at", ""))
-        ),
+    billing_last_name = (
+        name_parts[-1]
+        if len(name_parts) >= 2
+        else "Customer"
+    )
 
-        "pickup_location": os.getenv(
+    # ---------------------------------------------------------
+    # PICKUP LOCATION
+    # ---------------------------------------------------------
+    pickup_location = str(
+        os.getenv(
             "SHIPROCKET_PICKUP_LOCATION",
-            "Business Seller"
-        ),
+            ""
+        )
+    ).strip()
+
+    if not pickup_location:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "SHIPROCKET_PICKUP_LOCATION is not configured. "
+                "Set it to the exact pickup-location name in Shiprocket."
+            ),
+        )
+
+    # ---------------------------------------------------------
+    # PAYMENT METHOD
+    # ---------------------------------------------------------
+    payment_method = str(
+        o.get("payment_method", "cod")
+    ).strip().lower()
+
+    shiprocket_payment_method = (
+        "COD"
+        if payment_method == "cod"
+        else "Prepaid"
+    )
+
+    # ---------------------------------------------------------
+    # ORDER DATE
+    # ---------------------------------------------------------
+    created_at = o.get("created_at")
+
+    if isinstance(created_at, datetime):
+        order_date = created_at.astimezone(
+            timezone.utc
+        ).strftime("%Y-%m-%d %H:%M")
+    else:
+        order_date = str(
+            created_at or now().strftime("%Y-%m-%d %H:%M")
+        )
+
+    # ---------------------------------------------------------
+    # SHIPROCKET PAYLOAD
+    # ---------------------------------------------------------
+    payload = {
+        "order_id": order_number_value,
+        "order_date": order_date,
+        "pickup_location": pickup_location,
 
         "billing_customer_name": customer_name,
         "billing_last_name": billing_last_name,
 
-        "billing_address": shipping.get("address", ""),
-        "billing_city": shipping.get("city", ""),
-        "billing_pincode": shipping.get("pincode", ""),
-        "billing_state": shipping.get(
-            "state",
-            "Telangana"
-        ),
+        "billing_address": str(
+            shipping.get("address", "")
+        ).strip(),
+
+        "billing_city": str(
+            shipping.get("city", "")
+        ).strip(),
+
+        "billing_pincode": str(
+            shipping.get("pincode", "")
+        ).strip(),
+
+        "billing_state": str(
+            shipping.get("state")
+            or "Telangana"
+        ).strip(),
+
         "billing_country": "India",
 
-        "billing_email": o.get("email", ""),
-        "billing_phone": o.get(
-            "phone",
-            shipping.get("phone", "")
-        ),
+        "billing_email": str(
+            o.get("email", "")
+        ).strip(),
+
+        "billing_phone": str(
+            o.get("phone")
+            or shipping.get("phone")
+            or ""
+        ).strip(),
 
         "shipping_is_billing": True,
 
         "order_items": order_items,
 
-        # COD must remain COD.
-        # Verified Razorpay orders are prepaid.
-        "payment_method": (
-            "COD"
-            if o.get("payment_method") == "cod"
-            else "Prepaid"
+        "payment_method": shiprocket_payment_method,
+
+        "sub_total": round(
+            float(o.get("subtotal", 0)),
+            2
         ),
 
-        "sub_total": float(
-            o.get("subtotal", 0)
-        ),
-
-        # Replace these with your actual packed dimensions
-        # if you have them stored per product/order.
+        # Default package dimensions.
+        # These can later be replaced with real package data.
         "length": 10,
         "breadth": 10,
         "height": 10,
         "weight": 1,
     }
 
-    rr = requests.post(
-        "https://apiv2.shiprocket.in/v1/external/orders/create/adhoc",
-        headers={
-            "Authorization": f"Bearer {tok}",
-            "Content-Type": "application/json",
-        },
-        json=payload,
-        timeout=30,
+    # ---------------------------------------------------------
+    # AUTHENTICATE
+    # ---------------------------------------------------------
+    token = shiprocket_token()
+
+    # ---------------------------------------------------------
+    # CREATE SHIPROCKET ORDER
+    # ---------------------------------------------------------
+    create_url = (
+        "https://apiv2.shiprocket.in/v1/external/"
+        "orders/create/adhoc"
     )
 
-    rr.raise_for_status()
+    try:
+        response = requests.post(
+            create_url,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=30,
+        )
+    except requests.RequestException as exc:
+        print(
+            "[SHIPROCKET] create network error: "
+            f"{type(exc).__name__}: {exc}"
+        )
 
-    data = rr.json()
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Could not connect to Shiprocket order-creation service"
+            ),
+        )
 
+    print(
+        "[SHIPROCKET] create "
+        f"status={response.status_code} "
+        f"content_type={response.headers.get('content-type', '')} "
+        f"order_id={order_number_value} "
+        f"pickup_location={pickup_location}"
+    )
+
+    if response.status_code >= 400:
+        # Safe diagnostic.
+        # Authorization token is NOT logged.
+        print(
+            "[SHIPROCKET] create response="
+            f"{response.text[:2000]}"
+        )
+
+        raise requests.HTTPError(
+            f"Shiprocket order creation failed with HTTP "
+            f"{response.status_code}",
+            response=response,
+        )
+
+    try:
+        data = response.json()
+    except ValueError:
+        raise HTTPException(
+            status_code=502,
+            detail="Shiprocket returned invalid JSON"
+        )
+
+    # ---------------------------------------------------------
+    # EXTRACT SHIPMENT INFORMATION
+    # ---------------------------------------------------------
     shiprocket_order_id = (
         data.get("order_id")
         or data.get("shiprocket_order_id")
@@ -4028,69 +4261,218 @@ def shiprocket_create_for_order(o):
             f"https://shiprocket.co/tracking/{awb}"
         )
 
+    if not shiprocket_order_id:
+        print(
+            "[SHIPROCKET] create response did not contain "
+            "a Shiprocket order ID"
+        )
+
+    if not shipment_id:
+        print(
+            "[SHIPROCKET] create response did not contain "
+            "a shipment ID"
+        )
+
     shiprocket_created_at = now()
 
+    # ---------------------------------------------------------
+    # DATABASE UPDATE
+    # ---------------------------------------------------------
     update = {
-    "shiprocket": data,
-    "shiprocket_order_id": shiprocket_order_id,
-    "shipment_id": shipment_id,
-    "awb": awb,
-    "courier": courier,
-    "tracking_url": tracking_url,
-    "shiprocket_status": (
-    "ready_to_ship"
-    if shipment_id
-    else "created"
-    ),
+        "shiprocket": data,
+        "shiprocket_order_id": shiprocket_order_id,
+        "shipment_id": shipment_id,
+        "awb": awb,
+        "courier": courier,
+        "tracking_url": tracking_url,
 
-    # Exact Shiprocket creation timestamp
-    "shiprocket_created_at": shiprocket_created_at,
+        "shiprocket_status": (
+            "ready_to_ship"
+            if shipment_id
+            else "created"
+        ),
 
-    "updated_at": shiprocket_created_at,
+        "shiprocket_created_at": shiprocket_created_at,
+        "shiprocket_error": None,
+        "shiprocket_create_lock": False,
+        "updated_at": shiprocket_created_at,
     }
 
-    update["shiprocket_create_lock"] = False
+    # ---------------------------------------------------------
+    # CUSTOMER ORDER STATUS
+    # ---------------------------------------------------------
+    #
+    # Shiprocket failure is NEVER the customer's order status.
+    #
+    # If shipment creation succeeds and the order was already
+    # packed/processing/confirmed, move it to ready_to_ship.
+    #
+    if (
+        shipment_id
+        and o.get("status") in {
+            "packed",
+            "processing",
+            "confirmed",
+        }
+    ):
+        update["status"] = "ready_to_ship"
+
+        update["status_history"] = (
+            o.get("status_history", [])
+            + [
+                {
+                    "status": "ready_to_ship",
+                    "at": shiprocket_created_at,
+                    "source": "shiprocket_created",
+                }
+            ]
+        )
 
     db.orders.update_one(
-    {"_id": o["_id"]},
-    {"$set": update}
+        {"_id": o["_id"]},
+        {"$set": update}
+    )
+
+    latest = (
+        db.orders.find_one({"_id": o["_id"]})
+        or o
     )
 
     return {
-    "ok": True,
-    **data,
-    **update,
+        "ok": True,
+        "message": "Shiprocket shipment created successfully",
+        "shiprocket_order_id": shiprocket_order_id,
+        "shipment_id": shipment_id,
+        "awb": awb,
+        "courier": courier,
+        "tracking_url": tracking_url,
+        "shiprocket_status": update["shiprocket_status"],
+        "order_status": latest.get("status"),
+        "order": clean_doc(latest),
+        "shiprocket_response": data,
     }
 
 
-def create_shiprocket_safely(o):
+def mark_shiprocket_failure(
+    oid_obj,
+    error_text,
+):
     """
-    Safely create a Shiprocket shipment when explicitly requested by Admin.
-
-    This helper is kept for compatibility. Customer order creation and
-    Razorpay payment verification never call it automatically.
+    Save Shiprocket failure separately from the customer's order status.
     """
-    oid_obj = o["_id"]
+    timestamp = now()
 
-    # Already created: nothing to do.
-    if o.get("shiprocket_order_id") or o.get("shipment_id"):
+    db.orders.update_one(
+        {"_id": oid_obj},
+        {
+            "$set": {
+                "shiprocket_status": "failed",
+                "shiprocket_error": str(error_text)[:4000],
+                "shiprocket_create_lock": False,
+                "shiprocket_last_attempt_at": timestamp,
+                "updated_at": timestamp,
+            }
+        },
+    )
+
+
+@app.post("/api/admin/orders/{oid}/shiprocket")
+def shiprocket_create(
+    oid: str,
+    u=Depends(admin_user),
+):
+    """
+    MANUAL ADMIN ACTION ONLY.
+
+    Customer checkout, Razorpay verification, and Razorpay webhook
+    do not create Shiprocket shipments automatically.
+    """
+    try:
+        oid_obj = __import__("bson").ObjectId(oid)
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid order ID"
+        )
+
+    order = db.orders.find_one(
+        {"_id": oid_obj}
+    )
+
+    if not order:
+        raise HTTPException(
+            status_code=404,
+            detail="Order not found"
+        )
+
+    # ---------------------------------------------------------
+    # DO NOT CREATE SHIPROCKET FOR FAILED/CANCELLED ORDERS
+    # ---------------------------------------------------------
+    order_status = str(
+        order.get("status", "")
+    ).lower()
+
+    if order_status in {
+        "cancelled",
+        "payment_failed",
+    }:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Cannot create Shiprocket shipment for an "
+                f"{order_status.replace('_', ' ')} order"
+            )
+        )
+
+    # ---------------------------------------------------------
+    # ALREADY CREATED
+    # ---------------------------------------------------------
+    if (
+        order.get("shiprocket_order_id")
+        or order.get("shipment_id")
+    ):
         return {
             "ok": True,
             "already_created": True,
-            "shiprocket_order_id": o.get("shiprocket_order_id"),
-            "shipment_id": o.get("shipment_id"),
-            "awb": o.get("awb"),
+            "message": "Shiprocket shipment already exists",
+            "shiprocket_order_id": order.get(
+                "shiprocket_order_id"
+            ),
+            "shipment_id": order.get(
+                "shipment_id"
+            ),
+            "awb": order.get("awb"),
+            "courier": order.get("courier"),
+            "tracking_url": order.get("tracking_url"),
+            "shiprocket_status": order.get(
+                "shiprocket_status"
+            ),
+            "order_status": order.get(
+                "status"
+            ),
+            "order": clean_doc(order),
         }
 
-    # Atomically claim creation so verify-payment + webhook cannot both create it.
+    # ---------------------------------------------------------
+    # ATOMIC ADMIN CREATION LOCK
+    # ---------------------------------------------------------
     claimed = db.orders.find_one_and_update(
         {
             "_id": oid_obj,
-            "$and": [
-                {"shiprocket_order_id": {"$exists": False}},
-                {"shipment_id": {"$exists": False}},
-                {"shiprocket_create_lock": {"$ne": True}},
-            ],
+
+            # Still not created.
+            "shiprocket_order_id": {
+                "$exists": False
+            },
+
+            "shipment_id": {
+                "$exists": False
+            },
+
+            # Another Admin click is not already creating it.
+            "shiprocket_create_lock": {
+                "$ne": True
+            },
         },
         {
             "$set": {
@@ -4098,114 +4480,152 @@ def create_shiprocket_safely(o):
                 "shiprocket_create_started_at": now(),
             }
         },
-        return_document=__import__("pymongo").ReturnDocument.AFTER,
+        return_document=__import__(
+            "pymongo"
+        ).ReturnDocument.AFTER,
     )
 
     if not claimed:
-        latest = db.orders.find_one({"_id": oid_obj}) or o
+        latest = (
+            db.orders.find_one({"_id": oid_obj})
+            or order
+        )
+
+        if (
+            latest.get("shiprocket_order_id")
+            or latest.get("shipment_id")
+        ):
+            return {
+                "ok": True,
+                "already_created": True,
+                "message": "Shiprocket shipment already exists",
+                "shiprocket_order_id": latest.get(
+                    "shiprocket_order_id"
+                ),
+                "shipment_id": latest.get(
+                    "shipment_id"
+                ),
+                "awb": latest.get("awb"),
+                "courier": latest.get("courier"),
+                "tracking_url": latest.get(
+                    "tracking_url"
+                ),
+                "shiprocket_status": latest.get(
+                    "shiprocket_status"
+                ),
+                "order_status": latest.get(
+                    "status"
+                ),
+                "order": clean_doc(latest),
+            }
+
         return {
-            "ok": True,
-            "in_progress": bool(latest.get("shiprocket_create_lock")),
-            "already_created": bool(
-                latest.get("shiprocket_order_id") or latest.get("shipment_id")
+            "ok": False,
+            "in_progress": True,
+            "message": (
+                "Shiprocket shipment creation is already "
+                "in progress for this order."
             ),
         }
 
+    # ---------------------------------------------------------
+    # CREATE
+    # ---------------------------------------------------------
     try:
-        latest = db.orders.find_one({"_id": oid_obj}) or o
-        return shiprocket_create_for_order(latest)
-    except Exception as e:
-        # Payment/order remains successful; only Shiprocket needs retrying.
-        db.orders.update_one(
-            {"_id": oid_obj},
-            {
-                "$set": {
-                    "shiprocket_status": "failed",
-                    "shiprocket_error": str(e),
-                    "shiprocket_create_lock": False,
-                    "shiprocket_last_attempt_at": now(),
-                    "updated_at": now(),
-                }
-            },
+        latest = (
+            db.orders.find_one({"_id": oid_obj})
+            or claimed
         )
-        return {
-            "ok": False,
-            "shiprocket_status": "failed",
-            "error": str(e),
-            "retry_available": True,
-        }
 
+        result = shiprocket_create_for_order(
+            latest
+        )
 
-@app.post("/api/admin/orders/{oid}/shiprocket")
-def shiprocket_create(
-    oid: str,
-    u=Depends(admin_user)
-):
-    try:
-        oid_obj = __import__("bson").ObjectId(oid)
-    except Exception:
+        return result
+
+    except HTTPException as exc:
+        detail = str(
+            getattr(exc, "detail", exc)
+        )
+
+        mark_shiprocket_failure(
+            oid_obj,
+            detail,
+        )
+
+        # Keep the real HTTP status for local validation/config
+        # errors, but convert external Shiprocket failures to 502.
         raise HTTPException(
-            400,
-            "Invalid order ID"
+            status_code=(
+                exc.status_code
+                if exc.status_code >= 500
+                else exc.status_code
+            ),
+            detail=detail,
         )
 
-    o = db.orders.find_one(
-        {"_id": oid_obj}
-    )
-
-    if not o:
-        raise HTTPException(
-            404,
-            "Order not found"
+    except requests.HTTPError as exc:
+        response = getattr(
+            exc,
+            "response",
+            None,
         )
 
-    try:
-        return shiprocket_create_for_order(o)
+        upstream_status = (
+            response.status_code
+            if response is not None
+            else None
+        )
 
-    except requests.HTTPError as e:
-        detail = ""
+        upstream_body = ""
 
-        try:
-            detail = e.response.text
-        except Exception:
-            pass
+        if response is not None:
+            upstream_body = (
+                response.text[:2000]
+            )
 
-        db.orders.update_one(
-            {"_id": oid_obj},
-            {
-                "$set": {
-                    "shiprocket_status": "failed",
-                    "shiprocket_error": detail or str(e),
-                    "shiprocket_last_attempt_at": now(),
-                    "updated_at": now(),
-                }
-            },
+        detail = (
+            f"Shiprocket HTTP {upstream_status}: "
+            f"{upstream_body}"
+            if upstream_status
+            else str(exc)
+        )
+
+        mark_shiprocket_failure(
+            oid_obj,
+            detail,
         )
 
         raise HTTPException(
-            502,
-            f"Shiprocket error: {detail or str(e)}"
+            status_code=502,
+            detail=detail,
         )
 
-    except Exception as e:
-        db.orders.update_one(
-            {"_id": oid_obj},
-            {
-                "$set": {
-                    "shiprocket_status": "failed",
-                    "shiprocket_error": str(e),
-                    "shiprocket_last_attempt_at": now(),
-                    "updated_at": now(),
-                }
-            },
+    except Exception as exc:
+        detail = (
+            f"{type(exc).__name__}: {exc}"
+        )
+
+        print(
+            "[SHIPROCKET] unexpected create error: "
+            f"{detail}"
+        )
+
+        mark_shiprocket_failure(
+            oid_obj,
+            detail,
         )
 
         raise HTTPException(
-            502,
-            f"Shiprocket error: {e}"
+            status_code=502,
+            detail=(
+                "Shiprocket shipment creation failed: "
+                + detail
+            ),
         )
-        
-        # =========================================================
+
+
+# =========================================================
 # SHIPROCKET - ASSIGN COURIER / AWB
 # =========================================================
 

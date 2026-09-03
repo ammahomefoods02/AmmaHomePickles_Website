@@ -124,19 +124,21 @@ export default function TrackOrder() {
   };
 
   /*
-   * Use Shiprocket status when available.
-   * This means:
+   * IMPORTANT:
+   * The customer-facing timeline always follows the real
+   * Amma Home Foods order status.
    *
-   * AWB assigned
-   * picked up
-   * in transit
-   * out for delivery
-   * delivered
+   * Shiprocket status is separate shipment information.
    *
-   * can all be reflected on the customer page.
+   * Example:
+   *   order.status = "packed"
+   *   shiprocket_status = "failed"
+   *
+   * Customer must still see "Packed".
+   * A Shiprocket API failure must never replace the
+   * customer's actual order status.
    */
   const effectiveStatus =
-    order?.shiprocket_status ||
     order?.status ||
     "pending";
 
@@ -788,16 +790,18 @@ export default function TrackOrder() {
                     </div>
                   )}
 
-                  {order.shiprocket_status && (
+                  {order.shipment_id && (
                     <div>
                       <span>
-                        Shiprocket
+                        Shipment
                       </span>
 
                       <strong>
-                        {formatStatus(
-                          order.shiprocket_status
-                        )}
+                        {order.shiprocket_status
+                          ? formatStatus(
+                              order.shiprocket_status
+                            )
+                          : "Created"}
                       </strong>
                     </div>
                   )}
