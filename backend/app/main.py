@@ -177,7 +177,7 @@ class ResetPasswordIn(BaseModel):
 class Address(BaseModel):
     label: str = "Home"
     name: str
-    phone: str
+    phone: str = ""
     address: str
     city: str
     state: str = "Telangana"
@@ -1295,6 +1295,11 @@ def signup_verify_otp(x: SignupOTPVerify):
         }
     )
 
+    try:
+        notify_account_change(user, "Welcome to Amma Home Foods", "Your account has been created successfully. Welcome to the Amma Home Foods family!")
+    except Exception as exc:
+        print("SIGNUP WELCOME NOTIFICATION ERROR:", str(exc))
+
     return {
         "ok": True,
         "message": "Account created successfully.",
@@ -1356,6 +1361,11 @@ def login(x: Login):
     user = db.users.find_one({
         "_id": user["_id"]
     })
+
+    try:
+        notify_account_change(user, "New login to your account", "A successful login was detected on your Amma Home Foods account.")
+    except Exception as exc:
+        print("LOGIN NOTIFICATION ERROR:", str(exc))
 
     return {
         "token": token_for(user),
@@ -1434,6 +1444,11 @@ def google(x: GoogleLogin):
         result = db.users.insert_one(u)
         u["_id"] = result.inserted_id
 
+    try:
+        notify_account_change(u, "Google login successful", "Your Amma Home Foods account was accessed successfully using Google sign-in.")
+    except Exception as exc:
+        print("GOOGLE LOGIN NOTIFICATION ERROR:", str(exc))
+
     return {
         "token": token_for(u),
         "user": clean_doc(u)
@@ -1446,6 +1461,44 @@ def google(x: GoogleLogin):
 @app.get("/api/auth/me")
 def me(u=Depends(auth)):
     return clean_doc(u)
+
+
+class PhoneUpdateIn(BaseModel):
+    phone: str = Field(min_length=10, max_length=15)
+
+
+@app.put("/api/auth/phone")
+def update_account_phone(x: PhoneUpdateIn, u=Depends(auth)):
+    new_phone = re.sub(r"\D", "", str(x.phone or ""))
+    if len(new_phone) == 12 and new_phone.startswith("91"):
+        new_phone = new_phone[2:]
+    if not re.fullmatch(r"[6-9]\d{9}", new_phone):
+        raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
+
+    old_phone = str(u.get("phone") or "").strip()
+    if old_phone and normalize_indian_mobile(old_phone) == normalize_indian_mobile(new_phone):
+        raise HTTPException(400, "Please enter a different mobile number")
+
+    duplicate = db.users.find_one({"phone": new_phone, "_id": {"$ne": u["_id"]}})
+    if duplicate:
+        raise HTTPException(409, "This mobile number is already linked to another account")
+
+    db.users.update_one({"_id": u["_id"]}, {"$set": {"phone": new_phone, "updated_at": now()}})
+    updated = db.users.find_one({"_id": u["_id"]})
+    send_notification_email(str(updated.get("email") or ""), "Amma Home Foods — Mobile Number Updated", "Mobile number updated successfully", f"Hello {updated.get('name') or 'Customer'},\n\nYour Amma Home Foods account mobile number has been updated successfully.\n\nNew mobile number: +91 {new_phone}\n\nIf you did not make this change, please contact Amma Home Foods immediately.")
+    send_account_whatsapp(new_phone, f"AMMA HOME FOODS\n\nMOBILE NUMBER UPDATED\n\nYour account mobile number is now +91 {new_phone}.\n\nIf you did not make this change, please contact Amma Home Foods immediately.")
+    if old_phone and normalize_indian_mobile(old_phone) != normalize_indian_mobile(new_phone):
+        send_account_whatsapp(old_phone, "AMMA HOME FOODS\n\nSECURITY ALERT\n\nYour account mobile number was changed. If you did not make this change, please contact Amma Home Foods immediately.")
+    return clean_doc(updated)
+
+
+@app.post("/api/auth/logout")
+def logout(u=Depends(auth)):
+    try:
+        notify_account_change(u, "Logged out successfully", "You have successfully logged out of your Amma Home Foods account.")
+    except Exception as exc:
+        print("LOGOUT NOTIFICATION ERROR:", str(exc))
+    return {"ok": True, "message": "Logged out successfully."}
 
 
 # =========================================================
@@ -1747,6 +1800,12 @@ def reset_password(x: ResetPasswordIn):
         }
     )
 
+    refreshed_user = db.users.find_one({"_id": user["_id"]})
+    try:
+        notify_account_change(refreshed_user, "Password changed successfully", "Your Amma Home Foods password has been changed successfully.")
+    except Exception as exc:
+        print("PASSWORD RESET NOTIFICATION ERROR:", str(exc))
+
     return {
         "ok": True,
         "message": "Password reset successfully."
@@ -1897,13 +1956,54 @@ def addresses(u=Depends(auth)):
 @app.post("/api/addresses")
 def add_address(x:Address,u=Depends(auth)):
     d=x.model_dump(); d["user_id"]=u["_id"]; d["created_at"]=now()
-    r=db.addresses.insert_one(d); d["_id"]=r.inserted_id; return clean_doc(d)
+    r=db.addresses.insert_one(d); d["_id"]=r.inserted_id
+    try:
+        notify_account_change(u, "Address saved successfully", "A new delivery address was added to your Amma Home Foods account.")
+    except Exception as exc:
+        print("ADDRESS ADD NOTIFICATION ERROR:", str(exc))
+    return clean_doc(d)
 @app.put("/api/addresses/{aid}")
 def edit_address(aid:str,x:Address,u=Depends(auth)):
-    db.addresses.update_one({"_id":__import__("bson").ObjectId(aid),"user_id":u["_id"]},{"$set":x.model_dump()}); return {"ok":True}
+    try:
+        address_id = __import__("bson").ObjectId(aid)
+    except Exception:
+        raise HTTPException(400, "Invalid address ID")
+
+    existing = db.addresses.find_one({"_id": address_id, "user_id": u["_id"]})
+    if not existing:
+        raise HTTPException(404, "Address not found")
+
+    changes = x.model_dump(exclude_unset=True)
+    db.addresses.update_one(
+        {"_id": address_id, "user_id": u["_id"]},
+        {"$set": {**changes, "updated_at": now()}},
+    )
+    updated = db.addresses.find_one({"_id": address_id, "user_id": u["_id"]})
+
+    try:
+        notify_account_change(
+            u,
+            "Address updated successfully",
+            "Your saved delivery address was updated successfully.",
+        )
+    except Exception as exc:
+        print("ADDRESS UPDATE NOTIFICATION ERROR:", str(exc))
+
+    return clean_doc(updated)
 @app.delete("/api/addresses/{aid}")
 def del_address(aid:str,u=Depends(auth)):
-    db.addresses.delete_one({"_id":__import__("bson").ObjectId(aid),"user_id":u["_id"]}); return {"ok":True}
+    try:
+        address_id = __import__("bson").ObjectId(aid)
+    except Exception:
+        raise HTTPException(400, "Invalid address ID")
+    result = db.addresses.delete_one({"_id": address_id, "user_id": u["_id"]})
+    if result.deleted_count == 0:
+        raise HTTPException(404, "Address not found")
+    try:
+        notify_account_change(u, "Address removed", "A saved delivery address was removed from your account.")
+    except Exception as exc:
+        print("ADDRESS DELETE NOTIFICATION ERROR:", str(exc))
+    return {"ok":True}
 
 # =========================================================
 # EMAIL / PDF / WHATSAPP
@@ -3640,6 +3740,43 @@ def send_whatsapp(order, text):
     if not phone:
         return False
     return send_evolution_text(phone, text)
+
+
+def send_account_whatsapp(phone: str, text: str) -> bool:
+    try:
+        return send_evolution_text(phone, text)
+    except Exception as exc:
+        print("ACCOUNT WHATSAPP NOTIFICATION ERROR:", str(exc))
+        return False
+
+
+def send_notification_email(to_email: str, subject: str, title: str, body: str) -> bool:
+    """Branded notification email for account/contact events; no order PDFs."""
+    if not to_email:
+        return False
+    key = os.getenv("RESEND_API_KEY", "").strip()
+    if not key:
+        print("ACCOUNT EMAIL NOTIFICATION: RESEND_API_KEY is not configured")
+        return False
+    html = f"""<!doctype html><html><body style="margin:0;background:#f1f3ee;font-family:Arial,Helvetica,sans-serif;"><div style="max-width:620px;margin:35px auto;padding:0 14px;"><div style="background:#174c35;color:#fff;border-radius:18px 18px 0 0;padding:24px 28px;"><div style="font-size:22px;font-weight:800;">AMMA HOME FOODS</div><div style="margin-top:5px;color:#dbe9df;font-size:12px;">Authentic Taste. Pure Love.</div></div><div style="background:#fff;padding:34px 30px;border:1px solid #e2e9e3;"><div style="display:inline-block;background:#edf7ef;color:#287047;border-radius:20px;padding:7px 11px;font-size:10px;font-weight:800;letter-spacing:1px;">ACCOUNT &amp; SECURITY</div><h2 style="color:#173628;font-size:26px;margin:18px 0 10px;">{title}</h2><p style="color:#66746c;font-size:14px;line-height:1.7;white-space:pre-line;">{body}</p></div><div style="background:#174c35;color:#bdd2c4;text-align:center;padding:18px;font-size:10px;line-height:1.6;border-radius:0 0 18px 18px;">Bellampalli, Mancherial Dist, Telangana - 500001<br>6300787801 | 9010420155 | ammahomefoods02@gmail.com<br>© Amma Home Foods</div></div></body></html>"""
+    try:
+        response = requests.post("https://api.resend.com/emails", headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, json={"from": os.getenv("RESEND_FROM", "Amma Home Foods <noreply@ammahomepickles.in>"), "to": [to_email], "subject": subject, "html": html}, timeout=20)
+        if not response.ok:
+            print("ACCOUNT EMAIL NOTIFICATION ERROR:", response.text[:1000])
+        return response.ok
+    except Exception as exc:
+        print("ACCOUNT EMAIL NOTIFICATION ERROR:", str(exc))
+        return False
+
+
+def notify_account_change(user: dict, title: str, email_body: str) -> dict:
+    name = str(user.get("name") or "Customer").strip()
+    email = str(user.get("email") or "").strip()
+    phone = str(user.get("phone") or "").strip()
+    message = f"Hello {name},\n\n{email_body}\n\nIf you did not make this change, please contact Amma Home Foods immediately."
+    email_sent = send_notification_email(email, f"Amma Home Foods — {title}", title, message) if email else False
+    whatsapp_sent = send_account_whatsapp(phone, f"AMMA HOME FOODS\n\n{title}\n\n{message}") if phone else False
+    return {"email_sent": email_sent, "whatsapp_sent": whatsapp_sent}
 
 # ---------- ORDERS ----------
 STATUS = [
@@ -5893,7 +6030,26 @@ async def shiprocket_webhook(
 # ---------- CONTACT / INVOICE ----------
 @app.post("/api/contact")
 def contact(x:ContactIn):
-    d=x.model_dump(); d["created_at"]=now(); db.contacts.insert_one(d); return {"ok":True}
+    name = x.name.strip()
+    email = str(x.email).strip().lower()
+    phone = str(x.phone or "").strip()
+    message = x.message.strip()
+    if len(name) < 2:
+        raise HTTPException(400, "Please enter a valid name")
+    if not message:
+        raise HTTPException(400, "Please enter your message")
+    if phone and not re.fullmatch(r"[6-9]\d{9}", re.sub(r"\D", "", phone)):
+        raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
+    d = {"name": name, "email": email, "phone": phone, "message": message, "created_at": now()}
+    result = db.contacts.insert_one(d)
+    try:
+        admin_body = f"New website contact message received.\n\nName: {name}\nEmail: {email}\nPhone: {phone or 'Not provided'}\n\nMessage:\n{message}"
+        send_notification_email(BRAND_EMAIL, f"Amma Home Foods — New Contact Message from {name}", "New contact message", admin_body)
+        send_account_whatsapp(BRAND_PHONES.split("|")[0].strip(), f"AMMA HOME FOODS\n\nNEW CONTACT MESSAGE\n\nName: {name}\nEmail: {email}\nPhone: {phone or 'Not provided'}\n\nMessage:\n{message}")
+        send_notification_email(email, "Amma Home Foods — Message Received", "Message sent successfully", f"Hello {name},\n\nThank you for contacting Amma Home Foods. We have received your message successfully and our team will get back to you soon.")
+    except Exception as exc:
+        print("CONTACT NOTIFICATION ERROR:", str(exc))
+    return {"ok": True, "message": "Message sent successfully.", "id": str(result.inserted_id)}
 @app.get("/api/admin/contacts")
 def admin_contacts(u=Depends(admin_user)):
     return [clean_doc(x) for x in db.contacts.find({}).sort("created_at",DESCENDING)]
