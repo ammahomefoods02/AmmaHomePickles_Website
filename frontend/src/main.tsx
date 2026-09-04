@@ -1963,6 +1963,19 @@ function Checkout() {
   });
 
   /* ---------------------------------------------
+     KEEP NEW-ADDRESS PHONE IN SYNC WITH ACCOUNT
+     --------------------------------------------- */
+
+  useEffect(() => {
+    if (user?.phone) {
+      setNewAddress((previous) => ({
+        ...previous,
+        phone: user.phone || "",
+      }));
+    }
+  }, [user?.phone]);
+
+  /* ---------------------------------------------
      LOAD USER ADDRESSES
      --------------------------------------------- */
 
@@ -3054,7 +3067,16 @@ function Account() {
     try {
       setSavingPhone(true);
       const updatedUser = await api("/auth/phone", { method: "PUT", body: JSON.stringify({ phone: digits }) });
-      setUser(updatedUser); setShowPhoneForm(false); setNewPhone(updatedUser?.phone || digits); showToast("Mobile number updated successfully.");
+      setUser(updatedUser);
+      setAddresses((previous) =>
+        previous.map((address) => ({
+          ...address,
+          phone: updatedUser?.phone || digits,
+        }))
+      );
+      setShowPhoneForm(false);
+      setNewPhone(updatedUser?.phone || digits);
+      showToast("Mobile number updated successfully. Saved addresses and existing order contact numbers were synchronized.");
     } catch (error: any) { showToast(error?.message || "Could not update mobile number. Please try again.", "error"); }
     finally { setSavingPhone(false); }
   };
