@@ -230,6 +230,39 @@ async function apiBlob(path: string) {
 }
 
 const AppCtx = createContext<any>(null);
+
+type ToastState = { type: "success" | "error" | "info"; message: string } | null;
+function SiteToast() {
+  const [toast, setToast] = useState<ToastState>(null);
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent).detail || {};
+      setToast({ type: detail.type === "error" ? "error" : detail.type === "info" ? "info" : "success", message: String(detail.message || "") });
+      window.setTimeout(() => setToast(null), 3200);
+    };
+    window.addEventListener("ahf-toast", handler);
+    return () => window.removeEventListener("ahf-toast", handler);
+  }, []);
+  if (!toast) return null;
+  const error = toast.type === "error";
+  return (
+    <AnimatePresence>
+      <motion.div initial={{ opacity: 0, y: -18, scale: .96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -12, scale: .97 }} transition={{ duration: .22 }} style={{ position: "fixed", top: 22, left: "50%", transform: "translateX(-50%)", zIndex: 99999, minWidth: 280, maxWidth: "calc(100vw - 32px)", padding: "13px 18px", borderRadius: 14, display: "flex", alignItems: "center", gap: 10, background: error ? "#fff4f2" : "#effaf2", color: error ? "#9d2f24" : "#17653d", border: `1px solid ${error ? "#f1c9c3" : "#c9e5d2"}`, boxShadow: "0 14px 40px rgba(20,50,35,.18)", fontWeight: 700, fontSize: 14 }} role="status">
+        <span style={{ fontSize: 18 }}>{error ? "✕" : "✓"}</span><span>{toast.message}</span>
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+function showToast(
+  message: string,
+  type: "success" | "error" | "info" = "success",
+) {
+  window.dispatchEvent(
+    new CustomEvent("ahf-toast", {
+      detail: { message, type },
+    }),
+  );
+}
 function Provider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserT | null>(null),
     [cart, setCart] = useState<CartItem[]>(() =>
@@ -266,9 +299,13 @@ function Provider({ children }: { children: React.ReactNode }) {
           : x,
       ),
     );
-  const logout = () => {
+  const logout = async () => {
+    try { await api("/auth/logout", { method: "POST" }); } catch (error) { console.error("Logout notification failed:", error); }
     localStorage.removeItem("token");
+    localStorage.removeItem("user");
     setUser(null);
+    showToast("Logged out successfully.");
+    window.setTimeout(() => window.location.assign("/"), 350);
   };
   const total = cart.reduce((s, x) => s + x.price * x.quantity, 0);
   return (
@@ -1133,42 +1170,19 @@ function Home() {
 }
 function ContactForm() {
   const [f, setF] = useState({ name: "", email: "", phone: "", message: "" });
-  const [ok, setOk] = useState("");
+  const [loading, setLoading] = useState(false);
   return (
-    <form
-      onSubmit={async (e) => {
-        e.preventDefault();
-        await api("/contact", { method: "POST", body: JSON.stringify(f) });
-        setOk("Message sent successfully.");
-        setF({ name: "", email: "", phone: "", message: "" });
-      }}
-    >
-      <input
-        required
-        placeholder="Your name"
-        value={f.name}
-        onChange={(e) => setF({ ...f, name: e.target.value })}
-      />
-      <input
-        required
-        type="email"
-        placeholder="Email"
-        value={f.email}
-        onChange={(e) => setF({ ...f, email: e.target.value })}
-      />
-      <input
-        placeholder="Phone"
-        value={f.phone}
-        onChange={(e) => setF({ ...f, phone: e.target.value })}
-      />
-      <textarea
-        required
-        placeholder="Your message"
-        value={f.message}
-        onChange={(e) => setF({ ...f, message: e.target.value })}
-      />
-      <button className="btn primary">Send Message</button>
-      {ok && <span className="success">{ok}</span>}
+    <form onSubmit={async (e) => {
+      e.preventDefault(); if (loading) return; setLoading(true);
+      try { await api("/contact", { method: "POST", body: JSON.stringify(f) }); setF({ name: "", email: "", phone: "", message: "" }); showToast("Message sent successfully."); }
+      catch (error: any) { showToast(error?.message || "Failed to send message. Please check your details and try again.", "error"); }
+      finally { setLoading(false); }
+    }}>
+      <input required minLength={2} placeholder="Your name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+      <input required type="email" placeholder="Email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
+      <input inputMode="tel" maxLength={10} placeholder="Phone" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value.replace(/\D/g, "").slice(0, 10) })} />
+      <textarea required minLength={3} placeholder="Your message" value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} />
+      <button className="btn primary" disabled={loading}>{loading ? "Sending..." : "Send Message"}</button>
     </form>
   );
 }
@@ -1331,6 +1345,7 @@ function Login() {
 
     localStorage.setItem("token", r.token);
     setUser(r.user);
+    showToast(`Welcome back, ${r.user?.name || "Customer"}!`);
 
     nav(
       r.user?.role === "admin"
@@ -1410,6 +1425,7 @@ function Login() {
       );
 
       setUser(r.user);
+      showToast(`Welcome to Amma Home Foods, ${r.user?.name || "Customer"}!`);
 
       nav(
         r.user?.role === "admin"
@@ -1755,6 +1771,7 @@ function Login() {
         }
 
         setUser(data.user);
+        showToast(`Welcome back, ${data.user?.name || "Customer"}!`);
 
         if (data.user?.role === "admin") {
           nav("/admin");
@@ -2865,18 +2882,20 @@ const grandTotal = total + deliveryCharge;
 }
 
 function Account() {
-  const { user, logout } = useApp();
+  const { user, setUser, logout } = useApp();
 
   const [orders, setOrders] = useState<any[]>([]);
   const [addresses, setAddresses] = useState<any[]>([]);
   const [showAddressForm, setShowAddressForm] = useState(false);
   const [savingAddress, setSavingAddress] = useState(false);
   const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
+  const [showPhoneForm, setShowPhoneForm] = useState(false);
+  const [newPhone, setNewPhone] = useState(user?.phone || "");
+  const [savingPhone, setSavingPhone] = useState(false);
 
   const emptyForm = {
     label: "Home",
     name: user?.name || user?.full_name || "",
-    phone: user?.phone || "",
     address: "",
     city: "Bellampalli",
     state: "Telangana",
@@ -2910,7 +2929,6 @@ function Account() {
     setForm({
       label: "Home",
       name: user?.name || user?.full_name || "",
-      phone: user?.phone || "",
       address: "",
       city: "Bellampalli",
       state: "Telangana",
@@ -2929,7 +2947,6 @@ function Account() {
     setForm({
       label: a.label || "Home",
       name: a.name || user?.name || "",
-      phone: a.phone || user?.phone || "",
       address: a.address || "",
       city: a.city || "Bellampalli",
       state: a.state || "Telangana",
@@ -2945,16 +2962,6 @@ function Account() {
   const saveAddress = async () => {
     if (!form.name.trim()) {
       alert("Please enter your full name.");
-      return;
-    }
-
-    if (!form.phone.trim()) {
-      alert("Please enter your mobile number.");
-      return;
-    }
-
-    if (!/^\d{10}$/.test(form.phone.trim())) {
-      alert("Please enter a valid 10-digit mobile number.");
       return;
     }
 
@@ -3004,7 +3011,7 @@ function Account() {
         setShowAddressForm(false);
         setEditingAddressId(null);
 
-        alert("Address updated successfully.");
+        showToast("Address updated successfully.");
         return;
       }
 
@@ -3026,17 +3033,30 @@ function Account() {
       setForm({
         ...emptyForm,
         name: user?.name || user?.full_name || "",
-        phone: user?.phone || "",
       });
+      showToast("Address saved successfully.");
 
     } catch (error: any) {
-      alert(
+      showToast(
         error?.message ||
-          "Could not save the address. Please try again."
+          "Could not save the address. Please try again.",
+        "error"
       );
     } finally {
       setSavingAddress(false);
     }
+  };
+
+  const updatePhone = async () => {
+    const digits = newPhone.replace(/\D/g, "");
+    if (!/^[6-9]\d{9}$/.test(digits)) { showToast("Please enter a valid 10-digit mobile number.", "error"); return; }
+    if (digits === String(user?.phone || "").replace(/\D/g, "")) { showToast("Please enter a different mobile number.", "error"); return; }
+    try {
+      setSavingPhone(true);
+      const updatedUser = await api("/auth/phone", { method: "PUT", body: JSON.stringify({ phone: digits }) });
+      setUser(updatedUser); setShowPhoneForm(false); setNewPhone(updatedUser?.phone || digits); showToast("Mobile number updated successfully.");
+    } catch (error: any) { showToast(error?.message || "Could not update mobile number. Please try again.", "error"); }
+    finally { setSavingPhone(false); }
   };
 
   /* ================================
@@ -3055,10 +3075,12 @@ function Account() {
       setAddresses((previous) =>
         previous.filter((item) => item._id !== id)
       );
+      showToast("Address deleted successfully.");
     } catch (error: any) {
-      alert(
+      showToast(
         error?.message ||
-          "Could not delete address."
+          "Could not delete address.",
+        "error"
       );
     }
   };
@@ -3106,6 +3128,13 @@ function Account() {
 
         </div>
 
+        <section className="accountcard" style={{ marginBottom: 22, padding: 22, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 18, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            <div style={{ width: 46, height: 46, borderRadius: 14, display: "grid", placeItems: "center", background: "#edf7ef", color: "#286744" }}><Phone size={20} /></div>
+            <div><span className="account-eyebrow">ACCOUNT MOBILE NUMBER</span><h3 style={{ margin: "5px 0 3px" }}>{user.phone ? `+91 ${user.phone}` : "No mobile number added"}</h3><p style={{ margin: 0 }}>Used for account notifications and WhatsApp alerts.</p></div>
+          </div>
+          <button type="button" className="account-add-address-btn" onClick={() => { setNewPhone(user.phone || ""); setShowPhoneForm(true); }}>Change number</button>
+        </section>
 
         {/* ================================
             STATISTICS
@@ -3304,13 +3333,6 @@ function Account() {
                         user?.name ||
                         "Customer"}
                     </h3>
-
-                    {a.phone && (
-                      <div className="account-address-phone">
-                        <Phone size={14} />
-                        <span>{a.phone}</span>
-                      </div>
-                    )}
 
                     <p>
                       {a.address ||
@@ -3514,26 +3536,6 @@ function Account() {
                   </label>
 
 
-                  <label>
-                    Mobile number
-
-                    <input
-                      value={form.phone}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          phone:
-                            e.target.value
-                              .replace(/\D/g, "")
-                              .slice(0, 10),
-                        })
-                      }
-                      placeholder="Enter mobile number"
-                      inputMode="tel"
-                      maxLength={10}
-                    />
-                  </label>
-
 
                   <label className="full">
                     Address
@@ -3643,6 +3645,21 @@ function Account() {
 
           )}
 
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {showPhoneForm && (
+            <div className="checkout-address-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowPhoneForm(false); }}>
+              <motion.div className="checkout-address-modal" initial={{ opacity: 0, scale: .94, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: .96, y: 15 }} transition={{ duration: .22 }} onMouseDown={(event) => event.stopPropagation()}>
+                <div className="checkout-modal-header"><div><span>ACCOUNT SECURITY</span><h2>Change mobile number</h2></div><button type="button" onClick={() => setShowPhoneForm(false)} aria-label="Close"><X size={20} /></button></div>
+                <div className="checkout-form-grid">
+                  <label className="full">Current mobile number<input value={user.phone ? `+91 ${user.phone}` : "Not added"} readOnly /></label>
+                  <label className="full">New mobile number<input autoFocus value={newPhone} onChange={(e) => setNewPhone(e.target.value.replace(/\D/g, "").slice(0, 10))} placeholder="Enter new 10-digit number" inputMode="tel" maxLength={10} /></label>
+                </div>
+                <div className="checkout-modal-actions"><button type="button" disabled={savingPhone} onClick={() => setShowPhoneForm(false)}>Cancel</button><button type="button" className="primary" disabled={savingPhone} onClick={updatePhone}>{savingPhone ? "Updating..." : "Update Number"}</button></div>
+              </motion.div>
+            </div>
+          )}
         </AnimatePresence>
 
       </main>
@@ -7036,6 +7053,7 @@ function ProductAdmin({ products, reload }: any) {
 function App() {
   return (
     <Provider>
+      <SiteToast />
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/pickles" element={<ProductPage category="Pickles" />} />
