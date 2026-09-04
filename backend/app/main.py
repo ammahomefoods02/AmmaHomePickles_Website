@@ -4931,7 +4931,7 @@ def shiprocket_cancel(
 
 # ---------- SHIPROCKET WEBHOOK ----------
 
-@app.post("/api/webhooks/shiprocket")
+@app.post("/api/webhooks/tracking")
 async def shiprocket_webhook(
     request: Request,
     x_api_key: Optional[str] = Header(None)
