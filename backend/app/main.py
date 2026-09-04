@@ -398,7 +398,25 @@ def _rounded(draw, xy, radius, fill, outline=None, width=1):
 
 
 def _fetch_brand_logo_image():
-    """Fetch the public Amma Home Foods logo for the WhatsApp image."""
+    """
+    Load the WhatsApp logo from the backend path first.
+    Fallback to the public website logo only if the backend file is unavailable.
+    """
+    candidates = [
+        Path(WHATSAPP_LOGO_PATH),
+        Path(__file__).resolve().parent / "logo.jpg",
+        Path(__file__).resolve().parent / "logo.png",
+        UPLOAD_DIR / "logo.jpg",
+        UPLOAD_DIR / "logo.png",
+    ]
+
+    for path in candidates:
+        try:
+            if path.exists() and path.is_file():
+                return Image.open(path).convert("RGBA")
+        except Exception as e:
+            print("WHATSAPP LOCAL LOGO ERROR:", str(e))
+
     try:
         r = requests.get(BRAND_LOGO_URL, timeout=10)
         r.raise_for_status()
@@ -406,7 +424,6 @@ def _fetch_brand_logo_image():
     except Exception as e:
         print("WHATSAPP LOGO FETCH ERROR:", str(e))
         return None
-
 
 def _fetch_order_product_image(order):
     """Try to use the first ordered product image as the decorative food image."""
@@ -551,101 +568,106 @@ def _order_payment_label(order):
 
 def whatsapp_confirmation_image(order) -> bytes:
     """
-    Exact 3rd-reference-style WhatsApp confirmation artwork.
+    WhatsApp order-confirmation artwork matching the supplied reference screenshot.
 
     IMPORTANT:
-    - This function only creates the WhatsApp image.
-    - PDF generation/sending is untouched.
-    - All order-specific text is read dynamically from the backend order.
+    - Only the WhatsApp confirmation artwork is changed here.
+    - order_id_pdf() and invoice_pdf() are NOT modified.
+    - All order/customer/item values are read dynamically from the backend order.
+    - The logo is loaded from the backend logo path first.
     """
-    W, H = 1080, 1500
+    W, H = 1080, 1540
 
-    # Reference design palette.
-    outer = (35, 171, 103)
-    outer_dark = (24, 126, 76)
-    cream = (255, 253, 239)
-    dark = (22, 57, 43)
+    # Reference screenshot palette.
+    bg = (238, 247, 239)
+    cream = (255, 253, 242)
+    dark = (19, 45, 34)
     green = (5, 91, 57)
-    green2 = (8, 105, 65)
+    green2 = (12, 112, 67)
     pale_green = (232, 244, 222)
-    pale_blue = (225, 242, 251)
-    pale_gold = (250, 241, 207)
+    pale_blue = (226, 242, 250)
+    pale_gold = (251, 243, 211)
     white = (255, 255, 255)
-    blue = (20, 105, 190)
-    border = (208, 226, 207)
-    muted = (91, 108, 99)
+    blue = (18, 105, 178)
+    red = (194, 48, 42)
+    border = (210, 226, 211)
+    muted = (93, 107, 99)
 
-    im = Image.new("RGB", (W, H), outer)
+    im = Image.new("RGB", (W, H), bg)
     draw = ImageDraw.Draw(im)
 
-    # Subtle botanical outer background, matching the reference feel.
-    for yy in range(45, H, 145):
-        for xx in range(20, W, 170):
-            _leaf(draw, xx, yy, 0.52, False, (42, 153, 91))
-            _leaf(draw, xx+45, yy+28, 0.38, True, (39, 146, 86))
+    # Soft WhatsApp-style botanical background.
+    for yy in range(20, H, 110):
+        for xx in range(20, W, 135):
+            _leaf(draw, xx, yy, 0.25, False, (215, 235, 216))
+            _leaf(draw, xx + 35, yy + 25, 0.18, True, (222, 240, 222))
 
-    # Main cream sheet.
-    sheet = (66, 20, W-66, H-30)
+    # Main reference sheet.
+    sheet = (70, 18, W - 70, H - 20)
     _rounded(draw, sheet, 34, cream)
 
-    # Decorative corner foliage.
-    _leaf(draw, 105, 80, 0.75, False, (101, 181, 110))
-    _leaf(draw, 140, 108, 0.55, False, (72, 160, 91))
-    _leaf(draw, W-105, H-86, 0.85, True, (101, 181, 110))
-    _leaf(draw, W-150, H-118, 0.55, True, (72, 160, 91))
-
     # Fonts.
-    brand_font = _whatsapp_font(39, True)
-    title_font = _whatsapp_font(34, True)
-    section_font = _whatsapp_font(25, True)
-    body = _whatsapp_font(21, False)
-    body_bold = _whatsapp_font(21, True)
-    small = _whatsapp_font(16, False)
-    small_bold = _whatsapp_font(16, True)
-    tiny = _whatsapp_font(14, False)
-    script = _whatsapp_font(22, False, True)
+    brand = _whatsapp_font(42, True)
+    brand_small = _whatsapp_font(19, True)
+    title = _whatsapp_font(34, True)
+    section = _whatsapp_font(25, True)
+    body = _whatsapp_font(22, False)
+    body_bold = _whatsapp_font(22, True)
+    small = _whatsapp_font(18, False)
+    small_bold = _whatsapp_font(18, True)
+    tiny = _whatsapp_font(15, False)
+    tiny_bold = _whatsapp_font(15, True)
+    script = _whatsapp_font(24, False, True)
 
-    # ---------------- HEADER ----------------
+    # ------------------------------------------------------------------
+    # HEADER — same hierarchy as supplied screenshot.
+    # ------------------------------------------------------------------
     logo = _fetch_brand_logo_image()
-    draw.ellipse((92, 60, 245, 213), fill=white, outline=(227, 211, 166), width=2)
+    draw.ellipse((105, 42, 260, 197), fill=white, outline=(231, 214, 174), width=2)
     if logo:
         logo.thumbnail((132, 132), Image.Resampling.LANCZOS)
-        _paste_contain(im, logo, (103, 71, 234, 202))
+        _paste_contain(im, logo, (116, 54, 249, 187))
     else:
-        draw.text((168, 136), "AHF", fill=green, font=_whatsapp_font(38, True), anchor="mm")
+        draw.text((182, 119), "AHF", fill=green, font=_whatsapp_font(36, True), anchor="mm")
 
-    draw.text((260, 68), "Amma", fill=dark, font=brand_font)
-    draw.text((260, 108), "Home Foods", fill=dark, font=brand_font)
-    draw.text((260, 150), "• Authentic Taste •", fill=(175, 72, 39), font=tiny)
+    draw.text((276, 55), "Amma", fill=dark, font=brand)
+    draw.text((276, 98), "Home Foods", fill=dark, font=brand_small)
+    draw.text((278, 137), "♥ Authentic Taste ♥", fill=red, font=tiny_bold)
+    draw.text((310, 160), "Pure Love", fill=red, font=tiny_bold)
 
     # Contact block.
-    contact_x = 555
-    draw.text((contact_x, 68), "📍", font=small_bold, fill=(214, 80, 41))
-    address_lines = _fit_text(draw, BRAND_ADDRESS, tiny, 385)
-    for i, line in enumerate(address_lines[:2]):
-        draw.text((586, 70+i*18), line, fill=dark, font=tiny)
+    contact_x = 520
+    draw.text((contact_x, 55), "●", fill=(221, 75, 40), font=small_bold)
+    for i, line in enumerate(_fit_text(draw, BRAND_ADDRESS, small, 390)[:2]):
+        draw.text((548, 57 + i * 22), line, fill=dark, font=small)
 
-    draw.text((contact_x, 108), "☎", font=small_bold, fill=(214, 80, 41))
-    draw.text((586, 110), BRAND_PHONES, fill=dark, font=tiny)
+    draw.text((contact_x, 105), "☎", fill=(221, 75, 40), font=small_bold)
+    draw.text((548, 108), BRAND_PHONES, fill=dark, font=small)
 
-    draw.text((contact_x, 137), "✉", font=small_bold, fill=(214, 80, 41))
-    email_lines = _fit_text(draw, BRAND_EMAIL, tiny, 385)
-    for i, line in enumerate(email_lines[:1]):
-        draw.text((586, 139+i*18), line, fill=dark, font=tiny)
+    draw.text((contact_x, 138), "✉", fill=(221, 75, 40), font=small_bold)
+    draw.text((548, 141), BRAND_EMAIL, fill=dark, font=small)
 
-    draw.text((860, 68), "Homemade", fill=green, font=script)
-    draw.text((866, 95), "Happiness", fill=green, font=script)
-    draw.text((892, 122), "Delivered", fill=green, font=script)
-    draw.text((947, 148), "♥", fill=(190, 47, 47), font=small_bold)
+    draw.text((820, 54), "Homemade", fill=green, font=script)
+    draw.text((837, 82), "Happiness", fill=green, font=script)
+    draw.text((852, 110), "Delivered", fill=green, font=script)
+    draw.text((963, 139), "♥", fill=red, font=small_bold)
 
-    # ---------------- CONFIRMATION BAR ----------------
-    _rounded(draw, (94, 235, W-94, 320), 20, green)
-    draw.text((W//2, 263), "🛒  ORDER CONFIRMED   ✓", fill=white,
-              font=title_font, anchor="mm")
-    draw.text((W//2, 300), "THANK YOU FOR CHOOSING AMMA HOME FOODS",
-              fill=(218, 239, 224), font=tiny, anchor="mm")
+    # ------------------------------------------------------------------
+    # ORDER CONFIRMED BAR
+    # ------------------------------------------------------------------
+    _rounded(draw, (96, 215, W - 96, 300), 22, green)
+    draw.text((142, 257), "🛒", fill=white, font=title, anchor="lm")
+    draw.text((W // 2, 252), "ORDER CONFIRMED", fill=white, font=title, anchor="mm")
+    draw.ellipse((916, 230, 976, 290), fill=white)
+    draw.text((946, 259), "✓", fill=green, font=title, anchor="mm")
 
-    # ---------------- GREETING ----------------
+    # ------------------------------------------------------------------
+    # THANK-YOU BRUSH / GREETING
+    # ------------------------------------------------------------------
+    draw.rounded_rectangle((190, 324, 890, 402), radius=32, fill=(231, 243, 216))
+    draw.text((W // 2, 344), "Thank you for choosing", fill=green, font=script, anchor="ma")
+    draw.text((W // 2, 378), "Amma Home Foods! ♥", fill=green, font=script, anchor="ma")
+
     customer_name = str(
         order.get("customer_name")
         or (order.get("shipping") or {}).get("name")
@@ -656,137 +678,128 @@ def whatsapp_confirmation_image(order) -> bytes:
     total = float(order.get("total", 0) or 0)
     track_url = whatsapp_track_url(order)
 
-    draw.text((100, 350), f"Hello {customer_name}! 👋", fill=dark, font=body_bold)
-    draw.text((100, 383), "Your order has been successfully placed", fill=dark, font=body)
-    draw.text((100, 411), "and is now being prepared with care.", fill=dark, font=body)
+    draw.text((118, 427), f"Hello {customer_name}! 👋", fill=dark, font=body_bold)
+    draw.text((118, 462), "Your order has been successfully placed", fill=dark, font=body)
+    draw.text((118, 492), "and is now being prepared with care.", fill=dark, font=body)
 
-    # ---------------- ORDER DETAILS + PRODUCT IMAGE ----------------
-    details = (92, 445, W-92, 650)
-    _rounded(draw, details, 20, pale_green, border, 2)
-    draw.text((116, 468), "📦  ORDER DETAILS", fill=green, font=section_font)
+    # Right-side food visual from the actual ordered product.
+    product_image = _fetch_order_product_image(order)
+    if product_image:
+        _paste_contain(im, product_image, (690, 418, 970, 625))
+    else:
+        # Premium fallback illustration.
+        draw.ellipse((770, 470, 930, 525), fill=(230, 195, 126), outline=(130, 85, 39), width=3)
+        draw.rounded_rectangle((785, 500, 915, 600), radius=22,
+                               fill=(249, 241, 216), outline=(130, 85, 39), width=3)
+        draw.rectangle((810, 492, 890, 510), fill=(126, 82, 40))
+        draw.ellipse((705, 555, 835, 620), fill=(142, 70, 32), outline=(95, 48, 25), width=3)
+        _leaf(draw, 715, 520, 0.55, False, (48, 145, 79))
+        _leaf(draw, 744, 545, 0.42, False, (61, 157, 87))
+
+    draw.text((822, 425), "Good", fill=green, font=script)
+    draw.text((808, 452), "Food", fill=green, font=script)
+    draw.text((817, 479), "Brighter", fill=green, font=script)
+    draw.text((840, 506), "Days", fill=green, font=script)
+    draw.text((952, 528), "♥", fill=red, font=small_bold)
+
+    # ------------------------------------------------------------------
+    # ORDER DETAILS CARD
+    # ------------------------------------------------------------------
+    details = (110, 535, 690, 725)
+    _rounded(draw, details, 20, pale_green)
+    draw.text((135, 558), "📦  ORDER DETAILS", fill=green, font=section)
 
     rows = [
         ("Order ID", order_number),
         ("Payment", payment_label),
         ("Order Total", f"₹{total:,.2f}"),
-        ("Status", "Order Placed"),
+        ("Status", "✓  Order Placed"),
     ]
-    yy = 514
+    yy = 605
     for label, value in rows:
-        draw.text((120, yy), label, fill=dark, font=small_bold)
-        draw.text((270, yy), ":", fill=muted, font=small_bold)
-        vals = _fit_text(draw, value, small, 500)
-        draw.text((300, yy), vals[0], fill=dark, font=small)
-        yy += 31
+        draw.text((138, yy), label, fill=dark, font=small_bold)
+        draw.text((300, yy), ":", fill=muted, font=small_bold)
+        val_font = small_bold if label == "Status" else small
+        draw.text((327, yy), str(value), fill=green if label == "Status" else dark, font=val_font)
+        yy += 32
 
-    # Right-side food visual, like the reference.
-    product_image = _fetch_order_product_image(order)
-    if product_image:
-        _paste_contain(im, product_image, (730, 475, 1000, 630))
-    else:
-        # Clean fallback illustration: jar + bowl + leaves.
-        draw.ellipse((820, 493, 955, 545), fill=(231, 196, 127), outline=(133, 92, 42), width=3)
-        draw.rounded_rectangle((835, 515, 940, 605), radius=18, fill=(249, 242, 218), outline=(133, 92, 42), width=3)
-        draw.rectangle((850, 507, 925, 522), fill=(128, 86, 45))
-        draw.ellipse((770, 565, 870, 620), fill=(142, 70, 32), outline=(96, 51, 28), width=3)
-        _leaf(draw, 770, 505, 0.55, False, (48, 145, 79))
-        _leaf(draw, 790, 530, 0.40, False, (61, 157, 87))
+    # Small decorative leaf/bowl area in the details card.
+    draw.ellipse((585, 588, 653, 628), fill=(90, 164, 80))
+    draw.ellipse((600, 610, 660, 652), fill=(53, 137, 73))
+    draw.rounded_rectangle((582, 640, 650, 694), radius=12, fill=(250, 242, 218),
+                           outline=(136, 91, 43), width=2)
+    draw.ellipse((565, 681, 635, 716), fill=(142, 70, 32))
 
-    draw.text((775, 460), "Traditional", fill=green, font=script)
-    draw.text((785, 486), "Pickles", fill=green, font=script)
-    draw.text((845, 515), "Made with Love", fill=dark, font=tiny)
+    # ------------------------------------------------------------------
+    # TRACK YOUR ORDER
+    # ------------------------------------------------------------------
+    _rounded(draw, (110, 748, W - 110, 882), 20, pale_blue, (194, 219, 235), 2)
+    draw.text((136, 770), "🔗  TRACK YOUR ORDER", fill=green, font=section)
+    draw.text((140, 810), "Track your order anytime:", fill=dark, font=small)
 
-    # ---------------- ITEMS ----------------
-    items = order.get("items") or []
-    item_lines = []
-    for item in items:
-        name = str(item.get("name", "")).strip() or "Product"
-        weight = str(item.get("weight", "")).strip()
-        qty = int(item.get("quantity", 1) or 1)
-        price = float(item.get("price", 0) or 0)
-        item_lines.append((f"{name} • {weight}" if weight else name, qty, price * qty))
+    _rounded(draw, (140, 837, W - 140, 875), 12, green)
+    draw.text((162, 856), track_url, fill=white, font=_whatsapp_font(14, False), anchor="lm")
+    draw.text((W - 164, 856), "›", fill=white, font=title, anchor="mm")
 
-    item_card_y1, item_card_y2 = 665, 795
-    _rounded(draw, (92, item_card_y1, W-92, item_card_y2), 18, white, border, 2)
-    draw.text((116, item_card_y1+18), "ORDER ITEMS", fill=green, font=section_font)
-
-    iy = item_card_y1 + 56
-    if not item_lines:
-        draw.text((120, iy), "Order items", fill=muted, font=small)
-    else:
-        for label, qty, line_total in item_lines[:3]:
-            wrapped = _fit_text(draw, label, small, 600)
-            draw.text((120, iy), wrapped[0], fill=dark, font=small)
-            draw.text((735, iy), f"x {qty}", fill=muted, font=small)
-            draw.text((850, iy), f"₹{line_total:,.2f}", fill=dark, font=small)
-            iy += 30
-
-    # ---------------- TRACK ----------------
-    track_y1, track_y2 = 812, 943
-    _rounded(draw, (92, track_y1, W-92, track_y2), 18, pale_blue, (193, 219, 235), 2)
-    draw.text((116, track_y1+17), "🔗  TRACK YOUR ORDER", fill=green, font=section_font)
-    draw.text((120, track_y1+52), "Track your order anytime:", fill=dark, font=small)
-
-    # URL visible in image; caption repeats it so WhatsApp can make it clickable.
-    url_font = _whatsapp_font(15, False)
-    url_lines = _fit_text(draw, track_url, url_font, 820)
-    draw.rounded_rectangle((118, track_y1+80, W-118, track_y1+116),
-                           radius=12, fill=white)
-    draw.text((136, track_y1+91), url_lines[0][:95], fill=blue, font=url_font)
-
-    # ---------------- DOCUMENTS ----------------
-    doc_y1, doc_y2 = 960, 1068
-    _rounded(draw, (92, doc_y1, W-92, doc_y2), 18, pale_gold, (235, 220, 164), 2)
-    draw.text((116, doc_y1+18), "📄  YOUR ORDER DOCUMENTS ARE ATTACHED",
+    # ------------------------------------------------------------------
+    # DOCUMENTS
+    # ------------------------------------------------------------------
+    _rounded(draw, (110, 900, W - 110, 1007), 18, white, border, 2)
+    draw.text((136, 922), "📄  YOUR ORDER DOCUMENTS ARE ATTACHED BELOW:",
               fill=green, font=small_bold)
-    draw.text((130, doc_y1+54), "• Order Confirmation PDF", fill=dark, font=small)
-    draw.text((130, doc_y1+80), "• Order Invoice PDF", fill=dark, font=small)
+    draw.text((153, 957), "• Order ID", fill=dark, font=small)
+    draw.text((153, 984), "• Order Invoice", fill=dark, font=small)
 
-    # ---------------- UPDATE STRIP ----------------
-    update_y1, update_y2 = 1082, 1148
-    _rounded(draw, (92, update_y1, W-92, update_y2), 16, (218, 239, 249), (191, 218, 232), 2)
-    draw.text((116, update_y1+20), "🔔", fill=blue, font=small_bold)
-    draw.text((160, update_y1+17), "We'll keep you updated on WhatsApp",
-              fill=dark, font=small_bold)
-    draw.text((160, update_y1+40), "as your order moves through each stage.",
-              fill=dark, font=tiny)
+    # ------------------------------------------------------------------
+    # WHATSAPP UPDATE STRIP
+    # ------------------------------------------------------------------
+    _rounded(draw, (110, 1024, W - 110, 1096), 17, pale_gold)
+    draw.text((136, 1042), "🔔", fill=(241, 153, 17), font=section)
+    draw.text((184, 1042), "We'll keep you updated on WhatsApp", fill=dark, font=small_bold)
+    draw.text((184, 1069), "as your order moves through each stage.", fill=dark, font=tiny)
 
-    # ---------------- CLOSING ----------------
-    draw.text((112, 1180), "Thank you for choosing", fill=dark, font=body)
-    draw.text((112, 1208), "Amma Home Foods 🌿", fill=green, font=body_bold)
-    draw.text((112, 1238), "Authentic Taste • Pure Love", fill=dark, font=small)
-
-    draw.text((770, 1180), "Support", fill=green, font=script)
-    draw.text((750, 1205), "Small Business", fill=green, font=script)
-    draw.text((772, 1230), "Support", fill=green, font=script)
-    draw.text((935, 1245), "♥", fill=(190, 47, 47), font=body_bold)
-
-    # ---------------- PREMIUM BOTTOM BADGES ----------------
-    bottom_y = 1280
-    draw.line((100, bottom_y-18, W-100, bottom_y-18), fill=(190, 211, 190), width=2)
+    # ------------------------------------------------------------------
+    # GREEN PREMIUM FOOTER / 4 BENEFITS
+    # ------------------------------------------------------------------
+    footer_top = 1110
+    draw.polygon([
+        (70, footer_top + 20), (220, footer_top - 2), (405, footer_top + 12),
+        (590, footer_top - 3), (770, footer_top + 14), (1010, footer_top - 4),
+        (1010, H - 120), (70, H - 120)
+    ], fill=green2)
+    draw.polygon([
+        (70, footer_top + 20), (220, footer_top - 2), (405, footer_top + 12),
+        (590, footer_top - 3), (770, footer_top + 14), (1010, footer_top - 4),
+        (1010, footer_top + 38), (70, footer_top + 38)
+    ], fill=(19, 137, 77))
 
     badges = [
-        (180, "●", "Homemade", "Quality", (27, 111, 70)),
-        (405, "♟", "Traditional", "Taste", (188, 56, 49)),
-        (630, "✓", "Hygienic", "Packing", (76, 145, 79)),
-        (855, "♥", "Delivered", "with Love", (190, 56, 56)),
+        (230, "✓", "Homemade", "Quality", (18, 119, 70)),
+        (430, "♥", "Traditional", "Taste", (196, 50, 45)),
+        (650, "□", "Hygienic", "Packing", (77, 151, 74)),
+        (855, "♥", "Delivered", "with Love", (196, 50, 45)),
     ]
-    for x, icon, a, b, color in badges:
-        draw.ellipse((x-36, bottom_y-2, x+36, bottom_y+70), fill=color)
-        draw.text((x, bottom_y+34), icon, fill=white, font=body_bold, anchor="mm")
-        draw.text((x, bottom_y+88), a, fill=dark, font=tiny, anchor="mm")
-        draw.text((x, bottom_y+108), b, fill=dark, font=tiny, anchor="mm")
+    badge_y = 1160
+    for x, icon, a, b, col in badges:
+        draw.ellipse((x - 38, badge_y - 38, x + 38, badge_y + 38), fill=col, outline=white, width=2)
+        draw.text((x, badge_y), icon, fill=white, font=body_bold, anchor="mm")
+        draw.text((x, badge_y + 58), a, fill=white, font=tiny_bold, anchor="mm")
+        draw.text((x, badge_y + 79), b, fill=white, font=tiny_bold, anchor="mm")
 
-    draw.line((100, H-62, W-100, H-62), fill=(190, 211, 190), width=2)
-    draw.text((W//2, H-39),
+    draw.line((135, 1275, W - 135, 1275), fill=(203, 231, 207), width=2)
+    draw.text((W // 2, 1302),
               "Pure Homemade Taste • Freshly Prepared • Hygienic Packing",
-              fill=green, font=tiny, anchor="mm")
+              fill=white, font=small, anchor="mm")
+
+    # Final cream closing area.
+    draw.text((W // 2, 1370), "Thank you for choosing Amma Home Foods!",
+              fill=green, font=small_bold, anchor="mm")
+    draw.text((W // 2, 1404), "Authentic Taste • Pure Love",
+              fill=dark, font=small, anchor="mm")
 
     out = io.BytesIO()
-    im.save(out, format="JPEG", quality=94, optimize=True, progressive=True)
+    im.save(out, format="JPEG", quality=95, optimize=True, progressive=True)
     return out.getvalue()
-
-
 def whatsapp_order_confirmation_caption(order) -> str:
     """Short caption; URL stays clickable in WhatsApp."""
     return (
@@ -1967,6 +1980,10 @@ def del_address(aid:str,u=Depends(auth)):
 # =========================================================
 
 BRAND_LOGO_URL = "https://ammahomepickles.in/logo.jpg"
+WHATSAPP_LOGO_PATH = os.getenv(
+    "WHATSAPP_LOGO_PATH",
+    str(Path(__file__).resolve().parent / "logo.jpg"),
+)
 BRAND_ADDRESS = "Bellampalli, Mancherial Dist, Telangana - 500001"
 BRAND_PHONES = "6300787801 | 9010420155"
 BRAND_EMAIL = "ammahomefoods02@gmail.com"
