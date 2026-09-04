@@ -13,3 +13,4 @@ google-auth==2.40.3
 email-validator==2.2.0
 setuptools<82
 Pillow>=10,<13
+tzdata
