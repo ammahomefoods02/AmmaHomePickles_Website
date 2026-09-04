@@ -255,8 +255,8 @@ def normalize_indian_mobile(phone: str) -> str:
     return ""
 
 
-def send_evolution_text(phone: str, text: str) -> bool:
-    """Send a WhatsApp text through the connected Evolution Go instance."""
+def _evolution_go_request(path: str, phone: str, payload: dict) -> bool:
+    """Call Evolution Go using the connected instance token."""
     base_url = os.getenv("EVOLUTION_GO_API_URL", "").strip().rstrip("/")
     api_key = os.getenv("EVOLUTION_GO_API_KEY", "").strip()
 
@@ -269,22 +269,22 @@ def send_evolution_text(phone: str, text: str) -> bool:
         print("EVOLUTION GO ERROR: invalid Indian mobile number")
         return False
 
+    body = dict(payload)
+    body["number"] = mobile
+
     try:
         response = requests.post(
-            f"{base_url}/send/text",
+            f"{base_url}{path}",
             headers={
                 "apikey": api_key,
                 "Content-Type": "application/json",
             },
-            json={
-                "number": mobile,
-                "text": str(text),
-            },
-            timeout=20,
+            json=body,
+            timeout=30,
         )
 
         print(
-            f"EVOLUTION GO WhatsApp status={response.status_code} "
+            f"EVOLUTION GO WhatsApp {path} status={response.status_code} "
             f"content_type={response.headers.get('content-type', '')}"
         )
 
@@ -301,6 +301,290 @@ def send_evolution_text(phone: str, text: str) -> bool:
         print("EVOLUTION GO WhatsApp error:", str(e))
         return False
 
+
+def send_evolution_text(phone: str, text: str) -> bool:
+    """Send a WhatsApp text through Evolution Go."""
+    return _evolution_go_request(
+        "/send/text",
+        phone,
+        {"text": str(text)},
+    )
+
+
+def send_evolution_document(
+    phone: str,
+    document_bytes: bytes,
+    filename: str,
+    caption: str = "",
+) -> bool:
+    """Send a document through Evolution Go using base64 media."""
+    payload = {
+        "type": "document",
+        "url": base64.b64encode(document_bytes).decode("ascii"),
+        "filename": filename,
+    }
+
+    if caption:
+        payload["caption"] = caption
+
+    return _evolution_go_request(
+        "/send/media",
+        phone,
+        payload,
+    )
+
+
+def whatsapp_track_url(order) -> str:
+    order_number = str(order.get("order_number", "")).strip()
+    return (
+        "https://ammahomepickles.in/track"
+        + (f"?order={order_number}" if order_number else "")
+    )
+
+
+def whatsapp_order_confirmation_text(order) -> str:
+    order_number = str(order.get("order_number", "")).strip()
+    customer_name = (
+        order.get("customer_name")
+        or order.get("shipping", {}).get("name")
+        or "Customer"
+    )
+
+    payment_method = str(
+        order.get("payment_method", "cod")
+    ).strip().lower()
+
+    if payment_method == "razorpay":
+        payment_label = "Online Payment"
+    elif payment_method == "cod":
+        payment_label = "Cash on Delivery"
+    else:
+        payment_label = payment_method.replace("_", " ").title()
+
+    total = float(order.get("total", 0) or 0)
+
+    return (
+        "🌿 *AMMA HOME FOODS*\n\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "       🛍️ *ORDER CONFIRMED*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"Hello {customer_name}! 👋\n\n"
+        "Thank you for choosing *Amma Home Foods* ❤️\n\n"
+        "Your order has been successfully placed and\n"
+        "is now being prepared with care.\n\n"
+        "📦 *ORDER DETAILS*\n\n"
+        "Order ID:\n"
+        f"*{order_number}*\n\n"
+        "Payment:\n"
+        f"*{payment_label}*\n\n"
+        "Order Total:\n"
+        f"*₹{total:.0f}*\n\n"
+        "Status:\n"
+        "🟢 *Order Placed*\n\n"
+        "━━━━━━━━━━━━━━━━━━━━\n\n"
+        "🔎 *TRACK YOUR ORDER*\n\n"
+        "Track your order anytime:\n"
+        f"{whatsapp_track_url(order)}\n\n"
+        "━━━━━━━━━━━━━━━━━━━━\n\n"
+        "📄 Your order documents are attached below:\n\n"
+        "• Order ID\n"
+        "• Order Invoice\n\n"
+        "We’ll keep you updated on WhatsApp as\n"
+        "your order moves through each stage.\n\n"
+        "Thank you for choosing\n"
+        "*Amma Home Foods* 🌿\n\n"
+        "_Authentic Taste • Pure Love_"
+    )
+
+
+def send_order_confirmation_whatsapp(order) -> bool:
+    """
+    Send the complete confirmation sequence once:
+    confirmation text -> Order ID PDF -> Invoice PDF.
+    """
+    if order.get("whatsapp_confirmation_sent") is True:
+        return True
+
+    phone = str(order.get("phone", "")).strip()
+    if not phone:
+        return False
+
+    if not send_evolution_text(
+        phone,
+        whatsapp_order_confirmation_text(order),
+    ):
+        return False
+
+    order_number = str(order.get("order_number", "ORDER")).strip()
+
+    if not send_evolution_document(
+        phone,
+        order_id_pdf(order),
+        f"{order_number}.pdf",
+        "📄 Order Confirmation",
+    ):
+        return False
+
+    if not send_evolution_document(
+        phone,
+        invoice_pdf(order),
+        f"{order_number}-Invoice.pdf",
+        "🧾 Order Invoice",
+    ):
+        return False
+
+    db.orders.update_one(
+        {"_id": order["_id"]},
+        {
+            "$set": {
+                "whatsapp_confirmation_sent": True,
+                "whatsapp_confirmation_sent_at": now(),
+            }
+        },
+    )
+    return True
+
+
+def whatsapp_status_text(order, status: str) -> str:
+    order_number = str(order.get("order_number", "")).strip()
+    track_url = whatsapp_track_url(order)
+    courier = str(order.get("courier") or "Courier assigned").strip()
+    awb = str(order.get("awb") or "Not assigned yet").strip()
+    clean_status = str(status or "").strip().lower()
+
+    if clean_status == "processing":
+        return (
+            "🌿 *AMMA HOME FOODS*\n\n"
+            "👩‍🍳 *YOUR ORDER IS BEING PREPARED*\n\n"
+            f"Order ID:\n*{order_number}*\n\n"
+            "Your order is now being freshly prepared\n"
+            "and carefully packed. ❤️\n\n"
+            "We'll notify you when it is ready for shipment."
+        )
+
+    if clean_status == "packed":
+        return (
+            "🌿 *AMMA HOME FOODS*\n\n"
+            "📦 *YOUR ORDER IS PACKED*\n\n"
+            f"Order ID:\n*{order_number}*\n\n"
+            "Your order has been carefully packed and is\n"
+            "ready for shipment. ❤️\n\n"
+            f"🔎 Track your order:\n{track_url}"
+        )
+
+    if clean_status == "ready_to_ship":
+        return (
+            "🌿 *AMMA HOME FOODS*\n\n"
+            "📦 *READY FOR SHIPMENT*\n\n"
+            f"Order ID:\n*{order_number}*\n\n"
+            "Your order is packed and ready to be handed\n"
+            "over to the delivery partner. 🚚\n\n"
+            f"🔎 Track your order:\n{track_url}"
+        )
+
+    if clean_status == "shipped":
+        return (
+            "🚚 *YOUR ORDER HAS BEEN SHIPPED*\n\n"
+            f"Order ID:\n*{order_number}*\n\n"
+            "Courier:\n"
+            f"*{courier}*\n\n"
+            "AWB:\n"
+            f"*{awb}*\n\n"
+            "Your order is now on its way! 🎉\n\n"
+            f"🔎 Track your order:\n{track_url}"
+        )
+
+    if clean_status == "in_transit":
+        return (
+            "🚚 *YOUR ORDER IS IN TRANSIT*\n\n"
+            f"Order ID:\n*{order_number}*\n\n"
+            f"Courier: *{courier}*\n"
+            f"AWB: *{awb}*\n\n"
+            "Your package is moving through the delivery\n"
+            "network and is on its way to you. 📦\n\n"
+            f"🔎 Track your order:\n{track_url}"
+        )
+
+    if clean_status == "out_for_delivery":
+        return (
+            "🛵 *OUT FOR DELIVERY*\n\n"
+            "Your Amma Home Foods order is out for\n"
+            "delivery today! 🎉\n\n"
+            f"Order ID:\n*{order_number}*\n\n"
+            "Please keep your phone available for\n"
+            "the delivery partner.\n\n"
+            "❤️ Thank you for choosing\n"
+            "*Amma Home Foods*"
+        )
+
+    if clean_status == "delivered":
+        return (
+            "🎉 *ORDER DELIVERED*\n\n"
+            "Your Amma Home Foods order has been\n"
+            "successfully delivered.\n\n"
+            f"Order ID:\n*{order_number}*\n\n"
+            "We hope you enjoy the authentic\n"
+            "homemade taste! ❤️\n\n"
+            "🌿 *Authentic Taste • Pure Love*"
+        )
+
+    if clean_status == "cancelled":
+        return (
+            "🌿 *AMMA HOME FOODS*\n\n"
+            "❌ *ORDER CANCELLED*\n\n"
+            f"Order ID:\n*{order_number}*\n\n"
+            "Your order has been cancelled.\n"
+            "If you need help, please contact Amma Home Foods."
+        )
+
+    if clean_status == "returned":
+        return (
+            "🌿 *AMMA HOME FOODS*\n\n"
+            "↩️ *ORDER RETURNED*\n\n"
+            f"Order ID:\n*{order_number}*\n\n"
+            "Your shipment has been marked as returned.\n"
+            "Please contact Amma Home Foods if you need assistance."
+        )
+
+    return (
+        "🌿 *AMMA HOME FOODS*\n\n"
+        "📦 *ORDER UPDATE*\n\n"
+        f"Order ID:\n*{order_number}*\n\n"
+        f"Status:\n*{clean_status.replace('_', ' ').title()}*\n\n"
+        f"🔎 Track your order:\n{track_url}"
+    )
+
+
+def send_order_status_whatsapp(order, status: str) -> bool:
+    """Send one WhatsApp notification per distinct order status."""
+    clean_status = str(status or "").strip().lower()
+    if not clean_status:
+        return False
+
+    if order.get("whatsapp_last_status_sent") == clean_status:
+        return True
+
+    phone = str(order.get("phone", "")).strip()
+    if not phone:
+        return False
+
+    sent = send_evolution_text(
+        phone,
+        whatsapp_status_text(order, clean_status),
+    )
+
+    if sent:
+        db.orders.update_one(
+            {"_id": order["_id"]},
+            {
+                "$set": {
+                    "whatsapp_last_status_sent": clean_status,
+                    "whatsapp_last_status_sent_at": now(),
+                }
+            },
+        )
+
+    return sent
 
 def send_resend_email(to_email: str, subject: str, html: str):
     key = os.getenv("RESEND_API_KEY", "")
@@ -3196,11 +3480,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
     )
 
     if x.payment_method == "cod":
-        send_whatsapp(
-            d,
-            f'Amma Home Foods: Order {d["order_number"]} placed successfully. '
-            f'Total ₹{d["total"]:.0f}. Payment: COD.'
-        )
+        send_order_confirmation_whatsapp(d)
 
     return {
         "id": str(r.inserted_id),
@@ -3398,12 +3678,7 @@ def verify_payment(
                 }
             )
 
-    send_whatsapp(
-        order,
-        f"Amma Home Foods: Order "
-        f"{order['order_number']} payment received. "
-        f"Total ₹{order['total']:.0f}."
-    )
+    send_order_confirmation_whatsapp(order)
 
     return {
         "verified": True,
@@ -3671,7 +3946,8 @@ def admin_status(oid:str,x:StatusIn,u=Depends(admin_user)):
         }
     )
     o=db.orders.find_one({"_id":o["_id"]})
-    send_email(o,f"order_{x.status}"); send_whatsapp(o,f"Amma Home Foods: {o['order_number']} is now {x.status.replace('_',' ').title()}.")
+    send_email(o, f"order_{x.status}")
+    send_order_status_whatsapp(o, x.status)
     return clean_doc(o)
 @app.post("/api/admin/orders/{oid}/cod-collected")
 def cod_collected(oid: str, u=Depends(admin_user)):
@@ -4820,12 +5096,9 @@ def shiprocket_assign(
                 "shipment_awb_assigned"
             )
 
-            send_whatsapp(
+            send_order_status_whatsapp(
                 latest,
-                f'Amma Home Foods: Your order '
-                f'{latest["order_number"]} has been assigned '
-                f'to {courier or "our courier"}. '
-                f'AWB: {awb}.'
+                "shipped"
             )
 
         return {
@@ -5006,9 +5279,11 @@ def shiprocket_cancel(
 # ---------- SHIPROCKET WEBHOOK ----------
 
 @app.post("/api/webhooks/shiprocket")
+@app.post("/api/webhooks/tracking")
 async def shiprocket_webhook(
     request: Request,
-    x_shiprocket_token: Optional[str] = Header(None)
+    x_shiprocket_token: Optional[str] = Header(None),
+    x_api_key: Optional[str] = Header(None),
 ):
     expected = os.getenv(
         "SHIPROCKET_WEBHOOK_TOKEN",
@@ -5017,7 +5292,7 @@ async def shiprocket_webhook(
 
     # Your existing .env token is used here.
     if expected:
-        received = x_shiprocket_token or ""
+        received = x_api_key or x_shiprocket_token or ""
 
         if not hmac.compare_digest(
             received,
@@ -5221,15 +5496,7 @@ async def shiprocket_webhook(
             pass
 
         try:
-            send_whatsapp(
-                o,
-                (
-                    f"Amma Home Foods: "
-                    f"Order {o['order_number']} "
-                    f"tracking update — "
-                    f"{status.replace('_', ' ').title()}."
-                )
-            )
+            send_order_status_whatsapp(o, status)
         except Exception:
             pass
 
