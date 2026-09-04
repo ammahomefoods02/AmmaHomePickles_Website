@@ -396,6 +396,7 @@ def _rounded(draw, xy, radius, fill, outline=None, width=1):
     draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
 
 
+
 def _fetch_brand_logo_image():
     """Fetch the public Amma Home Foods logo for the WhatsApp image."""
     try:
@@ -407,178 +408,397 @@ def _fetch_brand_logo_image():
         return None
 
 
+def _fetch_order_product_image(order):
+    """Try to use the first ordered product image as the decorative food image."""
+    try:
+        for item in order.get("items") or []:
+            pid = item.get("product_id")
+            if not pid:
+                continue
+            try:
+                product = db.products.find_one(
+                    {"_id": __import__("bson").ObjectId(str(pid))}
+                )
+            except Exception:
+                product = None
+
+            for image_url in (product or {}).get("images") or []:
+                image_url = str(image_url).strip()
+                if not image_url:
+                    continue
+
+                if image_url.startswith("/"):
+                    image_url = BACKEND_URL.rstrip("/") + image_url
+                elif image_url.startswith("uploads/"):
+                    image_url = BACKEND_URL.rstrip("/") + "/" + image_url
+
+                if image_url.startswith(("http://", "https://")):
+                    r = requests.get(image_url, timeout=8)
+                    r.raise_for_status()
+                    return Image.open(io.BytesIO(r.content)).convert("RGBA")
+    except Exception as e:
+        print("WHATSAPP PRODUCT IMAGE FETCH ERROR:", str(e))
+    return None
+
+
+def _whatsapp_font(size: int, bold: bool = False, italic: bool = False):
+    """Load a Unicode font for the generated WhatsApp image."""
+    candidates = []
+    if italic:
+        candidates += [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+            "/usr/share/fonts/truetype/lato/Lato-Italic.ttf",
+        ]
+    elif bold:
+        candidates += [
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/lato/Lato-Bold.ttf",
+        ]
+    else:
+        candidates += [
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/lato/Lato-Regular.ttf",
+        ]
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            pass
+    return ImageFont.load_default()
+
+
+def _fit_text(draw, text, font, max_width):
+    """Wrap text to a pixel width without overflowing the WhatsApp card."""
+    text = str(text or "")
+    words = text.split()
+    if not words:
+        return [""]
+    lines, current = [], ""
+    for word in words:
+        candidate = word if not current else current + " " + word
+        if draw.textbbox((0, 0), candidate, font=font)[2] <= max_width:
+            current = candidate
+        else:
+            if current:
+                lines.append(current)
+            if draw.textbbox((0, 0), word, font=font)[2] > max_width:
+                chunk = ""
+                for ch in word:
+                    test = chunk + ch
+                    if draw.textbbox((0, 0), test, font=font)[2] <= max_width:
+                        chunk = test
+                    else:
+                        if chunk:
+                            lines.append(chunk)
+                        chunk = ch
+                current = chunk
+            else:
+                current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _rounded(draw, xy, radius, fill, outline=None, width=1):
+    draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
+
+
+def _leaf(draw, x, y, scale=1.0, flip=False, fill=(44, 139, 83)):
+    """Small decorative leaf used to reproduce the green botanical border."""
+    w, h = int(74 * scale), int(28 * scale)
+    if flip:
+        x1, x2 = x, x - w
+    else:
+        x1, x2 = x, x + w
+    draw.ellipse((min(x1, x2), y-h, max(x1, x2), y+h), fill=fill)
+    draw.line((x, y, x2, y), fill=(28, 103, 63), width=max(2, int(3*scale)))
+
+
+def _paste_contain(base, image, box):
+    """Paste an RGBA image inside box while preserving aspect ratio."""
+    if image is None:
+        return
+    x1, y1, x2, y2 = box
+    target_w, target_h = x2-x1, y2-y1
+    image = image.copy()
+    image.thumbnail((target_w, target_h), Image.Resampling.LANCZOS)
+    x = x1 + (target_w-image.width)//2
+    y = y1 + (target_h-image.height)//2
+    if image.mode == "RGBA":
+        base.paste(image, (x, y), image)
+    else:
+        base.paste(image, (x, y))
+
+
+def whatsapp_track_url(order) -> str:
+    order_number = str(order.get("order_number", "")).strip()
+    return (
+        "https://ammahomepickles.in/track"
+        + (f"?order={order_number}" if order_number else "")
+    )
+
+
+def _order_payment_label(order):
+    payment_method = str(order.get("payment_method", "cod")).strip().lower()
+    if payment_method == "razorpay":
+        return "Online Payment"
+    if payment_method == "cod":
+        return "Cash on Delivery"
+    return payment_method.replace("_", " ").title()
+
+
 def whatsapp_confirmation_image(order) -> bytes:
     """
-    Build one premium, WhatsApp-friendly order confirmation image.
+    Exact 3rd-reference-style WhatsApp confirmation artwork.
 
-    Every customer/order value is read from the backend order object.
-    The image is sent as an image message; PDFs remain separate attachments.
+    IMPORTANT:
+    - This function only creates the WhatsApp image.
+    - PDF generation/sending is untouched.
+    - All order-specific text is read dynamically from the backend order.
     """
-    W, H = 1080, 1560
-    bg = (246, 249, 244)
-    green = (18, 82, 55)
-    dark = (21, 48, 36)
-    mid = (58, 92, 72)
-    light = (233, 244, 224)
-    white = (255, 255, 255)
-    gold = (190, 139, 45)
-    border = (214, 229, 216)
-    blue = (22, 106, 180)
+    W, H = 1080, 1500
 
-    im = Image.new("RGB", (W, H), bg)
+    # Reference design palette.
+    outer = (35, 171, 103)
+    outer_dark = (24, 126, 76)
+    cream = (255, 253, 239)
+    dark = (22, 57, 43)
+    green = (5, 91, 57)
+    green2 = (8, 105, 65)
+    pale_green = (232, 244, 222)
+    pale_blue = (225, 242, 251)
+    pale_gold = (250, 241, 207)
+    white = (255, 255, 255)
+    blue = (20, 105, 190)
+    border = (208, 226, 207)
+    muted = (91, 108, 99)
+
+    im = Image.new("RGB", (W, H), outer)
     draw = ImageDraw.Draw(im)
 
-    # Header
-    _rounded(draw, (38, 30, W-38, 238), 28, green)
+    # Subtle botanical outer background, matching the reference feel.
+    for yy in range(45, H, 145):
+        for xx in range(20, W, 170):
+            _leaf(draw, xx, yy, 0.52, False, (42, 153, 91))
+            _leaf(draw, xx+45, yy+28, 0.38, True, (39, 146, 86))
+
+    # Main cream sheet.
+    sheet = (66, 20, W-66, H-30)
+    _rounded(draw, sheet, 34, cream)
+
+    # Decorative corner foliage.
+    _leaf(draw, 105, 80, 0.75, False, (101, 181, 110))
+    _leaf(draw, 140, 108, 0.55, False, (72, 160, 91))
+    _leaf(draw, W-105, H-86, 0.85, True, (101, 181, 110))
+    _leaf(draw, W-150, H-118, 0.55, True, (72, 160, 91))
+
+    # Fonts.
+    brand_font = _whatsapp_font(39, True)
+    title_font = _whatsapp_font(34, True)
+    section_font = _whatsapp_font(25, True)
+    body = _whatsapp_font(21, False)
+    body_bold = _whatsapp_font(21, True)
+    small = _whatsapp_font(16, False)
+    small_bold = _whatsapp_font(16, True)
+    tiny = _whatsapp_font(14, False)
+    script = _whatsapp_font(22, False, True)
+
+    # ---------------- HEADER ----------------
     logo = _fetch_brand_logo_image()
+    draw.ellipse((92, 60, 245, 213), fill=white, outline=(227, 211, 166), width=2)
     if logo:
-        logo.thumbnail((160, 160), Image.Resampling.LANCZOS)
-        lx = 66 + (160 - logo.width)//2
-        ly = 54 + (160 - logo.height)//2
-        # White circular logo plate.
-        draw.ellipse((56, 48, 226, 218), fill=white)
-        im.paste(logo, (lx, ly), logo if logo.mode == "RGBA" else None)
+        logo.thumbnail((132, 132), Image.Resampling.LANCZOS)
+        _paste_contain(im, logo, (103, 71, 234, 202))
     else:
-        draw.ellipse((56, 48, 226, 218), fill=white)
-        f = _whatsapp_font(42, True)
-        draw.text((141, 132), "AHF", fill=green, font=f, anchor="mm")
+        draw.text((168, 136), "AHF", fill=green, font=_whatsapp_font(38, True), anchor="mm")
 
-    title_font = _whatsapp_font(38, True)
-    sub_font = _whatsapp_font(20, False)
-    small_font = _whatsapp_font(18, False)
-    draw.text((250, 70), "AMMA HOME FOODS", fill=white, font=title_font)
-    draw.text((250, 118), "Authentic Taste. Pure Love.", fill=(219, 237, 225), font=sub_font)
-    draw.text((250, 154), BRAND_ADDRESS, fill=white, font=small_font)
-    draw.text((250, 181), f"Phone: {BRAND_PHONES}", fill=white, font=small_font)
-    draw.text((250, 207), f"Email: {BRAND_EMAIL}", fill=white, font=small_font)
+    draw.text((260, 68), "Amma", fill=dark, font=brand_font)
+    draw.text((260, 108), "Home Foods", fill=dark, font=brand_font)
+    draw.text((260, 150), "• Authentic Taste •", fill=(175, 72, 39), font=tiny)
 
-    # Confirmation strip
-    _rounded(draw, (62, 268, W-62, 352), 22, (10, 91, 58))
-    confirm_font = _whatsapp_font(34, True)
-    draw.text((W//2, 310), "ORDER CONFIRMED", fill=white, font=confirm_font, anchor="mm")
+    # Contact block.
+    contact_x = 555
+    draw.text((contact_x, 68), "📍", font=small_bold, fill=(214, 80, 41))
+    address_lines = _fit_text(draw, BRAND_ADDRESS, tiny, 385)
+    for i, line in enumerate(address_lines[:2]):
+        draw.text((586, 70+i*18), line, fill=dark, font=tiny)
 
-    order_number = str(order.get("order_number", "")).strip()
-    customer_name = (
+    draw.text((contact_x, 108), "☎", font=small_bold, fill=(214, 80, 41))
+    draw.text((586, 110), BRAND_PHONES, fill=dark, font=tiny)
+
+    draw.text((contact_x, 137), "✉", font=small_bold, fill=(214, 80, 41))
+    email_lines = _fit_text(draw, BRAND_EMAIL, tiny, 385)
+    for i, line in enumerate(email_lines[:1]):
+        draw.text((586, 139+i*18), line, fill=dark, font=tiny)
+
+    draw.text((860, 68), "Homemade", fill=green, font=script)
+    draw.text((866, 95), "Happiness", fill=green, font=script)
+    draw.text((892, 122), "Delivered", fill=green, font=script)
+    draw.text((947, 148), "♥", fill=(190, 47, 47), font=small_bold)
+
+    # ---------------- CONFIRMATION BAR ----------------
+    _rounded(draw, (94, 235, W-94, 320), 20, green)
+    draw.text((W//2, 263), "🛒  ORDER CONFIRMED   ✓", fill=white,
+              font=title_font, anchor="mm")
+    draw.text((W//2, 300), "THANK YOU FOR CHOOSING AMMA HOME FOODS",
+              fill=(218, 239, 224), font=tiny, anchor="mm")
+
+    # ---------------- GREETING ----------------
+    customer_name = str(
         order.get("customer_name")
         or (order.get("shipping") or {}).get("name")
         or "Customer"
-    )
-    payment_method = str(order.get("payment_method", "cod")).strip().lower()
-    if payment_method == "razorpay":
-        payment_label = "Online Payment"
-    elif payment_method == "cod":
-        payment_label = "Cash on Delivery"
-    else:
-        payment_label = payment_method.replace("_", " ").title()
-
+    ).strip()
+    order_number = str(order.get("order_number", "")).strip()
+    payment_label = _order_payment_label(order)
     total = float(order.get("total", 0) or 0)
     track_url = whatsapp_track_url(order)
 
-    # Greeting
-    body_font = _whatsapp_font(24, False)
-    body_bold = _whatsapp_font(24, True)
-    draw.text((70, 395), f"Hello {customer_name}!", fill=dark, font=body_bold)
-    draw.text((70, 432), "Thank you for choosing Amma Home Foods.", fill=dark, font=body_font)
-    draw.text((70, 468), "Your order has been successfully placed and is now being", fill=dark, font=body_font)
-    draw.text((70, 501), "prepared with care.", fill=dark, font=body_font)
+    draw.text((100, 350), f"Hello {customer_name}! 👋", fill=dark, font=body_bold)
+    draw.text((100, 383), "Your order has been successfully placed", fill=dark, font=body)
+    draw.text((100, 411), "and is now being prepared with care.", fill=dark, font=body)
 
-    # Order details card
-    card_y1, card_y2 = 548, 790
-    _rounded(draw, (58, card_y1, W-58, card_y2), 24, light, border, 2)
-    section_font = _whatsapp_font(27, True)
-    label_font = _whatsapp_font(21, True)
-    value_font = _whatsapp_font(21, False)
-    draw.text((88, 580), "ORDER DETAILS", fill=green, font=section_font)
+    # ---------------- ORDER DETAILS + PRODUCT IMAGE ----------------
+    details = (92, 445, W-92, 650)
+    _rounded(draw, details, 20, pale_green, border, 2)
+    draw.text((116, 468), "📦  ORDER DETAILS", fill=green, font=section_font)
 
     rows = [
         ("Order ID", order_number),
         ("Payment", payment_label),
-        ("Order Total", f"Rs.{total:,.2f}"),
+        ("Order Total", f"₹{total:,.2f}"),
         ("Status", "Order Placed"),
     ]
-    y = 632
+    yy = 514
     for label, value in rows:
-        draw.text((90, y), label, fill=dark, font=label_font)
-        draw.text((330, y), ":", fill=mid, font=label_font)
-        # Keep values inside the card.
-        draw.text((360, y), str(value), fill=dark, font=value_font)
-        y += 40
+        draw.text((120, yy), label, fill=dark, font=small_bold)
+        draw.text((270, yy), ":", fill=muted, font=small_bold)
+        vals = _fit_text(draw, value, small, 500)
+        draw.text((300, yy), vals[0], fill=dark, font=small)
+        yy += 31
 
-    # Items card
+    # Right-side food visual, like the reference.
+    product_image = _fetch_order_product_image(order)
+    if product_image:
+        _paste_contain(im, product_image, (730, 475, 1000, 630))
+    else:
+        # Clean fallback illustration: jar + bowl + leaves.
+        draw.ellipse((820, 493, 955, 545), fill=(231, 196, 127), outline=(133, 92, 42), width=3)
+        draw.rounded_rectangle((835, 515, 940, 605), radius=18, fill=(249, 242, 218), outline=(133, 92, 42), width=3)
+        draw.rectangle((850, 507, 925, 522), fill=(128, 86, 45))
+        draw.ellipse((770, 565, 870, 620), fill=(142, 70, 32), outline=(96, 51, 28), width=3)
+        _leaf(draw, 770, 505, 0.55, False, (48, 145, 79))
+        _leaf(draw, 790, 530, 0.40, False, (61, 157, 87))
+
+    draw.text((775, 460), "Traditional", fill=green, font=script)
+    draw.text((785, 486), "Pickles", fill=green, font=script)
+    draw.text((845, 515), "Made with Love", fill=dark, font=tiny)
+
+    # ---------------- ITEMS ----------------
     items = order.get("items") or []
     item_lines = []
     for item in items:
-        name = str(item.get("name", "")).strip()
+        name = str(item.get("name", "")).strip() or "Product"
         weight = str(item.get("weight", "")).strip()
         qty = int(item.get("quantity", 1) or 1)
         price = float(item.get("price", 0) or 0)
-        label = f"{name} ({weight})" if weight else name
-        item_lines.append((label, qty, price * qty))
-    item_lines = item_lines[:5]
+        item_lines.append((f"{name} • {weight}" if weight else name, qty, price * qty))
 
-    items_y1 = 815
-    item_height = 52 + max(1, len(item_lines)) * 42
-    items_y2 = items_y1 + item_height
-    _rounded(draw, (58, items_y1, W-58, items_y2), 24, white, border, 2)
-    draw.text((88, items_y1+24), "ITEMS", fill=green, font=section_font)
-    yy = items_y1 + 72
-    for name, qty, line_total in item_lines:
-        wrapped = _fit_text(draw, name, value_font, 560)
-        first = wrapped[0]
-        draw.text((90, yy), first, fill=dark, font=value_font)
-        if len(wrapped) > 1:
-            draw.text((90, yy+26), wrapped[1], fill=mid, font=small_font)
-        draw.text((710, yy), f"x {qty}", fill=mid, font=value_font)
-        draw.text((850, yy), f"Rs.{line_total:,.2f}", fill=dark, font=value_font)
-        yy += 42
+    item_card_y1, item_card_y2 = 665, 795
+    _rounded(draw, (92, item_card_y1, W-92, item_card_y2), 18, white, border, 2)
+    draw.text((116, item_card_y1+18), "ORDER ITEMS", fill=green, font=section_font)
 
-    # Track card with visible URL.
-    track_y1 = items_y2 + 24
-    track_y2 = track_y1 + 156
-    _rounded(draw, (58, track_y1, W-58, track_y2), 24, (232, 243, 250), (195, 218, 233), 2)
-    draw.text((88, track_y1+22), "TRACK YOUR ORDER", fill=green, font=section_font)
-    draw.text((88, track_y1+65), "Track your order anytime:", fill=dark, font=body_font)
-    # URL is visible in the picture; the same URL is also sent as the image caption
-    # so WhatsApp can make it clickable.
-    url_font = _whatsapp_font(18, False)
-    url_lines = _fit_text(draw, track_url, url_font, W-176)
-    for i, line in enumerate(url_lines[:2]):
-        draw.text((88, track_y1+104+i*24), line, fill=blue, font=url_font)
+    iy = item_card_y1 + 56
+    if not item_lines:
+        draw.text((120, iy), "Order items", fill=muted, font=small)
+    else:
+        for label, qty, line_total in item_lines[:3]:
+            wrapped = _fit_text(draw, label, small, 600)
+            draw.text((120, iy), wrapped[0], fill=dark, font=small)
+            draw.text((735, iy), f"x {qty}", fill=muted, font=small)
+            draw.text((850, iy), f"₹{line_total:,.2f}", fill=dark, font=small)
+            iy += 30
 
-    # Documents + updates
-    bottom_y = track_y2 + 22
-    _rounded(draw, (58, bottom_y, W-58, bottom_y+154), 24, white, border, 2)
-    draw.text((88, bottom_y+20), "YOUR ORDER DOCUMENTS", fill=green, font=section_font)
-    draw.text((96, bottom_y+66), "• Order Confirmation PDF", fill=dark, font=body_font)
-    draw.text((96, bottom_y+101), "• Order Invoice PDF", fill=dark, font=body_font)
+    # ---------------- TRACK ----------------
+    track_y1, track_y2 = 812, 943
+    _rounded(draw, (92, track_y1, W-92, track_y2), 18, pale_blue, (193, 219, 235), 2)
+    draw.text((116, track_y1+17), "🔗  TRACK YOUR ORDER", fill=green, font=section_font)
+    draw.text((120, track_y1+52), "Track your order anytime:", fill=dark, font=small)
 
-    # Footer
-    footer_y = bottom_y + 180
-    _rounded(draw, (38, footer_y, W-38, H-30), 28, green)
-    footer_font = _whatsapp_font(22, True)
-    footer_small = _whatsapp_font(18, False)
-    draw.text((W//2, footer_y+38), "We'll keep you updated on WhatsApp", fill=white, font=footer_font, anchor="mm")
-    draw.text((W//2, footer_y+72), "as your order moves through each stage.", fill=(220, 238, 225), font=footer_small, anchor="mm")
-    draw.text((W//2, footer_y+112), "AMMA HOME FOODS", fill=white, font=footer_font, anchor="mm")
-    draw.text((W//2, footer_y+145), "Authentic Taste • Pure Love", fill=(220, 238, 225), font=footer_small, anchor="mm")
+    # URL visible in image; caption repeats it so WhatsApp can make it clickable.
+    url_font = _whatsapp_font(15, False)
+    url_lines = _fit_text(draw, track_url, url_font, 820)
+    draw.rounded_rectangle((118, track_y1+80, W-118, track_y1+116),
+                           radius=12, fill=white)
+    draw.text((136, track_y1+91), url_lines[0][:95], fill=blue, font=url_font)
+
+    # ---------------- DOCUMENTS ----------------
+    doc_y1, doc_y2 = 960, 1068
+    _rounded(draw, (92, doc_y1, W-92, doc_y2), 18, pale_gold, (235, 220, 164), 2)
+    draw.text((116, doc_y1+18), "📄  YOUR ORDER DOCUMENTS ARE ATTACHED",
+              fill=green, font=small_bold)
+    draw.text((130, doc_y1+54), "• Order Confirmation PDF", fill=dark, font=small)
+    draw.text((130, doc_y1+80), "• Order Invoice PDF", fill=dark, font=small)
+
+    # ---------------- UPDATE STRIP ----------------
+    update_y1, update_y2 = 1082, 1148
+    _rounded(draw, (92, update_y1, W-92, update_y2), 16, (218, 239, 249), (191, 218, 232), 2)
+    draw.text((116, update_y1+20), "🔔", fill=blue, font=small_bold)
+    draw.text((160, update_y1+17), "We'll keep you updated on WhatsApp",
+              fill=dark, font=small_bold)
+    draw.text((160, update_y1+40), "as your order moves through each stage.",
+              fill=dark, font=tiny)
+
+    # ---------------- CLOSING ----------------
+    draw.text((112, 1180), "Thank you for choosing", fill=dark, font=body)
+    draw.text((112, 1208), "Amma Home Foods 🌿", fill=green, font=body_bold)
+    draw.text((112, 1238), "Authentic Taste • Pure Love", fill=dark, font=small)
+
+    draw.text((770, 1180), "Support", fill=green, font=script)
+    draw.text((750, 1205), "Small Business", fill=green, font=script)
+    draw.text((772, 1230), "Support", fill=green, font=script)
+    draw.text((935, 1245), "♥", fill=(190, 47, 47), font=body_bold)
+
+    # ---------------- PREMIUM BOTTOM BADGES ----------------
+    bottom_y = 1280
+    draw.line((100, bottom_y-18, W-100, bottom_y-18), fill=(190, 211, 190), width=2)
+
+    badges = [
+        (180, "●", "Homemade", "Quality", (27, 111, 70)),
+        (405, "♟", "Traditional", "Taste", (188, 56, 49)),
+        (630, "✓", "Hygienic", "Packing", (76, 145, 79)),
+        (855, "♥", "Delivered", "with Love", (190, 56, 56)),
+    ]
+    for x, icon, a, b, color in badges:
+        draw.ellipse((x-36, bottom_y-2, x+36, bottom_y+70), fill=color)
+        draw.text((x, bottom_y+34), icon, fill=white, font=body_bold, anchor="mm")
+        draw.text((x, bottom_y+88), a, fill=dark, font=tiny, anchor="mm")
+        draw.text((x, bottom_y+108), b, fill=dark, font=tiny, anchor="mm")
+
+    draw.line((100, H-62, W-100, H-62), fill=(190, 211, 190), width=2)
+    draw.text((W//2, H-39),
+              "Pure Homemade Taste • Freshly Prepared • Hygienic Packing",
+              fill=green, font=tiny, anchor="mm")
 
     out = io.BytesIO()
-    im.save(out, format="JPEG", quality=92, optimize=True, progressive=True)
+    im.save(out, format="JPEG", quality=94, optimize=True, progressive=True)
     return out.getvalue()
 
 
 def whatsapp_order_confirmation_caption(order) -> str:
-    """Short caption containing the clickable tracking URL."""
-    return f"Amma Home Foods — Order {str(order.get('order_number', '')).strip()} confirmed.\nTrack your order: {whatsapp_track_url(order)}"
+    """Short caption; URL stays clickable in WhatsApp."""
+    return (
+        f"Amma Home Foods — Order {str(order.get('order_number', '')).strip()} confirmed.\n"
+        f"Track your order: {whatsapp_track_url(order)}"
+    )
 
 
 def send_order_confirmation_whatsapp(order) -> bool:
     """
-    Send the confirmation as ONE image message, then the SAME two PDFs.
-
+    Send ONE image in the exact 3rd-reference design, then the SAME two PDFs.
     No separate plain-text confirmation is sent.
-    The image contains all customer/order details and the visible tracking URL.
-    The caption repeats only the tracking URL so WhatsApp can make it clickable.
     """
     if order.get("whatsapp_confirmation_sent") is True:
         return True
@@ -603,7 +823,7 @@ def send_order_confirmation_whatsapp(order) -> bool:
 
     order_number = str(order.get("order_number", "ORDER")).strip()
 
-    # PDF generation and sending is intentionally unchanged.
+    # PDF functions and PDF contents are intentionally untouched.
     if not send_evolution_document(
         phone,
         order_id_pdf(order),
@@ -633,7 +853,7 @@ def send_order_confirmation_whatsapp(order) -> bool:
 
 
 def whatsapp_status_text(order, status: str) -> str:
-    """Legacy text formatter kept for compatibility; status notifications now use images."""
+    """Legacy text formatter kept for compatibility; status notifications use images."""
     order_number = str(order.get("order_number", "")).strip()
     track_url = whatsapp_track_url(order)
     clean_status = str(status or "").strip().lower()
@@ -646,9 +866,8 @@ def whatsapp_status_text(order, status: str) -> str:
 
 
 def whatsapp_status_content(order, status: str) -> dict:
-    """Return the customer-facing title, message and visual treatment for an order update."""
+    """Customer-facing status title/message."""
     clean_status = str(status or "").strip().lower()
-
     content = {
         "pending": ("ORDER RECEIVED", "Your order has been received successfully and is waiting to be processed.", "green"),
         "payment_pending": ("PAYMENT PENDING", "Your order is waiting for successful online payment.", "gold"),
@@ -674,143 +893,98 @@ def whatsapp_status_content(order, status: str) -> dict:
 
 
 def whatsapp_status_image(order, status: str) -> bytes:
-    """Build a premium branded WhatsApp image for every meaningful order update."""
+    """Keep status notifications in the same 3rd-reference visual language."""
     W, H = 1080, 1320
-    bg = (246, 249, 244)
-    green = (10, 86, 57)
-    dark = (20, 48, 35)
-    light = (232, 244, 224)
+    green = (8, 91, 57)
+    dark = (22, 57, 43)
+    cream = (255, 253, 239)
+    outer = (35, 171, 103)
+    light = (232, 244, 222)
     white = (255, 255, 255)
-    border = (211, 229, 216)
-    blue = (224, 239, 249)
-    gold = (249, 240, 208)
+    blue = (225, 242, 251)
+    gold = (250, 241, 207)
     red = (250, 228, 225)
-    muted = (93, 111, 101)
+    border = (208, 226, 207)
+
     tone = whatsapp_status_content(order, status)
     tone_fill = {"green": light, "blue": blue, "gold": gold, "red": red}.get(tone["tone"], light)
 
-    im = Image.new("RGB", (W, H), bg)
+    im = Image.new("RGB", (W, H), outer)
     draw = ImageDraw.Draw(im)
+    _rounded(draw, (66, 20, W-66, H-20), 34, cream)
 
-    # Premium outer frame / subtle brand feel.
-    draw.rectangle((0, 0, W, 18), fill=green)
-    draw.rectangle((0, H-18, W, H), fill=green)
-
-    # Header.
-    _rounded(draw, (38, 32, W-38, 230), 30, green)
     logo = _fetch_brand_logo_image()
-    draw.ellipse((58, 52, 214, 208), fill=white)
+    draw.ellipse((94, 60, 235, 201), fill=white)
     if logo:
-        logo.thumbnail((142, 142), Image.Resampling.LANCZOS)
-        lx = 136 - logo.width//2
-        ly = 130 - logo.height//2
-        im.paste(logo, (lx, ly), logo if logo.mode == "RGBA" else None)
+        logo.thumbnail((120, 120), Image.Resampling.LANCZOS)
+        _paste_contain(im, logo, (105, 70, 224, 190))
     else:
-        f = _whatsapp_font(42, True)
-        draw.text((136, 130), "AHF", fill=green, font=f, anchor="mm")
+        draw.text((164, 130), "AHF", fill=green, font=_whatsapp_font(35, True), anchor="mm")
 
-    title_font = _whatsapp_font(36, True)
-    sub_font = _whatsapp_font(19, False)
-    small_font = _whatsapp_font(17, False)
-    draw.text((244, 64), "AMMA HOME FOODS", fill=white, font=title_font)
-    draw.text((244, 112), "Authentic Taste • Pure Love", fill=(220, 239, 226), font=sub_font)
-    draw.text((244, 145), BRAND_ADDRESS, fill=white, font=small_font)
-    draw.text((244, 172), f"Phone: {BRAND_PHONES}", fill=white, font=small_font)
-    draw.text((244, 199), f"Email: {BRAND_EMAIL}", fill=white, font=small_font)
+    draw.text((258, 72), "Amma Home Foods", fill=dark, font=_whatsapp_font(35, True))
+    draw.text((258, 116), "Authentic Taste • Pure Love", fill=green, font=_whatsapp_font(18, False))
+    draw.text((258, 148), BRAND_ADDRESS, fill=dark, font=_whatsapp_font(15, False))
+    draw.text((258, 174), BRAND_PHONES, fill=dark, font=_whatsapp_font(15, False))
 
-    # Status hero.
-    _rounded(draw, (58, 258, W-58, 390), 24, green)
-    hero_font = _whatsapp_font(32, True)
-    draw.text((W//2, 300), tone["title"], fill=white, font=hero_font, anchor="mm")
-    draw.text((W//2, 350), "AMMA HOME FOODS • ORDER UPDATE", fill=(218, 238, 223), font=sub_font, anchor="mm")
+    _rounded(draw, (92, 230, W-92, 350), 22, green)
+    draw.text((W//2, 270), tone["title"], fill=white,
+              font=_whatsapp_font(31, True), anchor="mm")
+    draw.text((W//2, 318), "AMMA HOME FOODS • ORDER UPDATE",
+              fill=(218, 239, 224), font=_whatsapp_font(15, False), anchor="mm")
 
-    order_number = str(order.get("order_number", "")).strip()
     customer_name = str(
         order.get("customer_name")
         or (order.get("shipping") or {}).get("name")
         or "Customer"
-    )
-    payment_method = str(order.get("payment_method", "cod")).strip().lower()
-    if payment_method == "razorpay":
-        payment_label = "Online Payment"
-    elif payment_method == "cod":
-        payment_label = "Cash on Delivery"
-    else:
-        payment_label = payment_method.replace("_", " ").title()
+    ).strip()
+    order_number = str(order.get("order_number", "")).strip()
     total = float(order.get("total", 0) or 0)
-    courier = str(order.get("courier") or "Not assigned").strip()
-    awb = str(order.get("awb") or order.get("awb_code") or "Not assigned").strip()
-    track_url = whatsapp_track_url(order)
+    draw.text((105, 385), f"Hello {customer_name}!", fill=dark, font=_whatsapp_font(21, True))
+    lines = _fit_text(draw, tone["message"], _whatsapp_font(19, False), W-210)
+    yy = 420
+    for line in lines[:3]:
+        draw.text((105, yy), line, fill=dark, font=_whatsapp_font(19, False))
+        yy += 27
 
-    body_font = _whatsapp_font(23, False)
-    body_bold = _whatsapp_font(23, True)
-    section_font = _whatsapp_font(26, True)
-    label_font = _whatsapp_font(20, True)
-    value_font = _whatsapp_font(20, False)
+    card_y1 = max(505, yy+15)
+    _rounded(draw, (92, card_y1, W-92, card_y1+200), 20, tone_fill, border, 2)
+    draw.text((116, card_y1+20), "ORDER DETAILS", fill=green, font=_whatsapp_font(24, True))
 
-    draw.text((72, 430), f"Hello {customer_name}!", fill=dark, font=body_bold)
-    message_lines = _fit_text(draw, tone["message"], body_font, W-144)
-    yy = 468
-    for line in message_lines[:3]:
-        draw.text((72, yy), line, fill=dark, font=body_font)
-        yy += 32
-
-    # Order summary.
-    card_y1 = max(560, yy + 18)
-    card_y2 = card_y1 + 230
-    _rounded(draw, (58, card_y1, W-58, card_y2), 24, tone_fill, border, 2)
-    draw.text((88, card_y1+25), "ORDER DETAILS", fill=green, font=section_font)
     rows = [
         ("Order ID", order_number),
-        ("Payment", payment_label),
-        ("Order Total", f"Rs.{total:,.2f}"),
+        ("Payment", _order_payment_label(order)),
+        ("Order Total", f"₹{total:,.2f}"),
         ("Status", tone["title"].title()),
     ]
-    row_y = card_y1 + 78
+    ry = card_y1+62
     for label, value in rows:
-        draw.text((90, row_y), label, fill=dark, font=label_font)
-        draw.text((320, row_y), ":", fill=muted, font=label_font)
-        value_lines = _fit_text(draw, str(value), value_font, 650)
-        draw.text((350, row_y), value_lines[0], fill=dark, font=value_font)
-        row_y += 38
+        draw.text((120, ry), label, fill=dark, font=_whatsapp_font(17, True))
+        draw.text((285, ry), ":", fill=dark, font=_whatsapp_font(17, True))
+        draw.text((315, ry), str(value), fill=dark, font=_whatsapp_font(17, False))
+        ry += 33
 
-    # Shipment details for delivery-stage statuses.
-    delivery_statuses = {"shipped", "in_transit", "out_for_delivery", "delivered", "returned", "awb_assigned"}
-    next_y = card_y2 + 24
-    if str(status or "").strip().lower() in delivery_statuses:
-        _rounded(draw, (58, next_y, W-58, next_y+148), 24, white, border, 2)
-        draw.text((88, next_y+22), "DELIVERY DETAILS", fill=green, font=section_font)
-        draw.text((90, next_y+68), f"Courier: {courier}", fill=dark, font=value_font)
-        draw.text((90, next_y+104), f"AWB: {awb}", fill=dark, font=value_font)
-        next_y += 172
+    track_y = card_y1+225
+    _rounded(draw, (92, track_y, W-92, track_y+142), 20, blue, (193, 219, 235), 2)
+    draw.text((116, track_y+18), "🔗  TRACK YOUR ORDER", fill=green, font=_whatsapp_font(24, True))
+    draw.text((120, track_y+54), "Track your order anytime:", fill=dark, font=_whatsapp_font(17, False))
+    draw.text((125, track_y+93), whatsapp_track_url(order)[:95], fill=(20,105,190),
+              font=_whatsapp_font(14, False))
 
-    # Tracking card.
-    _rounded(draw, (58, next_y, W-58, next_y+150), 24, (232, 243, 250), (195, 218, 233), 2)
-    draw.text((88, next_y+22), "TRACK YOUR ORDER", fill=green, font=section_font)
-    draw.text((88, next_y+62), "Track your order anytime:", fill=dark, font=body_font)
-    url_font = _whatsapp_font(17, False)
-    for i, line in enumerate(_fit_text(draw, track_url, url_font, W-176)[:2]):
-        draw.text((88, next_y+102+i*23), line, fill=(22, 106, 180), font=url_font)
-
-    # Footer.
-    footer_y = next_y + 174
-    footer_y = min(footer_y, H-245)
-    _rounded(draw, (38, footer_y, W-38, H-32), 28, green)
-    footer_font = _whatsapp_font(21, True)
-    footer_small = _whatsapp_font(17, False)
-    draw.text((W//2, footer_y+38), "We'll keep you updated on WhatsApp", fill=white, font=footer_font, anchor="mm")
-    draw.text((W//2, footer_y+72), "as your order moves through each stage.", fill=(220, 238, 225), font=footer_small, anchor="mm")
-    draw.text((W//2, footer_y+116), "AMMA HOME FOODS", fill=white, font=footer_font, anchor="mm")
-    draw.text((W//2, footer_y+150), "Authentic Taste • Pure Love", fill=(220, 238, 225), font=footer_small, anchor="mm")
-    draw.text((W//2, footer_y+192), "Homemade Quality • Traditional Taste • Hygienic Packing", fill=white, font=footer_small, anchor="mm")
+    footer_y = track_y+165
+    _rounded(draw, (92, footer_y, W-92, H-35), 22, green)
+    draw.text((W//2, footer_y+42), "We'll keep you updated on WhatsApp",
+              fill=white, font=_whatsapp_font(19, True), anchor="mm")
+    draw.text((W//2, footer_y+74), "AMMA HOME FOODS",
+              fill=white, font=_whatsapp_font(20, True), anchor="mm")
+    draw.text((W//2, footer_y+108), "Authentic Taste • Pure Love",
+              fill=(220, 238, 225), font=_whatsapp_font(15, False), anchor="mm")
 
     out = io.BytesIO()
-    im.save(out, format="JPEG", quality=92, optimize=True, progressive=True)
+    im.save(out, format="JPEG", quality=94, optimize=True, progressive=True)
     return out.getvalue()
 
 
 def whatsapp_status_caption(order, status: str) -> str:
-    """Short caption for a branded status image; tracking URL stays clickable in WhatsApp."""
     tone = whatsapp_status_content(order, status)
     return (
         f"Amma Home Foods — {tone['title']}\n"
@@ -820,11 +994,10 @@ def whatsapp_status_caption(order, status: str) -> str:
 
 
 def send_order_status_whatsapp(order, status: str) -> bool:
-    """Send one premium image notification per distinct order status."""
+    """Send one branded image notification per distinct order status."""
     clean_status = str(status or "").strip().lower()
     if not clean_status:
         return False
-
     if order.get("whatsapp_last_status_sent") == clean_status:
         return True
 
@@ -854,7 +1027,6 @@ def send_order_status_whatsapp(order, status: str) -> bool:
                 }
             },
         )
-
     return sent
 
 
