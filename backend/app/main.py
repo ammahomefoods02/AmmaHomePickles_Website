@@ -1,4 +1,4 @@
-﻿import os, io, hmac, hashlib, secrets, re, base64
+﻿import os, io, hmac, hashlib, secrets, re, base64, json
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -15,6 +15,7 @@ from passlib.context import CryptContext
 from dotenv import load_dotenv
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
+from reportlab.lib.utils import ImageReader
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
@@ -2084,11 +2085,28 @@ BRAND_PHONES = "6300787801 | 9010420155"
 BRAND_EMAIL = "ammahomefoods02@gmail.com"
 
 def _fetch_brand_logo():
-    """Fetch the public website logo for PDF generation. Returns None if unavailable."""
+    """Fetch the public website logo for ReportLab PDF generation."""
+    # Prefer a local logo when it exists so PDF generation does not depend
+    # on an external HTTP request.
+    local_candidates = [
+        Path(__file__).resolve().parent / "logo.jpg",
+        Path(__file__).resolve().parent / "logo.png",
+        UPLOAD_DIR / "logo.jpg",
+        UPLOAD_DIR / "logo.png",
+    ]
+
+    for path in local_candidates:
+        try:
+            if path.exists() and path.is_file():
+                return ImageReader(str(path))
+        except Exception as exc:
+            print("LOCAL PDF LOGO ERROR:", str(exc))
+
     try:
         r = requests.get(BRAND_LOGO_URL, timeout=10)
         r.raise_for_status()
-        return io.BytesIO(r.content)
+        # ReportLab accepts ImageReader around an in-memory stream.
+        return ImageReader(io.BytesIO(r.content))
     except Exception as e:
         print("BRAND LOGO FETCH ERROR:", str(e))
         return None
@@ -5179,26 +5197,57 @@ def shiprocket_create_for_order(o):
         )
 
     # ---------------------------------------------------------
-    # EXTRACT SHIPMENT INFORMATION
+    # SHIPROCKET RESPONSE
     # ---------------------------------------------------------
-    shiprocket_order_id = (
-        data.get("order_id")
-        or data.get("shiprocket_order_id")
+    print(
+        "[SHIPROCKET] create response="
+        f"{json.dumps(data, default=str)[:5000]}"
     )
 
-    shipment_id = data.get("shipment_id")
+    # Shiprocket normally returns these values at the top level.
+    # The recursive lookup is defensive so minor response nesting changes
+    # do not leave the admin screen with empty IDs.
+    def find_value(obj, keys):
+        if isinstance(obj, dict):
+            for key in keys:
+                value = obj.get(key)
+                if value not in (None, "", 0):
+                    return value
+            for value in obj.values():
+                found = find_value(value, keys)
+                if found not in (None, "", 0):
+                    return found
+        elif isinstance(obj, list):
+            for item in obj:
+                found = find_value(item, keys)
+                if found not in (None, "", 0):
+                    return found
+        return None
 
-    awb = (
-        data.get("awb_code")
-        or data.get("awb")
+    shiprocket_order_id = find_value(
+        data,
+        ["order_id", "shiprocket_order_id"],
     )
 
-    courier = (
-        data.get("courier_name")
-        or data.get("courier")
+    shipment_id = find_value(
+        data,
+        ["shipment_id", "shiprocket_shipment_id"],
     )
 
-    tracking_url = data.get("tracking_url")
+    awb = find_value(
+        data,
+        ["awb_code", "awb", "awb_number"],
+    )
+
+    courier = find_value(
+        data,
+        ["courier_name", "courier", "shipping_courier_name"],
+    )
+
+    tracking_url = find_value(
+        data,
+        ["tracking_url"],
+    )
 
     if not tracking_url and awb:
         tracking_url = (
