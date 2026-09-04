@@ -111,7 +111,7 @@ def admin_user(u=Depends(auth)):
 class Signup(BaseModel):
     name:str=Field(min_length=2,max_length=100)
     email:EmailStr
-    phone:str=""
+    phone:str=Field(min_length=10,max_length=15)
     password:str=Field(min_length=6,max_length=100)
 class Login(BaseModel):
     email:str
@@ -142,7 +142,7 @@ def health():
 class Signup(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     email: EmailStr
-    phone: str = ""
+    phone: str = Field(min_length=10, max_length=15)
     password: str = Field(min_length=6, max_length=100)
 
 
@@ -158,7 +158,7 @@ class GoogleLogin(BaseModel):
 class SignupOTPVerify(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     email: EmailStr
-    phone: str = ""
+    phone: str = Field(min_length=10, max_length=15)
     password: str = Field(min_length=6, max_length=100)
     otp: str
 
@@ -241,6 +241,67 @@ def health():
 # EMAIL HELPER
 # =========================================================
 
+# =========================================================
+# EVOLUTION GO WHATSAPP
+# =========================================================
+
+def normalize_indian_mobile(phone: str) -> str:
+    """Normalize an Indian mobile number to digits with the +91 country code omitted."""
+    digits = re.sub(r"\D", "", str(phone or ""))
+    if digits.startswith("91") and len(digits) == 12:
+        return digits
+    if len(digits) == 10 and digits[0] in "6789":
+        return "91" + digits
+    return ""
+
+
+def send_evolution_text(phone: str, text: str) -> bool:
+    """Send a WhatsApp text through the connected Evolution Go instance."""
+    base_url = os.getenv("EVOLUTION_GO_API_URL", "").strip().rstrip("/")
+    api_key = os.getenv("EVOLUTION_GO_API_KEY", "").strip()
+
+    if not base_url or not api_key:
+        print("EVOLUTION GO ERROR: EVOLUTION_GO_API_URL or EVOLUTION_GO_API_KEY is missing")
+        return False
+
+    mobile = normalize_indian_mobile(phone)
+    if not mobile:
+        print("EVOLUTION GO ERROR: invalid Indian mobile number")
+        return False
+
+    try:
+        response = requests.post(
+            f"{base_url}/send/text",
+            headers={
+                "apikey": api_key,
+                "Content-Type": "application/json",
+            },
+            json={
+                "number": mobile,
+                "text": str(text),
+            },
+            timeout=20,
+        )
+
+        print(
+            f"EVOLUTION GO WhatsApp status={response.status_code} "
+            f"content_type={response.headers.get('content-type', '')}"
+        )
+
+        if response.status_code >= 400:
+            print("EVOLUTION GO WhatsApp response=", response.text[:1000])
+            return False
+
+        return True
+
+    except requests.RequestException as e:
+        print("EVOLUTION GO WhatsApp network error:", type(e).__name__, str(e))
+        return False
+    except Exception as e:
+        print("EVOLUTION GO WhatsApp error:", str(e))
+        return False
+
+
 def send_resend_email(to_email: str, subject: str, html: str):
     key = os.getenv("RESEND_API_KEY", "")
 
@@ -296,6 +357,9 @@ def signup_request_otp(x: Signup):
     email = str(x.email).strip().lower()
     name = x.name.strip()
     phone = x.phone.strip()
+
+    if not normalize_indian_mobile(phone):
+        raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
 
     # Existing account
     if db.users.find_one({"email": email}):
@@ -422,7 +486,12 @@ def signup_request_otp(x: Signup):
         html
     )
 
-    if not sent:
+    whatsapp_sent = send_evolution_text(
+        phone,
+        f"Amma Home Foods: Your signup verification OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
+    )
+
+    if not sent or not whatsapp_sent:
         db.signup_otps.delete_many({
             "email": email,
             "otp": otp,
@@ -430,12 +499,12 @@ def signup_request_otp(x: Signup):
 
         raise HTTPException(
             status_code=502,
-            detail="Could not send signup verification email"
+            detail="Could not send signup verification OTP. Please try again."
         )
 
     return {
         "ok": True,
-        "message": "Verification OTP sent to your email.",
+        "message": "Verification OTP sent to your email and WhatsApp number.",
         "email": email,
         "expires_in": 600,
     }
@@ -813,7 +882,13 @@ def forgot_password(x: ForgotPasswordIn):
         html
     )
 
-    if not sent:
+    phone = str(user.get("phone") or "").strip()
+    whatsapp_sent = True if not phone else send_evolution_text(
+        phone,
+        f"Amma Home Foods: Your password reset OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
+    )
+
+    if not sent or not whatsapp_sent:
 
         db.password_otps.delete_many({
             "email": email,
@@ -822,12 +897,12 @@ def forgot_password(x: ForgotPasswordIn):
 
         raise HTTPException(
             status_code=502,
-            detail="Could not send password recovery email"
+            detail="Could not send password recovery OTP. Please try again."
         )
 
     return {
         "ok": True,
-        "message": "A verification OTP has been sent to your registered email."
+        "message": "A verification OTP has been sent to your registered email and WhatsApp number."
     }
 
 
@@ -2911,13 +2986,12 @@ Pure Homemade Taste • Freshly Prepared • Hygienic Packing
         "error": err,
     }
 
-def send_whatsapp(order,text):
-    token=os.getenv("WHATSAPP_ACCESS_TOKEN"); phone_id=os.getenv("WHATSAPP_PHONE_NUMBER_ID"); phone=order.get("phone","")
-    if not token or not phone_id or not phone: return
-    try:
-        url=f"https://graph.facebook.com/{os.getenv('WHATSAPP_API_VERSION','v23.0')}/{phone_id}/messages"
-        requests.post(url,headers={"Authorization":f"Bearer {token}","Content-Type":"application/json"},json={"messaging_product":"whatsapp","to":re.sub(r"\D","",phone),"type":"text","text":{"body":text}},timeout=15)
-    except Exception: pass
+def send_whatsapp(order, text):
+    """Backward-compatible wrapper used by existing order/status notifications."""
+    phone = str(order.get("phone", "")).strip()
+    if not phone:
+        return False
+    return send_evolution_text(phone, text)
 
 # ---------- ORDERS ----------
 STATUS = [
@@ -4930,23 +5004,37 @@ def shiprocket_cancel(
 
 
 # ---------- SHIPROCKET WEBHOOK ----------
-# ---------- SHIPROCKET WEBHOOK ----------
 
-@app.post("/api/webhooks/tracking")
+@app.post("/api/webhooks/shiprocket")
 async def shiprocket_webhook(
-    request: Request
+    request: Request,
+    x_shiprocket_token: Optional[str] = Header(None)
 ):
-    # Shiprocket webhook endpoint must be publicly accessible.
-    # Authentication is intentionally not enforced here because
-    # Shiprocket's webhook validation request is currently reaching
-    # this endpoint without the expected x-api-key value.
+    expected = os.getenv(
+        "SHIPROCKET_WEBHOOK_TOKEN",
+        ""
+    )
 
-    # Accept both normal Shiprocket webhook JSON and validation requests
-    # that may contain an empty/non-JSON body.
+    # Your existing .env token is used here.
+    if expected:
+        received = x_shiprocket_token or ""
+
+        if not hmac.compare_digest(
+            received,
+            expected
+        ):
+            raise HTTPException(
+                401,
+                "Invalid webhook token"
+            )
+
     try:
         data = await request.json()
     except Exception:
-        data = {}
+        raise HTTPException(
+            400,
+            "Invalid Shiprocket webhook JSON"
+        )
 
     # Shiprocket payloads can expose identifiers
     # under different fields, so try all useful ones.
@@ -5004,33 +5092,15 @@ async def shiprocket_webhook(
         status
     )
 
-    # ---------------------------------------------------------
-    # Shiprocket TEST / VALIDATION REQUEST
-    # ---------------------------------------------------------
-    # If Shiprocket sends an empty validation request, return
-    # HTTP 200 instead of trying to find an order.
-    if not data:
-        return {
-            "ok": True,
-            "message": "Shiprocket webhook endpoint is active"
-        }
-
-    # ---------------------------------------------------------
-    # FIND MONGODB ORDER
-    # ---------------------------------------------------------
-
+    # Find MongoDB order.
     o = None
 
     if order_no:
         o = db.orders.find_one(
             {
                 "$or": [
-                    {
-                        "order_number": order_no
-                    },
-                    {
-                        "shiprocket_order_id": order_no
-                    },
+                    {"order_number": order_no},
+                    {"shiprocket_order_id": order_no},
                 ]
             }
         )
@@ -5049,27 +5119,19 @@ async def shiprocket_webhook(
             }
         )
 
-    # Do not fail Shiprocket webhook delivery
-    # just because an order could not be matched.
     if not o:
+        # Do not fail Shiprocket webhook delivery
+        # just because an order could not be matched.
         return {
             "ok": True,
             "matched": False,
         }
-
-    # ---------------------------------------------------------
-    # COURIER
-    # ---------------------------------------------------------
 
     courier = (
         data.get("courier_name")
         or data.get("courier")
         or o.get("courier")
     )
-
-    # ---------------------------------------------------------
-    # TRACKING URL
-    # ---------------------------------------------------------
 
     tracking_url = (
         data.get("tracking_url")
@@ -5080,10 +5142,6 @@ async def shiprocket_webhook(
         tracking_url = (
             f"https://shiprocket.co/tracking/{awb}"
         )
-
-    # ---------------------------------------------------------
-    # PREPARE ORDER UPDATE
-    # ---------------------------------------------------------
 
     set_data = {
         "updated_at": now(),
@@ -5109,10 +5167,6 @@ async def shiprocket_webhook(
 
     # Store the complete webhook payload.
     set_data["shiprocket_last_webhook"] = data
-
-    # ---------------------------------------------------------
-    # STATUS HISTORY
-    # ---------------------------------------------------------
 
     history_entry = {
         "status": status or "updated",
@@ -5146,28 +5200,17 @@ async def shiprocket_webhook(
             "status_history": history_entry
         }
 
-    # ---------------------------------------------------------
-    # UPDATE MONGODB
-    # ---------------------------------------------------------
-
     db.orders.update_one(
-        {
-            "_id": o["_id"]
-        },
+        {"_id": o["_id"]},
         update_operation
     )
 
     # Reload the latest order.
     o = db.orders.find_one(
-        {
-            "_id": o["_id"]
-        }
+        {"_id": o["_id"]}
     )
 
-    # ---------------------------------------------------------
-    # CUSTOMER NOTIFICATIONS
-    # ---------------------------------------------------------
-
+    # Notify customer after a meaningful shipment update.
     if status:
         try:
             send_email(
@@ -5190,10 +5233,6 @@ async def shiprocket_webhook(
         except Exception:
             pass
 
-    # ---------------------------------------------------------
-    # SUCCESS RESPONSE
-    # ---------------------------------------------------------
-
     return {
         "ok": True,
         "matched": True,
@@ -5204,7 +5243,6 @@ async def shiprocket_webhook(
         "courier": o.get("courier"),
         "tracking_url": o.get("tracking_url"),
     }
-
 # ---------- CONTACT / INVOICE ----------
 @app.post("/api/contact")
 def contact(x:ContactIn):

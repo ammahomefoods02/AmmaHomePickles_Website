@@ -1352,6 +1352,12 @@ function Login() {
       return;
     }
 
+    const phoneDigits = f.phone.replace(/\D/g, "");
+    if (!/^[6-9]\d{9}$/.test(phoneDigits)) {
+      setErr("Please enter a valid 10-digit Indian mobile number.");
+      return;
+    }
+
     if (f.password.length < 6) {
       setErr("Password must be at least 6 characters.");
       return;
@@ -1506,7 +1512,7 @@ function Login() {
             {mode === "login"
               ? "Welcome Back!"
               : signupStep === "otp"
-              ? "Verify Your Email"
+              ? "Verify Your Email & Mobile"
               : "Create Your Account"}
           </h1>
 
@@ -1514,7 +1520,7 @@ function Login() {
             {mode === "login"
               ? "Login to continue"
               : signupStep === "otp"
-              ? `Enter the 6-digit OTP sent to ${f.email}`
+              ? `Enter the 6-digit OTP sent to your email and mobile number.`
               : "Join our homemade food family."}
           </p>
 
@@ -1549,6 +1555,9 @@ function Login() {
                   />
 
                   <input
+                    required
+                    inputMode="numeric"
+                    maxLength={10}
                     placeholder="Phone number"
                     value={f.phone}
                     onChange={(e) =>
