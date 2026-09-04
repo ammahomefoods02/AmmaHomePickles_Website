@@ -4934,17 +4934,25 @@ def shiprocket_cancel(
 @app.post("/api/webhooks/shiprocket")
 async def shiprocket_webhook(
     request: Request,
-    x_shiprocket_token: Optional[str] = Header(None)
+    x_api_key: Optional[str] = Header(None)
 ):
     expected = os.getenv(
         "SHIPROCKET_WEBHOOK_TOKEN",
         ""
     )
 
-    # Your existing .env token is used here.
+    # Shiprocket sends the webhook token using x-api-key.
     if expected:
-        received = x_shiprocket_token or ""
+        received = x_api_key or ""
 
+        if not hmac.compare_digest(
+            received,
+            expected
+        ):
+            raise HTTPException(
+                401,
+                "Invalid webhook token"
+            )
         if not hmac.compare_digest(
             received,
             expected
