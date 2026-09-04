@@ -311,6 +311,17 @@ def send_evolution_text(phone: str, text: str) -> bool:
     )
 
 
+def send_evolution_image(phone: str, image_url: str, caption: str = "") -> bool:
+    """Send a public brand image through Evolution Go."""
+    payload = {
+        "type": "image",
+        "url": image_url,
+    }
+    if caption:
+        payload["caption"] = caption
+    return _evolution_go_request("/send/media", phone, payload)
+
+
 def send_evolution_document(
     phone: str,
     document_bytes: bytes,
@@ -408,6 +419,13 @@ def send_order_confirmation_whatsapp(order) -> bool:
     phone = str(order.get("phone", "")).strip()
     if not phone:
         return False
+
+    # Brand logo first. If the image cannot be delivered, continue with the text/PDF confirmation.
+    send_evolution_image(
+        phone,
+        BRAND_LOGO_URL,
+        "🌿 Amma Home Foods • Authentic Taste • Pure Love",
+    )
 
     if not send_evolution_text(
         phone,
@@ -1522,6 +1540,21 @@ def del_address(aid:str,u=Depends(auth)):
 # EMAIL / PDF / WHATSAPP
 # =========================================================
 
+BRAND_LOGO_URL = "https://ammahomepickles.in/logo.jpg"
+BRAND_ADDRESS = "Bellampalli, Mancherial Dist, Telangana - 500001"
+BRAND_PHONES = "6300787801 | 9010420155"
+BRAND_EMAIL = "ammahomefoods02@gmail.com"
+
+def _fetch_brand_logo():
+    """Fetch the public website logo for PDF generation. Returns None if unavailable."""
+    try:
+        r = requests.get(BRAND_LOGO_URL, timeout=10)
+        r.raise_for_status()
+        return io.BytesIO(r.content)
+    except Exception as e:
+        print("BRAND LOGO FETCH ERROR:", str(e))
+        return None
+
 def invoice_pdf(order):
     """
     Professional invoice PDF.
@@ -1545,31 +1578,30 @@ def invoice_pdf(order):
     c.setFillColorRGB(0.08, 0.25, 0.17)
     c.roundRect(
         35,
-        h - 115,
+        h - 135,
         w - 70,
-        75,
+        95,
         10,
         fill=1,
         stroke=0,
     )
 
+    logo = _fetch_brand_logo()
+    if logo:
+        try:
+            c.drawImage(logo, 50, h - 120, width=68, height=68, preserveAspectRatio=True, mask='auto')
+        except Exception as e:
+            print("PDF LOGO DRAW ERROR:", str(e))
+
     c.setFillColorRGB(1, 1, 1)
-
     c.setFont("Helvetica-Bold", 20)
-    c.drawString(
-        55,
-        h - 70,
-        "AMMA HOME FOODS",
-    )
+    c.drawString(128, h - 70, "AMMA HOME FOODS")
+    c.setFont("Helvetica", 8.5)
+    c.drawString(128, h - 86, "Authentic Taste. Pure Love.")
+    c.drawString(128, h - 101, BRAND_ADDRESS)
+    c.drawString(128, h - 114, f"Phone: {BRAND_PHONES}  |  Email: {BRAND_EMAIL}")
 
-    c.setFont("Helvetica", 9)
-    c.drawString(
-        55,
-        h - 88,
-        "Authentic Taste. Pure Love.",
-    )
-
-    y = h - 145
+    y = h - 160
 
     # =====================================================
     # TITLE
@@ -2152,51 +2184,25 @@ def order_id_pdf(order):
     # HEADER
     # =====================================================
 
-    c.setFillColorRGB(
-        0.08,
-        0.25,
-        0.17,
-    )
+    c.setFillColorRGB(0.08, 0.25, 0.17)
+    c.roundRect(30, h - 135, w - 60, 95, 12, fill=1, stroke=0)
 
-    c.roundRect(
-        30,
-        h - 115,
-        w - 60,
-        80,
-        12,
-        fill=1,
-        stroke=0,
-    )
+    logo = _fetch_brand_logo()
+    if logo:
+        try:
+            c.drawImage(logo, 48, h - 120, width=68, height=68, preserveAspectRatio=True, mask='auto')
+        except Exception as e:
+            print("PDF LOGO DRAW ERROR:", str(e))
 
-    c.setFillColorRGB(
-        1,
-        1,
-        1,
-    )
+    c.setFillColorRGB(1, 1, 1)
+    c.setFont("Helvetica-Bold", 21)
+    c.drawString(126, h - 67, "AMMA HOME FOODS")
+    c.setFont("Helvetica", 8.5)
+    c.drawString(126, h - 83, "Authentic Taste. Pure Love.")
+    c.drawString(126, h - 98, BRAND_ADDRESS)
+    c.drawString(126, h - 111, f"Phone: {BRAND_PHONES}  |  Email: {BRAND_EMAIL}")
 
-    c.setFont(
-        "Helvetica-Bold",
-        22,
-    )
-
-    c.drawString(
-        50,
-        h - 70,
-        "AMMA HOME FOODS",
-    )
-
-    c.setFont(
-        "Helvetica",
-        9,
-    )
-
-    c.drawString(
-        50,
-        h - 88,
-        "Authentic Taste. Pure Love.",
-    )
-
-    y = h - 155
+    y = h - 160
 
     # =====================================================
     # TITLE
@@ -2611,11 +2617,9 @@ def order_id_pdf(order):
         "Thank you for choosing Amma Home Foods.",
     )
 
-    c.drawString(
-        50,
-        y - 16,
-        "Pure Homemade Taste • Freshly Prepared • Hygienic Packing",
-    )
+    c.drawString(50, y - 16, "Pure Homemade Taste • Freshly Prepared • Hygienic Packing")
+    c.drawString(50, y - 32, BRAND_ADDRESS)
+    c.drawString(50, y - 48, f"Phone: {BRAND_PHONES}  |  Email: {BRAND_EMAIL}")
 
     c.save()
 
@@ -2790,28 +2794,19 @@ def send_email(order, kind="order_confirmation"):
 <!-- HEADER -->
 
 <tr>
-<td style="
-    background:#174c35;
-    padding:30px 34px;
-">
-
-<div style="
-    color:#ffffff;
-    font-size:25px;
-    font-weight:800;
-    letter-spacing:.4px;
-">
-AMMA HOME FOODS
-</div>
-
-<div style="
-    margin-top:7px;
-    color:#dbe9df;
-    font-size:12px;
-">
-Authentic Taste. Pure Love.
-</div>
-
+<td style="background:#174c35;padding:22px 28px;">
+<table width="100%" cellpadding="0" cellspacing="0">
+<tr>
+<td width="82" valign="middle">
+<img src="https://ammahomepickles.in/logo.jpg" width="68" height="68" alt="Amma Home Foods" style="display:block;border:0;border-radius:50%;background:#ffffff;padding:4px;">
+</td>
+<td valign="middle" style="padding-left:12px;">
+<div style="color:#ffffff;font-size:25px;font-weight:800;letter-spacing:.4px;">AMMA HOME FOODS</div>
+<div style="margin-top:5px;color:#dbe9df;font-size:12px;">Authentic Taste. Pure Love.</div>
+<div style="margin-top:8px;color:#ffffff;font-size:11px;line-height:1.55;">Bellampalli, Mancherial Dist, Telangana - 500001<br>Phone: 6300787801 | 9010420155<br>Email: ammahomefoods02@gmail.com</div>
+</td>
+</tr>
+</table>
 </td>
 </tr>
 
@@ -3185,12 +3180,8 @@ Your invoice and order confirmation are attached to this email.
 Pure Homemade Taste • Freshly Prepared • Hygienic Packing
 </div>
 
-<div style="
-    margin-top:8px;
-    color:#bdd2c4;
-    font-size:9px;
-">
-© Amma Home Foods
+<div style="margin-top:8px;color:#bdd2c4;font-size:9px;line-height:1.6;">
+Bellampalli, Mancherial Dist, Telangana - 500001<br>6300787801 | 9010420155 | ammahomefoods02@gmail.com<br>© Amma Home Foods
 </div>
 
 </td>
