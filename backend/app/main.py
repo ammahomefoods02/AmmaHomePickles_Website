@@ -1469,9 +1469,15 @@ class PhoneUpdateIn(BaseModel):
 
 @app.put("/api/auth/phone")
 def update_account_phone(x: PhoneUpdateIn, u=Depends(auth)):
+    """
+    Change the customer's primary mobile number and synchronize all
+    customer-owned contact data so stale address/order phone numbers
+    cannot be used for future notifications or regenerated PDFs.
+    """
     new_phone = re.sub(r"\D", "", str(x.phone or ""))
     if len(new_phone) == 12 and new_phone.startswith("91"):
         new_phone = new_phone[2:]
+
     if not re.fullmatch(r"[6-9]\d{9}", new_phone):
         raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
 
@@ -1479,16 +1485,75 @@ def update_account_phone(x: PhoneUpdateIn, u=Depends(auth)):
     if old_phone and normalize_indian_mobile(old_phone) == normalize_indian_mobile(new_phone):
         raise HTTPException(400, "Please enter a different mobile number")
 
-    duplicate = db.users.find_one({"phone": new_phone, "_id": {"$ne": u["_id"]}})
+    duplicate = db.users.find_one(
+        {"phone": new_phone, "_id": {"$ne": u["_id"]}}
+    )
     if duplicate:
-        raise HTTPException(409, "This mobile number is already linked to another account")
+        raise HTTPException(
+            409,
+            "This mobile number is already linked to another account",
+        )
 
-    db.users.update_one({"_id": u["_id"]}, {"$set": {"phone": new_phone, "updated_at": now()}})
-    updated = db.users.find_one({"_id": u["_id"]})
-    send_notification_email(str(updated.get("email") or ""), "Amma Home Foods — Mobile Number Updated", "Mobile number updated successfully", f"Hello {updated.get('name') or 'Customer'},\n\nYour Amma Home Foods account mobile number has been updated successfully.\n\nNew mobile number: +91 {new_phone}\n\nIf you did not make this change, please contact Amma Home Foods immediately.")
-    send_account_whatsapp(new_phone, f"AMMA HOME FOODS\n\nMOBILE NUMBER UPDATED\n\nYour account mobile number is now +91 {new_phone}.\n\nIf you did not make this change, please contact Amma Home Foods immediately.")
+    changed_at = now()
+
+    # Account phone is the single source of truth.
+    db.users.update_one(
+        {"_id": u["_id"]},
+        {"$set": {"phone": new_phone, "updated_at": changed_at}},
+    )
+
+    # Synchronize every saved address owned by this account.
+    db.addresses.update_many(
+        {"user_id": u["_id"]},
+        {"$set": {"phone": new_phone, "updated_at": changed_at}},
+    )
+
+    # Synchronize every existing order. Both fields are updated because
+    # different PDF/order views can read either the top-level or shipping phone.
+    db.orders.update_many(
+        {"user_id": u["_id"]},
+        {
+            "$set": {
+                "phone": new_phone,
+                "shipping.phone": new_phone,
+                "updated_at": changed_at,
+            }
+        },
+    )
+
+    updated = db.users.find_one({"_id": u["_id"]}) or u
+
+    send_notification_email(
+        str(updated.get("email") or ""),
+        "Amma Home Foods — Mobile Number Updated",
+        "Mobile number updated successfully",
+        f"Hello {updated.get('name') or 'Customer'},\n\n"
+        f"Your Amma Home Foods account mobile number has been updated successfully.\n\n"
+        f"New mobile number: +91 {new_phone}\n\n"
+        "Your saved delivery addresses and existing order contact numbers "
+        "have also been synchronized automatically.\n\n"
+        "If you did not make this change, please contact Amma Home Foods immediately.",
+    )
+
+    send_account_whatsapp(
+        new_phone,
+        "AMMA HOME FOODS\n\n"
+        "MOBILE NUMBER UPDATED\n\n"
+        f"Your account mobile number is now +91 {new_phone}.\n\n"
+        "Your saved delivery addresses and existing order contact numbers "
+        "have also been updated automatically.\n\n"
+        "If you did not make this change, please contact Amma Home Foods immediately.",
+    )
+
     if old_phone and normalize_indian_mobile(old_phone) != normalize_indian_mobile(new_phone):
-        send_account_whatsapp(old_phone, "AMMA HOME FOODS\n\nSECURITY ALERT\n\nYour account mobile number was changed. If you did not make this change, please contact Amma Home Foods immediately.")
+        send_account_whatsapp(
+            old_phone,
+            "AMMA HOME FOODS\n\n"
+            "SECURITY ALERT\n\n"
+            "Your account mobile number was changed. "
+            "If you did not make this change, please contact Amma Home Foods immediately.",
+        )
+
     return clean_doc(updated)
 
 
@@ -3895,7 +3960,18 @@ def create_order(x:OrderIn,u=Depends(auth)):
 
     if not shipping:
         raise HTTPException(400, "Delivery address required")
-   
+
+    # The current account phone is authoritative. A stale saved-address
+    # phone must never override it when an order is created.
+    account_phone = str(u.get("phone") or "").strip()
+    if not normalize_indian_mobile(account_phone):
+        raise HTTPException(
+            400,
+            "Your account does not have a valid mobile number. Please update it before placing an order.",
+        )
+
+    shipping["phone"] = account_phone
+
     customer_name = (
         u.get("name")
         or u.get("full_name")
@@ -3905,7 +3981,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
     )
 
     customer_email = u.get("email", "")
-    customer_phone = shipping.get("phone") or u.get("phone", "")
+    # Persist the current account phone, never a stale address phone.
+    customer_phone = account_phone
 
     d = {
         "order_number": order_number(),
