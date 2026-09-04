@@ -633,117 +633,194 @@ def send_order_confirmation_whatsapp(order) -> bool:
 
 
 def whatsapp_status_text(order, status: str) -> str:
+    """Legacy text formatter kept for compatibility; status notifications now use images."""
     order_number = str(order.get("order_number", "")).strip()
     track_url = whatsapp_track_url(order)
-    courier = str(order.get("courier") or "Courier assigned").strip()
-    awb = str(order.get("awb") or "Not assigned yet").strip()
+    clean_status = str(status or "").strip().lower()
+    return (
+        "AMMA HOME FOODS\n\n"
+        f"Order update: {clean_status.replace('_', ' ').title()}\n"
+        f"Order ID: {order_number}\n"
+        f"Track: {track_url}"
+    )
+
+
+def whatsapp_status_content(order, status: str) -> dict:
+    """Return the customer-facing title, message and visual treatment for an order update."""
     clean_status = str(status or "").strip().lower()
 
-    if clean_status == "processing":
-        return (
-            "🌿 *AMMA HOME FOODS*\n\n"
-            "👩‍🍳 *YOUR ORDER IS BEING PREPARED*\n\n"
-            f"Order ID:\n*{order_number}*\n\n"
-            "Your order is now being freshly prepared\n"
-            "and carefully packed. ❤️\n\n"
-            "We'll notify you when it is ready for shipment."
-        )
+    content = {
+        "pending": ("ORDER RECEIVED", "Your order has been received successfully and is waiting to be processed.", "green"),
+        "payment_pending": ("PAYMENT PENDING", "Your order is waiting for successful online payment.", "gold"),
+        "confirmed": ("ORDER CONFIRMED", "Your order is confirmed and has been accepted by Amma Home Foods.", "green"),
+        "processing": ("ORDER BEING PREPARED", "Your order is now being freshly prepared and carefully packed.", "green"),
+        "packed": ("ORDER PACKED", "Your order has been carefully packed and is ready for shipment.", "green"),
+        "ready_to_ship": ("READY FOR SHIPMENT", "Your order is packed and ready to be handed over to the delivery partner.", "green"),
+        "shipped": ("ORDER SHIPPED", "Your order has been handed over to the delivery partner and is on its way.", "blue"),
+        "in_transit": ("ORDER IN TRANSIT", "Your package is moving through the delivery network.", "blue"),
+        "out_for_delivery": ("OUT FOR DELIVERY", "Your Amma Home Foods order is out for delivery today.", "gold"),
+        "delivered": ("ORDER DELIVERED", "Your order has been successfully delivered. We hope you enjoy the authentic homemade taste!", "green"),
+        "cancelled": ("ORDER CANCELLED", "Your order has been cancelled. Please contact Amma Home Foods if you need assistance.", "red"),
+        "payment_failed": ("PAYMENT FAILED", "We could not complete the online payment for this order. Please try again or contact us.", "red"),
+        "returned": ("ORDER RETURNED", "Your shipment has been marked as returned. Please contact Amma Home Foods if you need assistance.", "red"),
+        "payment_collected": ("PAYMENT COLLECTED", "Your Cash on Delivery payment has been collected successfully.", "green"),
+        "awb_assigned": ("SHIPMENT ASSIGNED", "A shipment has been assigned to your order.", "blue"),
+    }
+    title, message, tone = content.get(
+        clean_status,
+        ("ORDER UPDATE", f"Your order status is now {clean_status.replace('_', ' ').title()}.", "green"),
+    )
+    return {"status": clean_status, "title": title, "message": message, "tone": tone}
 
-    if clean_status == "packed":
-        return (
-            "🌿 *AMMA HOME FOODS*\n\n"
-            "📦 *YOUR ORDER IS PACKED*\n\n"
-            f"Order ID:\n*{order_number}*\n\n"
-            "Your order has been carefully packed and is\n"
-            "ready for shipment. ❤️\n\n"
-            f"🔎 Track your order:\n{track_url}"
-        )
 
-    if clean_status == "ready_to_ship":
-        return (
-            "🌿 *AMMA HOME FOODS*\n\n"
-            "📦 *READY FOR SHIPMENT*\n\n"
-            f"Order ID:\n*{order_number}*\n\n"
-            "Your order is packed and ready to be handed\n"
-            "over to the delivery partner. 🚚\n\n"
-            f"🔎 Track your order:\n{track_url}"
-        )
+def whatsapp_status_image(order, status: str) -> bytes:
+    """Build a premium branded WhatsApp image for every meaningful order update."""
+    W, H = 1080, 1320
+    bg = (246, 249, 244)
+    green = (10, 86, 57)
+    dark = (20, 48, 35)
+    light = (232, 244, 224)
+    white = (255, 255, 255)
+    border = (211, 229, 216)
+    blue = (224, 239, 249)
+    gold = (249, 240, 208)
+    red = (250, 228, 225)
+    muted = (93, 111, 101)
+    tone = whatsapp_status_content(order, status)
+    tone_fill = {"green": light, "blue": blue, "gold": gold, "red": red}.get(tone["tone"], light)
 
-    if clean_status == "shipped":
-        return (
-            "🚚 *YOUR ORDER HAS BEEN SHIPPED*\n\n"
-            f"Order ID:\n*{order_number}*\n\n"
-            "Courier:\n"
-            f"*{courier}*\n\n"
-            "AWB:\n"
-            f"*{awb}*\n\n"
-            "Your order is now on its way! 🎉\n\n"
-            f"🔎 Track your order:\n{track_url}"
-        )
+    im = Image.new("RGB", (W, H), bg)
+    draw = ImageDraw.Draw(im)
 
-    if clean_status == "in_transit":
-        return (
-            "🚚 *YOUR ORDER IS IN TRANSIT*\n\n"
-            f"Order ID:\n*{order_number}*\n\n"
-            f"Courier: *{courier}*\n"
-            f"AWB: *{awb}*\n\n"
-            "Your package is moving through the delivery\n"
-            "network and is on its way to you. 📦\n\n"
-            f"🔎 Track your order:\n{track_url}"
-        )
+    # Premium outer frame / subtle brand feel.
+    draw.rectangle((0, 0, W, 18), fill=green)
+    draw.rectangle((0, H-18, W, H), fill=green)
 
-    if clean_status == "out_for_delivery":
-        return (
-            "🛵 *OUT FOR DELIVERY*\n\n"
-            "Your Amma Home Foods order is out for\n"
-            "delivery today! 🎉\n\n"
-            f"Order ID:\n*{order_number}*\n\n"
-            "Please keep your phone available for\n"
-            "the delivery partner.\n\n"
-            "❤️ Thank you for choosing\n"
-            "*Amma Home Foods*"
-        )
+    # Header.
+    _rounded(draw, (38, 32, W-38, 230), 30, green)
+    logo = _fetch_brand_logo_image()
+    draw.ellipse((58, 52, 214, 208), fill=white)
+    if logo:
+        logo.thumbnail((142, 142), Image.Resampling.LANCZOS)
+        lx = 136 - logo.width//2
+        ly = 130 - logo.height//2
+        im.paste(logo, (lx, ly), logo if logo.mode == "RGBA" else None)
+    else:
+        f = _whatsapp_font(42, True)
+        draw.text((136, 130), "AHF", fill=green, font=f, anchor="mm")
 
-    if clean_status == "delivered":
-        return (
-            "🎉 *ORDER DELIVERED*\n\n"
-            "Your Amma Home Foods order has been\n"
-            "successfully delivered.\n\n"
-            f"Order ID:\n*{order_number}*\n\n"
-            "We hope you enjoy the authentic\n"
-            "homemade taste! ❤️\n\n"
-            "🌿 *Authentic Taste • Pure Love*"
-        )
+    title_font = _whatsapp_font(36, True)
+    sub_font = _whatsapp_font(19, False)
+    small_font = _whatsapp_font(17, False)
+    draw.text((244, 64), "AMMA HOME FOODS", fill=white, font=title_font)
+    draw.text((244, 112), "Authentic Taste • Pure Love", fill=(220, 239, 226), font=sub_font)
+    draw.text((244, 145), BRAND_ADDRESS, fill=white, font=small_font)
+    draw.text((244, 172), f"Phone: {BRAND_PHONES}", fill=white, font=small_font)
+    draw.text((244, 199), f"Email: {BRAND_EMAIL}", fill=white, font=small_font)
 
-    if clean_status == "cancelled":
-        return (
-            "🌿 *AMMA HOME FOODS*\n\n"
-            "❌ *ORDER CANCELLED*\n\n"
-            f"Order ID:\n*{order_number}*\n\n"
-            "Your order has been cancelled.\n"
-            "If you need help, please contact Amma Home Foods."
-        )
+    # Status hero.
+    _rounded(draw, (58, 258, W-58, 390), 24, green)
+    hero_font = _whatsapp_font(32, True)
+    draw.text((W//2, 300), tone["title"], fill=white, font=hero_font, anchor="mm")
+    draw.text((W//2, 350), "AMMA HOME FOODS • ORDER UPDATE", fill=(218, 238, 223), font=sub_font, anchor="mm")
 
-    if clean_status == "returned":
-        return (
-            "🌿 *AMMA HOME FOODS*\n\n"
-            "↩️ *ORDER RETURNED*\n\n"
-            f"Order ID:\n*{order_number}*\n\n"
-            "Your shipment has been marked as returned.\n"
-            "Please contact Amma Home Foods if you need assistance."
-        )
+    order_number = str(order.get("order_number", "")).strip()
+    customer_name = str(
+        order.get("customer_name")
+        or (order.get("shipping") or {}).get("name")
+        or "Customer"
+    )
+    payment_method = str(order.get("payment_method", "cod")).strip().lower()
+    if payment_method == "razorpay":
+        payment_label = "Online Payment"
+    elif payment_method == "cod":
+        payment_label = "Cash on Delivery"
+    else:
+        payment_label = payment_method.replace("_", " ").title()
+    total = float(order.get("total", 0) or 0)
+    courier = str(order.get("courier") or "Not assigned").strip()
+    awb = str(order.get("awb") or order.get("awb_code") or "Not assigned").strip()
+    track_url = whatsapp_track_url(order)
 
+    body_font = _whatsapp_font(23, False)
+    body_bold = _whatsapp_font(23, True)
+    section_font = _whatsapp_font(26, True)
+    label_font = _whatsapp_font(20, True)
+    value_font = _whatsapp_font(20, False)
+
+    draw.text((72, 430), f"Hello {customer_name}!", fill=dark, font=body_bold)
+    message_lines = _fit_text(draw, tone["message"], body_font, W-144)
+    yy = 468
+    for line in message_lines[:3]:
+        draw.text((72, yy), line, fill=dark, font=body_font)
+        yy += 32
+
+    # Order summary.
+    card_y1 = max(560, yy + 18)
+    card_y2 = card_y1 + 230
+    _rounded(draw, (58, card_y1, W-58, card_y2), 24, tone_fill, border, 2)
+    draw.text((88, card_y1+25), "ORDER DETAILS", fill=green, font=section_font)
+    rows = [
+        ("Order ID", order_number),
+        ("Payment", payment_label),
+        ("Order Total", f"Rs.{total:,.2f}"),
+        ("Status", tone["title"].title()),
+    ]
+    row_y = card_y1 + 78
+    for label, value in rows:
+        draw.text((90, row_y), label, fill=dark, font=label_font)
+        draw.text((320, row_y), ":", fill=muted, font=label_font)
+        value_lines = _fit_text(draw, str(value), value_font, 650)
+        draw.text((350, row_y), value_lines[0], fill=dark, font=value_font)
+        row_y += 38
+
+    # Shipment details for delivery-stage statuses.
+    delivery_statuses = {"shipped", "in_transit", "out_for_delivery", "delivered", "returned", "awb_assigned"}
+    next_y = card_y2 + 24
+    if str(status or "").strip().lower() in delivery_statuses:
+        _rounded(draw, (58, next_y, W-58, next_y+148), 24, white, border, 2)
+        draw.text((88, next_y+22), "DELIVERY DETAILS", fill=green, font=section_font)
+        draw.text((90, next_y+68), f"Courier: {courier}", fill=dark, font=value_font)
+        draw.text((90, next_y+104), f"AWB: {awb}", fill=dark, font=value_font)
+        next_y += 172
+
+    # Tracking card.
+    _rounded(draw, (58, next_y, W-58, next_y+150), 24, (232, 243, 250), (195, 218, 233), 2)
+    draw.text((88, next_y+22), "TRACK YOUR ORDER", fill=green, font=section_font)
+    draw.text((88, next_y+62), "Track your order anytime:", fill=dark, font=body_font)
+    url_font = _whatsapp_font(17, False)
+    for i, line in enumerate(_fit_text(draw, track_url, url_font, W-176)[:2]):
+        draw.text((88, next_y+102+i*23), line, fill=(22, 106, 180), font=url_font)
+
+    # Footer.
+    footer_y = next_y + 174
+    footer_y = min(footer_y, H-245)
+    _rounded(draw, (38, footer_y, W-38, H-32), 28, green)
+    footer_font = _whatsapp_font(21, True)
+    footer_small = _whatsapp_font(17, False)
+    draw.text((W//2, footer_y+38), "We'll keep you updated on WhatsApp", fill=white, font=footer_font, anchor="mm")
+    draw.text((W//2, footer_y+72), "as your order moves through each stage.", fill=(220, 238, 225), font=footer_small, anchor="mm")
+    draw.text((W//2, footer_y+116), "AMMA HOME FOODS", fill=white, font=footer_font, anchor="mm")
+    draw.text((W//2, footer_y+150), "Authentic Taste • Pure Love", fill=(220, 238, 225), font=footer_small, anchor="mm")
+    draw.text((W//2, footer_y+192), "Homemade Quality • Traditional Taste • Hygienic Packing", fill=white, font=footer_small, anchor="mm")
+
+    out = io.BytesIO()
+    im.save(out, format="JPEG", quality=92, optimize=True, progressive=True)
+    return out.getvalue()
+
+
+def whatsapp_status_caption(order, status: str) -> str:
+    """Short caption for a branded status image; tracking URL stays clickable in WhatsApp."""
+    tone = whatsapp_status_content(order, status)
     return (
-        "🌿 *AMMA HOME FOODS*\n\n"
-        "📦 *ORDER UPDATE*\n\n"
-        f"Order ID:\n*{order_number}*\n\n"
-        f"Status:\n*{clean_status.replace('_', ' ').title()}*\n\n"
-        f"🔎 Track your order:\n{track_url}"
+        f"Amma Home Foods — {tone['title']}\n"
+        f"Order: {str(order.get('order_number', '')).strip()}\n"
+        f"Track: {whatsapp_track_url(order)}"
     )
 
 
 def send_order_status_whatsapp(order, status: str) -> bool:
-    """Send one WhatsApp notification per distinct order status."""
+    """Send one premium image notification per distinct order status."""
     clean_status = str(status or "").strip().lower()
     if not clean_status:
         return False
@@ -755,9 +832,16 @@ def send_order_status_whatsapp(order, status: str) -> bool:
     if not phone:
         return False
 
-    sent = send_evolution_text(
+    image_data = whatsapp_status_image(order, clean_status)
+    sent = _evolution_go_request(
+        "/send/media",
         phone,
-        whatsapp_status_text(order, clean_status),
+        {
+            "type": "image",
+            "url": base64.b64encode(image_data).decode("ascii"),
+            "filename": f"{str(order.get('order_number', 'ORDER')).strip()}-{clean_status}.jpg",
+            "caption": whatsapp_status_caption(order, clean_status),
+        },
     )
 
     if sent:
@@ -772,6 +856,7 @@ def send_order_status_whatsapp(order, status: str) -> bool:
         )
 
     return sent
+
 
 def send_resend_email(to_email: str, subject: str, html: str):
     key = os.getenv("RESEND_API_KEY", "")
@@ -3457,30 +3542,43 @@ def order_number(): return "AHF-"+datetime.now().strftime("%Y%m%d")+"-"+secrets.
 def expire_abandoned_razorpay_orders():
     cutoff = now() - timedelta(minutes=30)
 
-    result = db.orders.update_many(
-        {
-            "payment_method": "razorpay",
-            "payment_status": "payment_pending",
-            "status": "payment_pending",
-            "payment_created_at": {"$lt": cutoff},
-        },
-        {
-            "$set": {
-                "payment_status": "failed",
-                "status": "payment_failed",
-                "updated_at": now(),
-            },
-            "$push": {
-                "status_history": {
-                    "status": "payment_failed",
-                    "at": now(),
-                    "source": "payment_timeout",
-                }
-            },
-        },
+    expired = list(
+        db.orders.find(
+            {
+                "payment_method": "razorpay",
+                "payment_status": "payment_pending",
+                "status": "payment_pending",
+                "payment_created_at": {"$lt": cutoff},
+            }
+        )
     )
 
-    return result.modified_count
+    for order in expired:
+        payment_failed_at = now()
+        db.orders.update_one(
+            {"_id": order["_id"]},
+            {
+                "$set": {
+                    "payment_status": "failed",
+                    "status": "payment_failed",
+                    "updated_at": payment_failed_at,
+                },
+                "$push": {
+                    "status_history": {
+                        "status": "payment_failed",
+                        "at": payment_failed_at,
+                        "source": "payment_timeout",
+                    }
+                },
+            },
+        )
+        latest = db.orders.find_one({"_id": order["_id"]})
+        try:
+            send_order_status_whatsapp(latest, "payment_failed")
+        except Exception:
+            pass
+
+    return len(expired)
 @app.post("/api/orders")
 def create_order(x:OrderIn,u=Depends(auth)):
     expire_abandoned_razorpay_orders()
@@ -4160,6 +4258,12 @@ def cod_collected(oid: str, u=Depends(admin_user)):
 
     send_email(o, "payment_confirmation")
 
+    # COD collection is a meaningful customer-facing order update.
+    try:
+        send_order_status_whatsapp(o, "payment_collected")
+    except Exception:
+        pass
+
     return {
         "ok": True,
         "order": clean_doc(o)
@@ -4352,13 +4456,10 @@ async def razorpay_webhook(
                     }
                 )
 
-        # WhatsApp payment confirmation
-        send_whatsapp(
-            order,
-            f"Amma Home Foods: Order "
-            f"{order['order_number']} payment received. "
-            f"Total ₹{order['total']:.0f}."
-        )
+        # WhatsApp payment confirmation uses the same premium order image.
+        # The confirmation sender is idempotent, so this webhook cannot duplicate
+        # the confirmation if checkout verification already sent it.
+        send_order_confirmation_whatsapp(order)
 
     return {
         "ok": True,
