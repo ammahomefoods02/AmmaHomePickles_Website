@@ -19,6 +19,8 @@ from reportlab.lib.utils import ImageReader
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
+import cloudinary
+import cloudinary.uploader
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
@@ -29,6 +31,14 @@ MONGO_URI=os.getenv("MONGO_URI","")
 JWT_SECRET=os.getenv("JWT_SECRET","CHANGE_ME")
 FRONTEND_URL=os.getenv("FRONTEND_URL","http://localhost:5173")
 BACKEND_URL=os.getenv("BACKEND_URL","http://localhost:8000")
+
+# Permanent product-image storage using Cloudinary.
+cloudinary.config(
+    cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME","").strip(),
+    api_key=os.getenv("CLOUDINARY_API_KEY","").strip(),
+    api_secret=os.getenv("CLOUDINARY_API_SECRET","").strip(),
+    secure=True,
+)
 UPLOAD_DIR=Path(os.getenv("UPLOAD_DIR","uploads")); UPLOAD_DIR.mkdir(exist_ok=True)
 pwd=CryptContext(schemes=["bcrypt"], deprecated="auto")
 client=MongoClient(MONGO_URI, serverSelectionTimeoutMS=15000) if MONGO_URI else None
@@ -1974,11 +1984,33 @@ async def product_image(
             "Uploaded image is empty"
         )
 
-    name = f"{secrets.token_hex(16)}{ext}"
+    # Store product images permanently in Cloudinary.
+    # Render's local filesystem is not reliable as permanent storage.
+    cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME","").strip()
+    cloud_api_key = os.getenv("CLOUDINARY_API_KEY","").strip()
+    cloud_api_secret = os.getenv("CLOUDINARY_API_SECRET","").strip()
 
-    (UPLOAD_DIR / name).write_bytes(data)
+    if not cloud_name or not cloud_api_key or not cloud_api_secret:
+        raise HTTPException(
+            503,
+            "Permanent image storage is not configured. Add CLOUDINARY_CLOUD_NAME, "
+            "CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in Render."
+        )
 
-    url = f"{BACKEND_URL}/uploads/{name}"
+    try:
+        upload_result = cloudinary.uploader.upload(
+            io.BytesIO(data),
+            folder="amma-home-foods/products",
+            public_id=secrets.token_hex(16),
+            resource_type="image",
+            overwrite=False,
+        )
+        url = str(upload_result.get("secure_url") or "").strip()
+        if not url:
+            raise RuntimeError("Cloudinary did not return a secure image URL")
+    except Exception as e:
+        print("CLOUDINARY PRODUCT IMAGE UPLOAD ERROR:", str(e))
+        raise HTTPException(502, "Product image upload failed. Please try again.")
 
     if replace:
         # New image becomes the primary image.
@@ -6217,5 +6249,8 @@ def startup():
 app.mount("/uploads", __import__("fastapi").applications.FastAPI().router) if False else None
 # Static files are mounted below after app construction.
 from fastapi.staticfiles import StaticFiles
-app.mount("/uploads",StaticFiles(directory=str(UPLOAD_DIR)),name="uploads")
+# Legacy local uploads remain available for old files.
+# New product images are stored in Cloudinary.
+if UPLOAD_DIR.exists():
+    app.mount("/uploads",StaticFiles(directory=str(UPLOAD_DIR)),name="uploads")
 
