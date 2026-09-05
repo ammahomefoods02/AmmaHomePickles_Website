@@ -1092,38 +1092,426 @@ function Home() {
             </Link>
           </div>
         </section>
-        <section className="section light" id="about">
-          <div className="aboutgrid">
-            <div className="aboutVisual">
-              <div className="seal">
-                AMMA
-                <br />
-                <small>HOME FOODS</small>
-              </div>
-              <div className="floatingnote">CRAFTED WITH LOVE</div>
-            </div>
-            <div>
-              <span className="eyebrow">OUR STORY</span>
-              <h2>
-                Crafted with Love,
-                <br />
-                <i>Rooted in Tradition.</i>
-              </h2>
-              <p>
-                Amma Home Foods brings the comfort of a traditional kitchen to
-                every home. Our pickles and Pindi Vantalu are made in small
-                batches with carefully selected ingredients and time-honoured
-                recipes.
-              </p>
-              <div className="checks">
-                <span>✓ Homemade</span>
-                <span>✓ Premium Ingredients</span>
-                <span>✓ Hygienically Packed</span>
-                <span>✓ Pan India Delivery</span>
+        <section className="premium-about" id="about">
+  <div className="premium-about-bg">
+    <span className="about-orb about-orb-one" />
+    <span className="about-orb about-orb-two" />
+    <span className="about-grain" />
+  </div>
+
+  <div className="premium-about-inner">
+
+    {/* TOP LABEL */}
+    <motion.div
+      className="premium-about-label"
+      initial={{ opacity: 0, y: 18 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.3 }}
+      transition={{ duration: 0.7 }}
+    >
+      <span className="about-label-line" />
+      <span>THE AMMA HOME FOODS STORY</span>
+      <span className="about-label-line" />
+    </motion.div>
+
+    <div className="premium-about-grid">
+
+      {/* =====================================================
+          LEFT — ANIMATED KITCHEN SCENE
+          ===================================================== */}
+      <motion.div
+        className="about-kitchen-scene"
+        initial={{ opacity: 0, x: -45 }}
+        whileInView={{ opacity: 1, x: 0 }}
+        viewport={{ once: true, amount: 0.25 }}
+        transition={{ duration: 0.9, ease: [0.22, 1, 0.36, 1] }}
+      >
+
+        {/* Background decorative circles */}
+        <div className="kitchen-halo" />
+        <div className="kitchen-ring kitchen-ring-one" />
+        <div className="kitchen-ring kitchen-ring-two" />
+
+        {/* Floating ingredients */}
+        <motion.div
+          className="floating-ingredient ingredient-chilli"
+          animate={{
+            y: [0, -10, 0],
+            rotate: [-5, 5, -5],
+          }}
+          transition={{
+            duration: 4,
+            repeat: Infinity,
+            ease: "easeInOut",
+          }}
+        >
+          🌶️
+        </motion.div>
+
+        <motion.div
+          className="floating-ingredient ingredient-leaf"
+          animate={{
+            y: [0, 9, 0],
+            rotate: [5, -7, 5],
+          }}
+          transition={{
+            duration: 4.5,
+            repeat: Infinity,
+            ease: "easeInOut",
+            delay: 0.5,
+          }}
+        >
+          🌿
+        </motion.div>
+
+        <motion.div
+          className="floating-ingredient ingredient-spice"
+          animate={{
+            y: [0, -8, 0],
+            rotate: [0, 8, 0],
+          }}
+          transition={{
+            duration: 3.8,
+            repeat: Infinity,
+            ease: "easeInOut",
+            delay: 0.9,
+          }}
+        >
+          ✦
+        </motion.div>
+
+        {/* =================================================
+            MAIN AMMA FOOD BOTTLE
+            REAL LOGO ON BOTTLE
+            ================================================= */}
+        <motion.div
+          className="about-food-bottle"
+          initial={{ y: 25, opacity: 0 }}
+          whileInView={{ y: 0, opacity: 1 }}
+          viewport={{ once: true }}
+          animate={{
+            y: [0, -5, 0],
+            rotate: [-1, 1, -1],
+          }}
+          transition={{
+            y: {
+              duration: 4,
+              repeat: Infinity,
+              ease: "easeInOut",
+            },
+            rotate: {
+              duration: 5,
+              repeat: Infinity,
+              ease: "easeInOut",
+            },
+          }}
+        >
+          <div className="bottle-cap" />
+
+          <div className="bottle-neck" />
+
+          <div className="bottle-body">
+            <div className="bottle-shine" />
+
+            <div className="bottle-label">
+              <div className="bottle-label-border">
+                <img
+                  src="/logo.jpg"
+                  alt="Amma Home Foods"
+                />
+
+                <span>AUTHENTIC</span>
+                <strong>HOMEMADE</strong>
               </div>
             </div>
           </div>
-        </section>
+
+          <div className="bottle-shadow" />
+        </motion.div>
+
+        {/* =================================================
+            LEFT CARTOON CHEF
+            ================================================= */}
+        <motion.div
+          className="about-chef chef-left"
+          animate={{
+            y: [0, -4, 0],
+            rotate: [-1, 1, -1],
+          }}
+          transition={{
+            duration: 3.2,
+            repeat: Infinity,
+            ease: "easeInOut",
+          }}
+        >
+          <div className="chef-thought">Fresh &amp; Homemade ♥</div>
+
+          <div className="chef-hat">
+            <span />
+            <span />
+            <span />
+          </div>
+
+          <div className="chef-head">
+            <div className="chef-hair" />
+            <div className="chef-eye eye-one" />
+            <div className="chef-eye eye-two" />
+            <div className="chef-smile" />
+          </div>
+
+          <div className="chef-body">
+            <div className="chef-collar" />
+            <div className="chef-pocket">
+              <span>✦</span>
+            </div>
+          </div>
+
+          <motion.div
+            className="chef-arm chef-arm-left"
+            animate={{
+              rotate: [-8, 10, -8],
+            }}
+            transition={{
+              duration: 2.2,
+              repeat: Infinity,
+              ease: "easeInOut",
+            }}
+          />
+
+          <motion.div
+            className="chef-arm chef-arm-right"
+            animate={{
+              rotate: [12, -8, 12],
+            }}
+            transition={{
+              duration: 2.2,
+              repeat: Infinity,
+              ease: "easeInOut",
+              delay: 0.2,
+            }}
+          />
+        </motion.div>
+
+        {/* =================================================
+            SECOND LITTLE HELPER
+            ================================================= */}
+        <motion.div
+          className="about-helper"
+          animate={{
+            x: [0, 5, 0, -5, 0],
+            y: [0, -3, 0],
+          }}
+          transition={{
+            duration: 5,
+            repeat: Infinity,
+            ease: "easeInOut",
+          }}
+        >
+          <div className="helper-hat">●</div>
+
+          <div className="helper-head">
+            <div className="helper-eye" />
+            <div className="helper-eye" />
+            <div className="helper-smile" />
+          </div>
+
+          <div className="helper-body">
+            <span>AMMA</span>
+          </div>
+
+          <div className="helper-arm" />
+        </motion.div>
+
+        {/* Cooking table */}
+        <div className="about-kitchen-table">
+          <div className="table-jar jar-one">
+            <span>✦</span>
+          </div>
+
+          <div className="table-jar jar-two">
+            <span>🌶</span>
+          </div>
+
+          <div className="table-bowl">
+            <span>✦</span>
+            <span>✦</span>
+            <span>✦</span>
+          </div>
+        </div>
+
+        {/* Steam */}
+        <motion.div
+          className="cooking-steam steam-one"
+          animate={{
+            opacity: [0.15, 0.7, 0.15],
+            y: [10, -15, 10],
+            scale: [0.8, 1.1, 0.8],
+          }}
+          transition={{
+            duration: 3,
+            repeat: Infinity,
+            ease: "easeInOut",
+          }}
+        >
+          ~
+        </motion.div>
+
+        <motion.div
+          className="cooking-steam steam-two"
+          animate={{
+            opacity: [0.1, 0.6, 0.1],
+            y: [8, -18, 8],
+          }}
+          transition={{
+            duration: 3.5,
+            repeat: Infinity,
+            ease: "easeInOut",
+            delay: 0.7,
+          }}
+        >
+          ~
+        </motion.div>
+
+        {/* Scene caption */}
+        <motion.div
+          className="about-scene-caption"
+          animate={{
+            y: [0, -3, 0],
+          }}
+          transition={{
+            duration: 3,
+            repeat: Infinity,
+            ease: "easeInOut",
+          }}
+        >
+          <span className="caption-dot" />
+          <div>
+            <strong>Made in small batches</strong>
+            <small>Prepared with patience &amp; love</small>
+          </div>
+        </motion.div>
+
+      </motion.div>
+
+      {/* =====================================================
+          RIGHT — PREMIUM STORY CONTENT
+          ===================================================== */}
+      <motion.div
+        className="premium-about-content"
+        initial={{ opacity: 0, x: 45 }}
+        whileInView={{ opacity: 1, x: 0 }}
+        viewport={{ once: true, amount: 0.25 }}
+        transition={{
+          duration: 0.9,
+          delay: 0.12,
+          ease: [0.22, 1, 0.36, 1],
+        }}
+      >
+
+        <div className="about-mini-label">
+          <span>✦</span>
+          OUR STORY
+        </div>
+
+        <h2>
+          Crafted with
+          <br />
+          <em>Love.</em>
+        </h2>
+
+        <div className="about-heading-rule">
+          <span />
+          <b>ROOTED IN TRADITION</b>
+          <span />
+        </div>
+
+        <p className="about-lead">
+          Amma Home Foods brings the warmth of a traditional
+          kitchen to every home. Every pickle and Pindi Vantalu
+          is prepared in small batches, following cherished
+          recipes and carefully selected ingredients.
+        </p>
+
+        <p className="about-secondary">
+          From our kitchen to your table, we believe authentic
+          food should feel homemade — familiar, comforting and
+          made with genuine care.
+        </p>
+
+        {/* Premium feature cards */}
+        <div className="premium-about-features">
+
+          <motion.div
+            className="about-feature"
+            whileHover={{ y: -5 }}
+          >
+            <div className="feature-icon">
+              <span>♨</span>
+            </div>
+            <div>
+              <strong>Traditional Recipes</strong>
+              <small>Time-honoured flavours</small>
+            </div>
+          </motion.div>
+
+          <motion.div
+            className="about-feature"
+            whileHover={{ y: -5 }}
+          >
+            <div className="feature-icon">
+              <span>✦</span>
+            </div>
+            <div>
+              <strong>Premium Ingredients</strong>
+              <small>Carefully selected</small>
+            </div>
+          </motion.div>
+
+          <motion.div
+            className="about-feature"
+            whileHover={{ y: -5 }}
+          >
+            <div className="feature-icon">
+              <span>♡</span>
+            </div>
+            <div>
+              <strong>Made With Love</strong>
+              <small>Prepared in small batches</small>
+            </div>
+          </motion.div>
+
+          <motion.div
+            className="about-feature"
+            whileHover={{ y: -5 }}
+          >
+            <div className="feature-icon">
+              <span>✓</span>
+            </div>
+            <div>
+              <strong>Hygienically Packed</strong>
+              <small>Clean &amp; carefully packed</small>
+            </div>
+          </motion.div>
+
+        </div>
+
+        <motion.div
+          className="about-signature"
+          whileHover={{ x: 5 }}
+        >
+          <span className="signature-line" />
+          <div>
+            <strong>Amma Home Foods</strong>
+            <small>AUTHENTIC TASTE · PURE LOVE</small>
+          </div>
+          <span className="signature-heart">♡</span>
+        </motion.div>
+
+      </motion.div>
+
+    </div>
+  </div>
+</section>
         <section className="section" id="gallery">
           <div className="sectionHead">
             <span>OUR COLLECTION</span>
@@ -1512,13 +1900,39 @@ function Login() {
       <main className="auth">
         <div className="authcard">
 
-          <div className="mascot">
-            <span>
+          <motion.div
+            className="mascot premium-auth-mascot"
+            animate={{ y: [0, -5, 0], rotate: [-2, 2, -2] }}
+            transition={{ duration: 4, repeat: Infinity, ease: "easeInOut" }}
+          >
+            <div className="auth-mascot-glow" />
+            <div className="auth-mascot-hat">✦</div>
+            <div className="auth-mascot-head">
+              <span className="auth-mascot-eye eye-left" />
+              <span className="auth-mascot-eye eye-right" />
+              <span className="auth-mascot-cheek cheek-left" />
+              <span className="auth-mascot-cheek cheek-right" />
+              <span className="auth-mascot-smile" />
+            </div>
+            <div className="auth-mascot-body">
+              <span>AMMA</span>
+            </div>
+            <motion.div
+              className="auth-mascot-hand hand-left"
+              animate={{ rotate: [-12, 8, -12] }}
+              transition={{ duration: 2.2, repeat: Infinity, ease: "easeInOut" }}
+            />
+            <motion.div
+              className="auth-mascot-hand hand-right"
+              animate={{ rotate: [10, -7, 10] }}
+              transition={{ duration: 2.2, repeat: Infinity, ease: "easeInOut", delay: 0.2 }}
+            />
+            <span className="auth-mascot-bubble">
               I'm not seeing your secret!
               <br />
               Your secrets are safe with me.
             </span>
-          </div>
+          </motion.div>
 
           <span className="eyebrow">
             AMMA HOME FOODS

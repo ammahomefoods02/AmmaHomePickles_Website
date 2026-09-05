@@ -9915,3 +9915,1558 @@ footer {
     padding-top: 120px !important;
   }
 }
+
+/* =========================================================
+   AMMA HOME FOODS — PREMIUM ABOUT EXPERIENCE
+   ========================================================= */
+
+.premium-about {
+  position: relative;
+  min-height: 780px;
+  padding: 120px 6vw 125px;
+  overflow: hidden;
+  background:
+    radial-gradient(
+      circle at 12% 30%,
+      rgba(194, 211, 176, 0.55),
+      transparent 30%
+    ),
+    radial-gradient(
+      circle at 90% 70%,
+      rgba(211, 184, 123, 0.20),
+      transparent 28%
+    ),
+    linear-gradient(
+      135deg,
+      #f8f5eb 0%,
+      #fffdf8 48%,
+      #f0f3e9 100%
+    );
+}
+
+.premium-about-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.about-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(2px);
+}
+
+.about-orb-one {
+  width: 430px;
+  height: 430px;
+  left: -190px;
+  top: 80px;
+  background: rgba(72, 112, 79, 0.055);
+}
+
+.about-orb-two {
+  width: 350px;
+  height: 350px;
+  right: -130px;
+  bottom: 30px;
+  background: rgba(197, 161, 91, 0.08);
+}
+
+.about-grain {
+  position: absolute;
+  inset: 0;
+  opacity: 0.25;
+  background-image:
+    radial-gradient(rgba(36, 75, 54, 0.07) 0.7px, transparent 0.7px);
+  background-size: 16px 16px;
+}
+
+.premium-about-inner {
+  position: relative;
+  z-index: 2;
+  max-width: 1280px;
+  margin: 0 auto;
+}
+
+.premium-about-label {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 15px;
+  margin-bottom: 65px;
+  color: #9b7940;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 4px;
+}
+
+.about-label-line {
+  width: 48px;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    #c5a15b
+  );
+}
+
+.about-label-line:last-child {
+  background: linear-gradient(
+    90deg,
+    #c5a15b,
+    transparent
+  );
+}
+
+.premium-about-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.03fr) minmax(0, 0.97fr);
+  gap: 85px;
+  align-items: center;
+}
+
+/* =========================================================
+   KITCHEN SCENE
+   ========================================================= */
+
+.about-kitchen-scene {
+  height: 570px;
+  position: relative;
+  overflow: hidden;
+  border-radius: 46px;
+  background:
+    linear-gradient(
+      145deg,
+      rgba(215, 226, 201, 0.92),
+      rgba(247, 239, 214, 0.96)
+    );
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 35px 90px rgba(31, 59, 43, 0.13),
+    inset 0 1px rgba(255, 255, 255, 0.95);
+}
+
+.about-kitchen-scene::before {
+  content: "";
+  position: absolute;
+  inset: 18px;
+  border-radius: 34px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  pointer-events: none;
+}
+
+.kitchen-halo {
+  position: absolute;
+  width: 370px;
+  height: 370px;
+  left: 50%;
+  top: 42%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.35);
+  filter: blur(2px);
+}
+
+.kitchen-ring {
+  position: absolute;
+  border: 1px solid rgba(49, 91, 63, 0.12);
+  border-radius: 50%;
+  left: 50%;
+  top: 43%;
+  transform: translate(-50%, -50%);
+}
+
+.kitchen-ring-one {
+  width: 440px;
+  height: 440px;
+}
+
+.kitchen-ring-two {
+  width: 330px;
+  height: 330px;
+  border-color: rgba(197, 161, 91, 0.2);
+}
+
+/* =========================================================
+   BOTTLE
+   ========================================================= */
+
+.about-food-bottle {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  top: 43%;
+  transform: translate(-50%, -50%);
+  width: 178px;
+  height: 315px;
+  transform-origin: center bottom;
+}
+
+.bottle-cap {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  top: 0;
+  width: 72px;
+  height: 25px;
+  transform: translateX(-50%);
+  border-radius: 8px 8px 4px 4px;
+  background:
+    linear-gradient(
+      90deg,
+      #8e6d34,
+      #d5b56e 45%,
+      #a47e3b
+    );
+  box-shadow:
+    inset 0 2px rgba(255, 255, 255, 0.35),
+    0 5px 12px rgba(60, 43, 19, 0.2);
+}
+
+.bottle-neck {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 21px;
+  width: 70px;
+  height: 62px;
+  transform: translateX(-50%);
+  background: linear-gradient(
+    90deg,
+    #c98d42,
+    #f1bf70 45%,
+    #bd7934
+  );
+  border-radius: 8px 8px 13px 13px;
+}
+
+.bottle-body {
+  position: absolute;
+  left: 50%;
+  top: 68px;
+  width: 178px;
+  height: 247px;
+  transform: translateX(-50%);
+  overflow: hidden;
+  border-radius: 39px 39px 27px 27px;
+  background:
+    linear-gradient(
+      90deg,
+      #9b5b20 0%,
+      #d98b38 18%,
+      #efb15c 48%,
+      #bf7027 78%,
+      #854919 100%
+    );
+  border: 3px solid rgba(255, 255, 255, 0.38);
+  box-shadow:
+    inset 8px 0 18px rgba(255, 255, 255, 0.16),
+    inset -12px 0 18px rgba(66, 33, 8, 0.18),
+    0 30px 45px rgba(55, 37, 16, 0.25);
+}
+
+.bottle-shine {
+  position: absolute;
+  width: 28px;
+  height: 190px;
+  left: 23px;
+  top: 18px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+  filter: blur(4px);
+}
+
+.bottle-label {
+  position: absolute;
+  left: 50%;
+  top: 51%;
+  width: 137px;
+  height: 137px;
+  transform: translate(-50%, -50%);
+  padding: 6px;
+  border-radius: 18px;
+  background: #f8f1dd;
+  box-shadow:
+    0 12px 25px rgba(60, 38, 12, 0.18);
+}
+
+.bottle-label-border {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  border: 1px solid #c5a15b;
+  border-radius: 13px;
+  background: #fffaf0;
+  overflow: hidden;
+}
+
+.bottle-label img {
+  width: 76px;
+  height: 76px;
+  object-fit: contain;
+  border-radius: 50%;
+}
+
+.bottle-label span {
+  margin-top: 3px;
+  font-size: 6px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  color: #92733e;
+}
+
+.bottle-label strong {
+  margin-top: 2px;
+  font-family: "Playfair Display", serif;
+  font-size: 10px;
+  letter-spacing: 1px;
+  color: #315b3f;
+}
+
+.bottle-shadow {
+  position: absolute;
+  width: 210px;
+  height: 35px;
+  left: 50%;
+  bottom: -17px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: rgba(40, 48, 35, 0.18);
+  filter: blur(12px);
+}
+
+/* =========================================================
+   CARTOON CHEF
+   ========================================================= */
+
+.about-chef {
+  position: absolute;
+  z-index: 8;
+  left: 9%;
+  bottom: 83px;
+  width: 125px;
+  height: 245px;
+}
+
+.chef-thought {
+  position: absolute;
+  left: -10px;
+  top: -35px;
+  width: 145px;
+  padding: 8px 10px;
+  border-radius: 12px 12px 12px 3px;
+  background: rgba(255, 255, 255, 0.9);
+  color: #315b3f;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  box-shadow: 0 12px 25px rgba(36, 75, 54, 0.12);
+}
+
+.chef-hat {
+  position: absolute;
+  z-index: 3;
+  left: 29px;
+  top: 0;
+  width: 70px;
+  height: 50px;
+  border-radius: 40px 40px 10px 10px;
+  background: #fffdf8;
+  border: 2px solid #e6e0d1;
+  box-shadow: 0 7px 12px rgba(36, 75, 54, 0.1);
+}
+
+.chef-hat::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  bottom: -5px;
+  height: 13px;
+  border-radius: 6px;
+  background: #fffdf8;
+  border: 1px solid #e5dece;
+}
+
+.chef-hat span {
+  position: absolute;
+  top: 6px;
+  width: 19px;
+  height: 23px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.chef-hat span:nth-child(1) {
+  left: 6px;
+}
+
+.chef-hat span:nth-child(2) {
+  left: 25px;
+  top: -2px;
+}
+
+.chef-hat span:nth-child(3) {
+  right: 6px;
+}
+
+.chef-head {
+  position: absolute;
+  z-index: 2;
+  top: 42px;
+  left: 34px;
+  width: 60px;
+  height: 67px;
+  border-radius: 45% 45% 48% 48%;
+  background: #d99a68;
+  border: 2px solid rgba(92, 53, 29, 0.12);
+}
+
+.chef-hair {
+  position: absolute;
+  width: 48px;
+  height: 19px;
+  left: 5px;
+  top: -3px;
+  border-radius: 50% 50% 20% 20%;
+  background: #3c281d;
+}
+
+.chef-eye {
+  position: absolute;
+  width: 5px;
+  height: 7px;
+  top: 30px;
+  border-radius: 50%;
+  background: #2b211b;
+}
+
+.chef-head .eye-one {
+  left: 17px;
+}
+
+.chef-head .eye-two {
+  right: 17px;
+}
+
+.chef-smile {
+  position: absolute;
+  width: 19px;
+  height: 8px;
+  left: 20px;
+  top: 43px;
+  border-bottom: 2px solid #6b3627;
+  border-radius: 50%;
+}
+
+.chef-body {
+  position: absolute;
+  z-index: 1;
+  left: 17px;
+  top: 99px;
+  width: 94px;
+  height: 130px;
+  border-radius: 37px 37px 17px 17px;
+  background: linear-gradient(
+    135deg,
+    #fffdf8,
+    #e9e5d9
+  );
+  border: 2px solid #ded8ca;
+  box-shadow: 0 15px 25px rgba(36, 75, 54, 0.1);
+}
+
+.chef-collar {
+  position: absolute;
+  left: 25px;
+  top: 0;
+  width: 42px;
+  height: 27px;
+  border-left: 2px solid #d2cbbb;
+  border-right: 2px solid #d2cbbb;
+  transform: rotate(180deg);
+}
+
+.chef-pocket {
+  position: absolute;
+  right: 12px;
+  bottom: 25px;
+  width: 26px;
+  height: 30px;
+  border: 1px solid #d2cbbb;
+  border-radius: 3px 3px 10px 10px;
+  display: grid;
+  place-items: center;
+}
+
+.chef-pocket span {
+  color: #c5a15b;
+  font-size: 11px;
+}
+
+.chef-arm {
+  position: absolute;
+  z-index: 0;
+  width: 22px;
+  height: 87px;
+  border-radius: 20px;
+  background: #f4f0e6;
+  border: 2px solid #d9d3c5;
+  transform-origin: top center;
+}
+
+.chef-arm-left {
+  left: 2px;
+  top: 110px;
+  transform: rotate(28deg);
+}
+
+.chef-arm-right {
+  right: -1px;
+  top: 107px;
+  transform: rotate(-24deg);
+}
+
+/* =========================================================
+   HELPER
+   ========================================================= */
+
+.about-helper {
+  position: absolute;
+  z-index: 7;
+  right: 9%;
+  bottom: 78px;
+  width: 83px;
+  height: 185px;
+}
+
+.helper-hat {
+  position: absolute;
+  left: 17px;
+  top: 0;
+  width: 50px;
+  height: 34px;
+  border-radius: 50% 50% 10px 10px;
+  background: #315b3f;
+  color: #e5c87e;
+  display: grid;
+  place-items: center;
+  font-size: 9px;
+  box-shadow: 0 6px 10px rgba(36, 75, 54, 0.18);
+}
+
+.helper-head {
+  position: absolute;
+  left: 20px;
+  top: 31px;
+  width: 45px;
+  height: 53px;
+  border-radius: 50%;
+  background: #c98559;
+}
+
+.helper-eye {
+  position: absolute;
+  top: 24px;
+  width: 4px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2a211c;
+}
+
+.helper-eye:nth-child(1) {
+  left: 12px;
+}
+
+.helper-eye:nth-child(2) {
+  right: 12px;
+}
+
+.helper-smile {
+  position: absolute;
+  left: 15px;
+  top: 35px;
+  width: 15px;
+  height: 6px;
+  border-bottom: 2px solid #663629;
+  border-radius: 50%;
+}
+
+.helper-body {
+  position: absolute;
+  top: 78px;
+  left: 5px;
+  width: 73px;
+  height: 105px;
+  border-radius: 27px 27px 12px 12px;
+  background: #e7c98a;
+  border: 2px solid #d3b66f;
+  display: flex;
+  justify-content: center;
+  padding-top: 30px;
+  box-shadow: 0 12px 22px rgba(36, 75, 54, 0.1);
+}
+
+.helper-body span {
+  font-size: 7px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  color: #315b3f;
+}
+
+.helper-arm {
+  position: absolute;
+  right: -5px;
+  top: 94px;
+  width: 17px;
+  height: 67px;
+  border-radius: 20px;
+  background: #f2ead8;
+  border: 2px solid #d2bd91;
+  transform: rotate(-32deg);
+  transform-origin: top center;
+}
+
+/* =========================================================
+   KITCHEN TABLE
+   ========================================================= */
+
+.about-kitchen-table {
+  position: absolute;
+  z-index: 6;
+  left: 6%;
+  right: 6%;
+  bottom: 34px;
+  height: 88px;
+  border-radius: 24px;
+  background:
+    linear-gradient(
+      180deg,
+      #c89d61,
+      #a77843
+    );
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  box-shadow:
+    0 15px 25px rgba(70, 48, 24, 0.18);
+}
+
+.table-jar {
+  position: absolute;
+  bottom: 28px;
+  width: 48px;
+  height: 60px;
+  border-radius: 9px 9px 14px 14px;
+  background: linear-gradient(
+    90deg,
+    #b46e2d,
+    #e5a452,
+    #9e5921
+  );
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  display: grid;
+  place-items: center;
+  color: #fff2d1;
+  font-size: 13px;
+}
+
+.table-jar::before {
+  content: "";
+  position: absolute;
+  width: 38px;
+  height: 8px;
+  top: -7px;
+  border-radius: 5px;
+  background: #8c622e;
+}
+
+.jar-one {
+  left: 18%;
+}
+
+.jar-two {
+  right: 19%;
+}
+
+.table-bowl {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  width: 90px;
+  height: 36px;
+  border-radius: 0 0 45px 45px;
+  background: #eee4cf;
+  border: 2px solid #c9bba0;
+  display: flex;
+  justify-content: center;
+  gap: 7px;
+  padding-top: 7px;
+  color: #b9742f;
+}
+
+/* =========================================================
+   STEAM + INGREDIENTS
+   ========================================================= */
+
+.floating-ingredient {
+  position: absolute;
+  z-index: 4;
+  font-size: 27px;
+  filter: drop-shadow(
+    0 7px 8px rgba(36, 75, 54, 0.12)
+  );
+}
+
+.ingredient-chilli {
+  top: 23%;
+  left: 12%;
+}
+
+.ingredient-leaf {
+  top: 19%;
+  right: 15%;
+}
+
+.ingredient-spice {
+  right: 25%;
+  top: 31%;
+  color: #c5a15b;
+  font-size: 22px;
+}
+
+.cooking-steam {
+  position: absolute;
+  z-index: 9;
+  left: 50%;
+  top: 42%;
+  color: rgba(255, 255, 255, 0.7);
+  font-family: serif;
+  font-size: 45px;
+  font-weight: 300;
+}
+
+.steam-one {
+  margin-left: -22px;
+}
+
+.steam-two {
+  margin-left: 18px;
+}
+
+/* =========================================================
+   SCENE CAPTION
+   ========================================================= */
+
+.about-scene-caption {
+  position: absolute;
+  z-index: 15;
+  left: 27px;
+  bottom: 24px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 17px;
+  border-radius: 16px;
+  background: rgba(255, 253, 248, 0.9);
+  backdrop-filter: blur(15px);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow: 0 15px 30px rgba(36, 75, 54, 0.1);
+}
+
+.caption-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #c5a15b;
+  box-shadow: 0 0 0 5px rgba(197, 161, 91, 0.12);
+}
+
+.about-scene-caption strong,
+.about-scene-caption small {
+  display: block;
+}
+
+.about-scene-caption strong {
+  color: #315b3f;
+  font-size: 10px;
+}
+
+.about-scene-caption small {
+  margin-top: 3px;
+  color: #718077;
+  font-size: 8px;
+}
+
+/* =========================================================
+   RIGHT CONTENT
+   ========================================================= */
+
+.premium-about-content {
+  position: relative;
+}
+
+.about-mini-label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #a27d40;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 3px;
+}
+
+.about-mini-label span {
+  color: #c5a15b;
+  font-size: 14px;
+}
+
+.premium-about-content h2 {
+  margin: 17px 0 15px;
+  color: #1d2a22;
+  font-family: "Playfair Display", serif;
+  font-size: clamp(48px, 5vw, 72px);
+  font-weight: 500;
+  line-height: 0.98;
+  letter-spacing: -2px;
+}
+
+.premium-about-content h2 em {
+  color: #315b3f;
+  font-weight: 500;
+}
+
+.about-heading-rule {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 27px;
+}
+
+.about-heading-rule span {
+  width: 38px;
+  height: 1px;
+  background: #c5a15b;
+}
+
+.about-heading-rule b {
+  color: #a17c42;
+  font-size: 8px;
+  letter-spacing: 2.5px;
+}
+
+.about-lead {
+  max-width: 570px;
+  margin: 0;
+  color: #4f6258;
+  font-size: 16px;
+  line-height: 1.85;
+}
+
+.about-secondary {
+  max-width: 560px;
+  margin: 15px 0 28px;
+  color: #829087;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+/* =========================================================
+   FEATURE CARDS
+   ========================================================= */
+
+.premium-about-features {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 11px;
+  max-width: 590px;
+}
+
+.about-feature {
+  min-height: 69px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 13px;
+  border: 1px solid rgba(211, 218, 204, 0.9);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.68);
+  box-shadow: 0 8px 25px rgba(36, 75, 54, 0.045);
+  transition:
+    box-shadow 0.3s ease,
+    background 0.3s ease;
+}
+
+.about-feature:hover {
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 14px 35px rgba(36, 75, 54, 0.1);
+}
+
+.feature-icon {
+  width: 39px;
+  height: 39px;
+  flex: 0 0 39px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  color: #315b3f;
+  background: linear-gradient(
+    145deg,
+    #e7eedf,
+    #f6ecd5
+  );
+  border: 1px solid rgba(197, 161, 91, 0.25);
+}
+
+.feature-icon span {
+  font-size: 17px;
+}
+
+.about-feature strong,
+.about-feature small {
+  display: block;
+}
+
+.about-feature strong {
+  color: #294c39;
+  font-size: 11px;
+}
+
+.about-feature small {
+  margin-top: 4px;
+  color: #819087;
+  font-size: 8px;
+}
+
+/* =========================================================
+   SIGNATURE
+   ========================================================= */
+
+.about-signature {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  margin-top: 29px;
+}
+
+.signature-line {
+  width: 42px;
+  height: 1px;
+  background: #c5a15b;
+}
+
+.about-signature strong,
+.about-signature small {
+  display: block;
+}
+
+.about-signature strong {
+  color: #315b3f;
+  font-family: "Playfair Display", serif;
+  font-size: 16px;
+}
+
+.about-signature small {
+  margin-top: 3px;
+  color: #a17c42;
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: 2px;
+}
+
+.signature-heart {
+  margin-left: 4px;
+  color: #c5a15b;
+  font-size: 20px;
+}
+
+/* =========================================================
+   TABLET
+   ========================================================= */
+
+@media (max-width: 950px) {
+  .premium-about {
+    padding: 95px 25px 100px;
+  }
+
+  .premium-about-grid {
+    grid-template-columns: 1fr;
+    gap: 55px;
+    max-width: 700px;
+    margin: auto;
+  }
+
+  .about-kitchen-scene {
+    height: 540px;
+  }
+
+  .premium-about-content {
+    text-align: center;
+  }
+
+  .about-mini-label,
+  .about-heading-rule,
+  .about-signature {
+    justify-content: center;
+  }
+
+  .about-lead,
+  .about-secondary {
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  .premium-about-features {
+    margin-left: auto;
+    margin-right: auto;
+    text-align: left;
+  }
+}
+
+/* =========================================================
+   MOBILE
+   ========================================================= */
+
+@media (max-width: 600px) {
+  .premium-about {
+    padding: 75px 14px 80px;
+  }
+
+  .premium-about-label {
+    gap: 9px;
+    margin-bottom: 35px;
+    font-size: 7px;
+    letter-spacing: 2px;
+  }
+
+  .about-label-line {
+    width: 25px;
+  }
+
+  .about-kitchen-scene {
+    height: 440px;
+    border-radius: 30px;
+  }
+
+  .about-kitchen-scene::before {
+    inset: 11px;
+    border-radius: 22px;
+  }
+
+  .kitchen-ring-one {
+    width: 330px;
+    height: 330px;
+  }
+
+  .kitchen-ring-two {
+    width: 250px;
+    height: 250px;
+  }
+
+  .about-food-bottle {
+    transform: translate(-50%, -50%) scale(0.75);
+  }
+
+  .about-chef {
+    left: 2%;
+    bottom: 68px;
+    transform: scale(0.72);
+    transform-origin: bottom left;
+  }
+
+  .about-helper {
+    right: 1%;
+    bottom: 65px;
+    transform: scale(0.68);
+    transform-origin: bottom right;
+  }
+
+  .about-scene-caption {
+    left: 18px;
+    bottom: 16px;
+    padding: 9px 12px;
+  }
+
+  .about-scene-caption strong {
+    font-size: 8px;
+  }
+
+  .about-scene-caption small {
+    font-size: 7px;
+  }
+
+  .floating-ingredient {
+    font-size: 20px;
+  }
+
+  .premium-about-content h2 {
+    font-size: 47px;
+    letter-spacing: -1px;
+  }
+
+  .about-lead {
+    font-size: 13px;
+    line-height: 1.75;
+  }
+
+  .about-secondary {
+    font-size: 11px;
+  }
+
+  .premium-about-features {
+    grid-template-columns: 1fr;
+  }
+
+  .about-feature {
+    text-align: left;
+  }
+
+  .about-signature {
+    margin-top: 24px;
+  }
+}
+
+/* =========================================================
+   AMMA HOME FOODS — EXTRA PREMIUM MOTION POLISH
+   Keeps the existing About layout and adds richer glow,
+   character expression, blinking and interactive depth.
+   ========================================================= */
+
+.premium-about {
+  isolation: isolate;
+}
+
+.premium-about::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background:
+    radial-gradient(circle at 52% 45%, rgba(255,255,255,.34), transparent 22%),
+    radial-gradient(circle at 8% 88%, rgba(49,91,63,.055), transparent 24%),
+    radial-gradient(circle at 92% 12%, rgba(197,161,91,.055), transparent 22%);
+  mix-blend-mode: multiply;
+}
+
+.premium-about-inner,
+.premium-about-bg {
+  z-index: 2;
+}
+
+.about-kitchen-scene {
+  box-shadow:
+    0 35px 90px rgba(31,59,43,.13),
+    0 0 55px rgba(197,161,91,.09),
+    inset 0 1px rgba(255,255,255,.95);
+  transition: transform .5s cubic-bezier(.22,1,.36,1), box-shadow .5s ease;
+}
+
+.about-kitchen-scene:hover {
+  transform: translateY(-5px);
+  box-shadow:
+    0 42px 105px rgba(31,59,43,.17),
+    0 0 75px rgba(197,161,91,.13),
+    inset 0 1px rgba(255,255,255,.98);
+}
+
+.kitchen-ring-one {
+  animation: aboutRingSpin 28s linear infinite;
+}
+
+.kitchen-ring-two {
+  animation: aboutRingSpinReverse 22s linear infinite;
+}
+
+.kitchen-halo {
+  animation: aboutHaloPulse 4.8s ease-in-out infinite;
+}
+
+.about-food-bottle {
+  filter: drop-shadow(0 22px 30px rgba(55,37,16,.18));
+}
+
+.about-food-bottle::after {
+  content: "";
+  position: absolute;
+  width: 240px;
+  height: 240px;
+  left: 50%;
+  top: 90px;
+  transform: translate(-50%,0);
+  border-radius: 50%;
+  background: rgba(255,211,117,.13);
+  filter: blur(35px);
+  z-index: -1;
+  animation: bottleGlow 3.8s ease-in-out infinite;
+}
+
+.bottle-label {
+  transition: transform .45s ease, box-shadow .45s ease;
+}
+
+.about-food-bottle:hover .bottle-label {
+  transform: translate(-50%, -50%) scale(1.035);
+  box-shadow: 0 15px 34px rgba(60,38,12,.22), 0 0 20px rgba(197,161,91,.15);
+}
+
+/* Natural cartoon expression: blink + soft blush */
+.chef-eye,
+.helper-eye {
+  animation: cartoonBlink 5.5s infinite;
+  transform-origin: center;
+}
+
+.chef-head::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: 14px;
+  height: 12px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 16% 50%, rgba(237,117,105,.5) 0 30%, transparent 33%),
+    radial-gradient(circle at 84% 50%, rgba(237,117,105,.5) 0 30%, transparent 33%);
+  opacity: .28;
+  filter: blur(1px);
+  animation: cheekGlow 3s ease-in-out infinite;
+}
+
+.helper-head::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 17% 50%, rgba(237,117,105,.48) 0 28%, transparent 31%),
+    radial-gradient(circle at 83% 50%, rgba(237,117,105,.48) 0 28%, transparent 31%);
+  opacity: .24;
+  animation: cheekGlow 3.3s ease-in-out infinite .4s;
+}
+
+.chef-smile,
+.helper-smile {
+  animation: smilePulse 3.6s ease-in-out infinite;
+}
+
+.floating-ingredient {
+  text-shadow: 0 0 18px rgba(255,255,255,.65);
+}
+
+.about-feature {
+  position: relative;
+  overflow: hidden;
+}
+
+.about-feature::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -80%;
+  width: 45%;
+  height: 100%;
+  transform: skewX(-18deg);
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.7), transparent);
+  transition: left .75s ease;
+}
+
+.about-feature:hover::after {
+  left: 135%;
+}
+
+@keyframes aboutRingSpin {
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+@keyframes aboutRingSpinReverse {
+  to { transform: translate(-50%, -50%) rotate(-360deg); }
+}
+
+@keyframes aboutHaloPulse {
+  0%,100% { opacity: .55; transform: translate(-50%,-50%) scale(.96); }
+  50% { opacity: .95; transform: translate(-50%,-50%) scale(1.04); }
+}
+
+@keyframes bottleGlow {
+  0%,100% { opacity: .35; transform: translate(-50%,0) scale(.92); }
+  50% { opacity: .8; transform: translate(-50%,0) scale(1.08); }
+}
+
+@keyframes cartoonBlink {
+  0%, 43%, 47%, 100% { transform: scaleY(1); }
+  45% { transform: scaleY(.15); }
+}
+
+@keyframes cheekGlow {
+  0%,100% { opacity: .22; transform: scale(.92); }
+  50% { opacity: .68; transform: scale(1.08); }
+}
+
+@keyframes smilePulse {
+  0%,100% { transform: scaleX(.92); }
+  50% { transform: scaleX(1.08); }
+}
+
+/* =========================================================
+   LOGIN / SIGNUP — PREMIUM FLOATING MASCOT
+   ========================================================= */
+
+.auth {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 38%, rgba(255,255,255,.9), transparent 25%),
+    radial-gradient(circle at 15% 70%, rgba(197,161,91,.10), transparent 24%),
+    radial-gradient(circle at 88% 28%, rgba(49,91,63,.09), transparent 23%),
+    linear-gradient(135deg, #f8f5eb, #eef2e8 55%, #f7f0df);
+}
+
+.auth::before,
+.auth::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: blur(2px);
+}
+
+.auth::before {
+  width: 420px;
+  height: 420px;
+  left: -210px;
+  top: 16%;
+  background: rgba(49,91,63,.055);
+}
+
+.auth::after {
+  width: 330px;
+  height: 330px;
+  right: -150px;
+  bottom: 10%;
+  background: rgba(197,161,91,.08);
+}
+
+.authcard {
+  z-index: 2;
+  border: 1px solid rgba(255,255,255,.92);
+  background: rgba(255,255,255,.84);
+  backdrop-filter: blur(22px);
+  box-shadow:
+    0 35px 90px rgba(31,59,43,.12),
+    0 0 50px rgba(197,161,91,.08),
+    inset 0 1px rgba(255,255,255,.95);
+}
+
+.authcard:focus-within {
+  box-shadow:
+    0 38px 100px rgba(31,59,43,.16),
+    0 0 65px rgba(197,161,91,.12),
+    inset 0 1px rgba(255,255,255,.98);
+}
+
+.premium-auth-mascot {
+  width: 120px;
+  height: 155px;
+  right: -34px;
+  top: -52px;
+  font-size: initial;
+  transform: none;
+  z-index: 8;
+  pointer-events: none;
+}
+
+.auth-mascot-glow {
+  position: absolute;
+  width: 110px;
+  height: 110px;
+  left: 7px;
+  top: 17px;
+  border-radius: 50%;
+  background: rgba(197,161,91,.17);
+  filter: blur(22px);
+  animation: mascotGlow 3.5s ease-in-out infinite;
+}
+
+.auth-mascot-hat {
+  position: absolute;
+  z-index: 4;
+  left: 32px;
+  top: 0;
+  width: 57px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 32px 32px 8px 8px;
+  color: #c5a15b;
+  background: linear-gradient(145deg,#fff,#f0ecdf);
+  border: 2px solid #e2dccd;
+  box-shadow: 0 8px 18px rgba(36,75,54,.13);
+}
+
+.auth-mascot-head {
+  position: absolute;
+  z-index: 3;
+  left: 34px;
+  top: 31px;
+  width: 53px;
+  height: 59px;
+  border-radius: 48% 48% 50% 50%;
+  background: linear-gradient(145deg,#e0a274,#c98258);
+  border: 2px solid rgba(92,53,29,.10);
+  box-shadow: 0 8px 16px rgba(92,53,29,.10);
+}
+
+.auth-mascot-eye {
+  position: absolute;
+  top: 25px;
+  width: 6px;
+  height: 7px;
+  border-radius: 50%;
+  background: #29211c;
+  transform-origin: center;
+  transition: height .2s ease, transform .2s ease;
+}
+
+.auth-mascot-eye.eye-left { left: 14px; }
+.auth-mascot-eye.eye-right { right: 14px; }
+
+.auth-mascot-cheek {
+  position: absolute;
+  top: 35px;
+  width: 10px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(236,103,98,.48);
+  filter: blur(1px);
+  opacity: .35;
+  transition: opacity .25s ease;
+}
+
+.auth-mascot-cheek.cheek-left { left: 5px; }
+.auth-mascot-cheek.cheek-right { right: 5px; }
+
+.auth-mascot-smile {
+  position: absolute;
+  left: 18px;
+  top: 39px;
+  width: 17px;
+  height: 8px;
+  border-bottom: 2px solid #703d2d;
+  border-radius: 50%;
+}
+
+.auth-mascot-body {
+  position: absolute;
+  z-index: 2;
+  left: 19px;
+  top: 83px;
+  width: 83px;
+  height: 70px;
+  border-radius: 30px 30px 15px 15px;
+  background: linear-gradient(145deg,#fffdf8,#e6e3d9);
+  border: 2px solid #ddd7c9;
+  box-shadow: 0 15px 25px rgba(36,75,54,.12);
+  display: grid;
+  place-items: center;
+  padding-top: 22px;
+}
+
+.auth-mascot-body span {
+  color: #315b3f;
+  font-size: 7px;
+  font-weight: 900;
+  letter-spacing: 2px;
+}
+
+.auth-mascot-hand {
+  position: absolute;
+  z-index: 1;
+  width: 17px;
+  height: 55px;
+  border-radius: 18px;
+  background: #f2eee5;
+  border: 2px solid #d8d2c5;
+  transform-origin: top center;
+}
+
+.auth-mascot-hand.hand-left {
+  left: 11px;
+  top: 94px;
+  transform: rotate(26deg);
+}
+
+.auth-mascot-hand.hand-right {
+  right: 6px;
+  top: 91px;
+  transform: rotate(-24deg);
+}
+
+.auth-mascot-bubble {
+  position: absolute;
+  z-index: 10;
+  width: 185px;
+  right: -145px;
+  top: 60px;
+  padding: 11px 13px;
+  border: 1px solid rgba(255,255,255,.92);
+  border-radius: 16px 16px 5px 16px;
+  background: rgba(255,255,255,.92);
+  color: #315b3f;
+  font: 700 9px/1.5 "DM Sans", sans-serif;
+  box-shadow: 0 15px 35px rgba(36,75,54,.13);
+  backdrop-filter: blur(14px);
+}
+
+.authcard:focus-within .auth-mascot-eye {
+  height: 2px;
+  transform: scaleX(1.15);
+}
+
+.authcard:focus-within .auth-mascot-cheek {
+  opacity: .9;
+}
+
+.authcard:focus-within .auth-mascot-bubble {
+  animation: secretBubble 1.8s ease-in-out infinite;
+}
+
+@keyframes mascotGlow {
+  0%,100% { opacity: .45; transform: scale(.9); }
+  50% { opacity: .9; transform: scale(1.08); }
+}
+
+@keyframes secretBubble {
+  0%,100% { transform: translateY(0) rotate(0); }
+  50% { transform: translateY(-3px) rotate(-1deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .premium-about *,
+  .auth * {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+  }
+}
+
+@media (max-width: 600px) {
+  .premium-auth-mascot {
+    right: -23px;
+    top: -45px;
+    transform: scale(.82);
+    transform-origin: top right;
+  }
+
+  .auth-mascot-bubble {
+    right: -126px;
+    width: 165px;
+    font-size: 8px;
+  }
+}
