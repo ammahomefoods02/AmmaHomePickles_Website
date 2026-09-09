@@ -2,31 +2,60 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
-    <title>Amma Home Foods | Authentic Homemade Pickles & Pindi Vantalu</title>
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0"
+    />
+
+    <!-- =========================================================
+         PRIMARY SEO
+         ========================================================= -->
+
+    <title>
+      Amma Home Foods | Authentic Homemade Pickles & Pindi Vantalu
+    </title>
 
     <meta
       name="description"
       content="Amma Home Foods brings authentic homemade Indian pickles and traditional Pindi Vantalu from Telangana to your home. Fresh, traditional and made with love."
     />
 
-    <meta name="author" content="Amma Home Foods" />
+    <meta
+      name="author"
+      content="Amma Home Foods"
+    />
 
     <meta
       name="robots"
-      content="index, follow, max-image-preview:large"
+      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
     />
 
-    <meta name="theme-color" content="#315f42" />
+    <meta
+      name="theme-color"
+      content="#315f42"
+    />
 
-    <!-- Canonical URL -->
+    <meta
+      name="application-name"
+      content="Amma Home Foods"
+    />
+
+    <!-- =========================================================
+         CANONICAL
+         Homepage fallback.
+         React SEO component updates this for other routes.
+         ========================================================= -->
+
     <link
       rel="canonical"
       href="https://ammahomepickles.in/"
     />
 
-    <!-- Browser / Google favicon -->
+    <!-- =========================================================
+         FAVICONS
+         ========================================================= -->
+
     <link
       rel="icon"
       type="image/png"
@@ -34,14 +63,20 @@
       href="/favicon.png"
     />
 
-    <!-- Apple / mobile icon -->
     <link
       rel="apple-touch-icon"
       href="/apple-touch-icon.png"
     />
 
-    <!-- Open Graph -->
-    <meta property="og:type" content="website" />
+    <!-- =========================================================
+         OPEN GRAPH
+         ========================================================= -->
+
+    <meta
+      property="og:type"
+      content="website"
+    />
+
     <meta
       property="og:site_name"
       content="Amma Home Foods"
@@ -69,13 +104,21 @@
 
     <meta
       property="og:image:alt"
-      content="Amma Home Foods logo"
+      content="Amma Home Foods - Authentic Homemade Pickles and Pindi Vantalu"
     />
 
-    <!-- Twitter -->
+    <meta
+      property="og:locale"
+      content="en_IN"
+    />
+
+    <!-- =========================================================
+         TWITTER / X
+         ========================================================= -->
+
     <meta
       name="twitter:card"
-      content="summary"
+      content="summary_large_image"
     />
 
     <meta
@@ -98,7 +141,10 @@
       content="Amma Home Foods logo"
     />
 
-    <!-- Google / Search structured data -->
+    <!-- =========================================================
+         ORGANIZATION + WEBSITE STRUCTURED DATA
+         ========================================================= -->
+
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -108,7 +154,10 @@
             "@id": "https://ammahomepickles.in/#organization",
             "name": "Amma Home Foods",
             "url": "https://ammahomepickles.in/",
-            "logo": "https://ammahomepickles.in/logo.jpg"
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://ammahomepickles.in/logo.jpg"
+            }
           },
           {
             "@type": "WebSite",
@@ -117,13 +166,17 @@
             "url": "https://ammahomepickles.in/",
             "publisher": {
               "@id": "https://ammahomepickles.in/#organization"
-            }
+            },
+            "inLanguage": "en-IN"
           }
         ]
       }
     </script>
 
-    <!-- Razorpay -->
+    <!-- =========================================================
+         RAZORPAY
+         ========================================================= -->
+
     <script
       src="https://checkout.razorpay.com/v1/checkout.js"
     ></script>

@@ -1,4 +1,16 @@
 ﻿User-agent: *
 Allow: /
 
+Disallow: /admin
+Disallow: /account
+Disallow: /cart
+Disallow: /checkout
+Disallow: /login
+Disallow: /forgot-password
+Disallow: /verify-otp
+Disallow: /reset-password
+Disallow: /password-success
+Disallow: /order-success
+Disallow: /order-details
+
 Sitemap: https://ammahomepickles.in/sitemap.xml

@@ -77,6 +77,7 @@ import ForgotPassword from "./pages/ForgotPassword";
 import VerifyOTP from "./pages/VerifyOTP";
 import ResetPassword from "./pages/ResetPassword";
 import PasswordSuccess from "./pages/PasswordSuccess";
+import SEO from "./components/SEO";
 
 const API = (
   import.meta.env.VITE_API_URL || "http://localhost:8000/api"
@@ -7519,11 +7520,19 @@ function App() {
 const GOOGLE_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
 
-createRoot(document.getElementById("root")!).render(
-  <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
+createRoot(
+  document.getElementById("root")!
+).render(
+  <GoogleOAuthProvider
+    clientId={GOOGLE_CLIENT_ID}
+  >
     <BrowserRouter>
       <ScrollToTop />
+
+      {/* Dynamic SEO for every React route */}
+      <SEO />
+
       <App />
     </BrowserRouter>
-  </GoogleOAuthProvider>,
+  </GoogleOAuthProvider>
 );
