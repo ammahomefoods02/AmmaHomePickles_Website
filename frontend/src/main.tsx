@@ -64,6 +64,7 @@ import {
   MessagesSquare,
   Monitor,
   ChevronDown,
+  Sparkles,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import "./style.css";
@@ -78,6 +79,7 @@ import VerifyOTP from "./pages/VerifyOTP";
 import ResetPassword from "./pages/ResetPassword";
 import PasswordSuccess from "./pages/PasswordSuccess";
 import SEO from "./components/SEO";
+import { CampaignExperience, CampaignStudio, PushOptIn } from "./components/CampaignSuite";
 
 const API = (
   import.meta.env.VITE_API_URL || "http://localhost:8000/api"
@@ -948,6 +950,8 @@ function Footer() {
   );
 }
 function Home() {
+  const { add } = useApp();
+
   const [featured, setFeatured] = useState<Product[]>([]),
     [slide, setSlide] = useState(0),
     [gallery, setGallery] = useState<Product[]>([]),
@@ -980,7 +984,8 @@ function Home() {
   return (
     <>
       <Nav />
-      <main>
+<CampaignExperience onAddToCart={add} />
+<main>
         <section className="hero">
           <div className="heroGlow" />
           <div className="heroText">
@@ -2365,6 +2370,9 @@ function Checkout() {
   charge: 0,
 });
   const [showAddressForm, setShowAddressForm] = useState(false);
+  const [couponCode, setCouponCode] = useState("");
+  const [coupon, setCoupon] = useState<any>(null);
+  const [couponLoading, setCouponLoading] = useState(false);
   const [savingAddress, setSavingAddress] = useState(false);
 
   const [newAddress, setNewAddress] = useState({
@@ -2532,6 +2540,20 @@ function Checkout() {
     }
   };
 
+  const applyCoupon = async () => {
+    if (!couponCode.trim()) return;
+    setCouponLoading(true);
+    try {
+      const result = await api(`/coupons/validate?code=${encodeURIComponent(couponCode.trim())}&subtotal=${encodeURIComponent(total)}`);
+      setCoupon(result);
+    } catch (e:any) {
+      setCoupon(null);
+      alert(e.message);
+    } finally {
+      setCouponLoading(false);
+    }
+  };
+
   /* ---------------------------------------------
      PLACE ORDER
      --------------------------------------------- */
@@ -2564,6 +2586,7 @@ function Checkout() {
           address_id: selected,
 
           payment_method: method,
+          coupon_code: coupon?.code || undefined,
         }),
       });
 
@@ -2675,7 +2698,7 @@ const deliveryCharge = deliverySettings.enabled
   ? deliverySettings.charge
   : 0;
 
-const grandTotal = total + deliveryCharge;
+const grandTotal = Math.max(0, total - Number(coupon?.discount || 0) + deliveryCharge);
   /* ---------------------------------------------
      PAGE
      --------------------------------------------- */
@@ -3250,6 +3273,15 @@ const grandTotal = total + deliveryCharge;
             </p>
 
 
+            <div className="checkout-coupon-box">
+              <strong>Have a festival coupon?</strong>
+              <div className="checkout-coupon-row">
+                <input value={couponCode} onChange={(e)=>{setCouponCode(e.target.value.toUpperCase());setCoupon(null)}} placeholder="ENTER COUPON CODE" />
+                <button type="button" onClick={applyCoupon} disabled={couponLoading}>{couponLoading ? "Checking…" : "Apply"}</button>
+              </div>
+              {coupon && <small className="coupon-success">✓ {coupon.code} applied — {formatINR(coupon.discount)} saved</small>}
+            </div>
+
             <hr />
 
 
@@ -3564,6 +3596,8 @@ function Account() {
           </button>
 
         </div>
+
+        <PushOptIn />
 
         <section className="accountcard" style={{ marginBottom: 22, padding: 22, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 18, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
@@ -5118,6 +5152,12 @@ function Admin() {
   ],
 },
   {
+    title: "MARKETING",
+    items: [
+      ["campaigns", "Festival Campaigns", Sparkles],
+    ],
+  },
+  {
     title: "COMMUNICATION",
     items: [
       ["messages", "Messages", MessagesSquare],
@@ -6235,6 +6275,10 @@ function Admin() {
           {tab === "products" && (
             <ProductAdmin products={products} reload={load} />
           )}
+          {tab === "campaigns" && (
+            <CampaignStudio />
+          )}
+
           {tab === "delivery" && (
   <section className="accountcard">
     <div className="sectionbar">

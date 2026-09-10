@@ -140,7 +140,7 @@ class OrderItem(BaseModel):
     product_id:str; weight:str; quantity:int=Field(ge=1); price:float
 class OrderIn(BaseModel):
     items:list[OrderItem]; address_id:Optional[str]=None; shipping:Optional[dict]=None
-    payment_method:str="cod"; notes:str=""
+    payment_method:str="cod"; notes:str=""; coupon_code:Optional[str]=None
 class StatusIn(BaseModel): status:str
 class ContactIn(BaseModel): name:str; email:EmailStr; phone:str=""; message:str
 
@@ -3978,7 +3978,28 @@ def create_order(x:OrderIn,u=Depends(auth)):
     else:
         delivery = 0
 
-    total = subtotal + delivery
+    # SERVER-AUTHORITATIVE COUPON CALCULATION
+    coupon_code = (x.coupon_code or "").strip().upper()
+    discount = 0.0
+    coupon_snapshot = None
+    if coupon_code:
+        c = db.coupons.find_one({"code": coupon_code, "active": True})
+        if not c:
+            raise HTTPException(400, "Coupon not found or inactive")
+        if subtotal < float(c.get("min_subtotal", 0)):
+            raise HTTPException(400, f"Minimum order value is ₹{float(c.get("min_subtotal",0)):.0f}")
+        if int(c.get("used_count",0)) >= int(c.get("max_uses",1)):
+            raise HTTPException(400, "Coupon usage limit reached")
+        if c.get("starts_at") and str(c["starts_at"]) > now().isoformat():
+            raise HTTPException(400, "Coupon is not active yet")
+        if c.get("ends_at") and str(c["ends_at"]) < now().isoformat():
+            raise HTTPException(400, "Coupon has expired")
+        discount = subtotal * float(c.get("discount_value",0)) / 100 if c.get("discount_type")=="percent" else float(c.get("discount_value",0))
+        if c.get("max_discount") is not None:
+            discount = min(discount, float(c["max_discount"]))
+        discount = min(discount, subtotal)
+        coupon_snapshot = {"code":coupon_code,"discount":round(discount,2),"discount_type":c.get("discount_type"),"discount_value":c.get("discount_value")}
+    total = max(0, subtotal - discount + delivery)
 
     # DELIVERY ADDRESS
     shipping = None
@@ -4044,6 +4065,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
         "items": items,
         "subtotal": subtotal,
         "delivery_charge": delivery,
+        "discount": discount,
+        "coupon": coupon_snapshot,
         "total": total,
         "payment_method": x.payment_method,
         "payment_status": (
@@ -4098,6 +4121,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
 
     r = db.orders.insert_one(d)
     d["_id"] = r.inserted_id
+    if coupon_snapshot:
+        db.coupons.update_one({"code": coupon_code}, {"$inc":{"used_count":1}})
 
     # Shiprocket creation is ALWAYS manual from the Admin panel.
     # Customer order/payment status is independent from Shiprocket status.
@@ -6239,6 +6264,7 @@ def startup():
     db.users.create_index([("email",ASCENDING)],unique=True)
     db.products.create_index([("category",ASCENDING),("is_active",ASCENDING)])
     db.orders.create_index([("order_number",ASCENDING)],unique=True)
+    campaign_seed()
     ae=os.getenv("ADMIN_EMAIL","").lower(); ap=os.getenv("ADMIN_PASSWORD","")
     if ae and ap and not db.users.find_one({"email":ae}):
         db.users.insert_one({"name":"Amma Home Foods Admin","email":ae,"phone":"","password_hash":pwd.hash(ap),"role":"admin","created_at":now(),"last_login":None})
@@ -6254,3 +6280,282 @@ from fastapi.staticfiles import StaticFiles
 if UPLOAD_DIR.exists():
     app.mount("/uploads",StaticFiles(directory=str(UPLOAD_DIR)),name="uploads")
 
+
+
+# ---------- ADVANCED MARKETING / CAMPAIGNS ----------
+class CampaignIn(BaseModel):
+    name:str
+    event:str=""
+    event_slug:str="festival"
+    start_at:Optional[str]=None
+    end_at:Optional[str]=None
+    priority:int=50
+    approval_status:str="draft"
+    announcement:str=""
+    eyebrow:str=""
+    hero_title:str=""
+    hero_subtitle:str=""
+    offer_text:str=""
+    hero_image:str=""
+    cta_text:str="Shop Festival Specials"
+    cta_link:str="/pickles"
+    featured_category:str=""
+    show_countdown:bool=True
+    show_announcement:bool=True
+    theme:str="festival"
+    sections:list[str]=["announcement","hero","countdown","offer","products","contact"]
+
+class CampaignEventIn(BaseModel):
+    type:str
+
+class CouponIn(BaseModel):
+    code:str
+    discount_type:str="percent"
+    discount_value:float
+    min_subtotal:float=0
+    max_discount:Optional[float]=None
+    max_uses:int=1
+    active:bool=True
+    starts_at:Optional[str]=None
+    ends_at:Optional[str]=None
+
+class AICampaignIn(BaseModel):
+    event:str
+    offer:str=""
+    products:str=""
+    tone:str="premium, warm, festive"
+
+class BroadcastIn(BaseModel):
+    campaign_id:str
+    channel:str
+
+FESTIVALS_2026=[
+ {"name":"Vinayaka Chavithi 2026","event":"Vinayaka Chavithi","event_slug":"ganesh","date":"2026-09-14","start":"2026-09-07T00:00:00+05:30","end":"2026-09-14T23:59:59+05:30","priority":80,"category":"Pindi Vantalu","theme":"ganesh"},
+ {"name":"Saddula Bathukamma 2026","event":"Saddula Bathukamma","event_slug":"bathukamma","date":"2026-10-18","start":"2026-10-11T00:00:00+05:30","end":"2026-10-18T23:59:59+05:30","priority":90,"category":"Pindi Vantalu","theme":"bathukamma"},
+ {"name":"Vijaya Dasami 2026","event":"Vijaya Dasami / Dasara","event_slug":"dasara","date":"2026-10-20","start":"2026-10-13T00:00:00+05:30","end":"2026-10-20T23:59:59+05:30","priority":100,"category":"Pickles","theme":"dasara"},
+ {"name":"Deepavali 2026","event":"Deepavali / Diwali","event_slug":"diwali","date":"2026-11-08","start":"2026-11-01T00:00:00+05:30","end":"2026-11-08T23:59:59+05:30","priority":100,"category":"Pindi Vantalu","theme":"diwali"},
+ {"name":"Kartika Purnima 2026","event":"Kartika Purnima","event_slug":"kartika","date":"2026-11-23","start":"2026-11-16T00:00:00+05:30","end":"2026-11-23T23:59:59+05:30","priority":80,"category":"Pickles","theme":"kartika"},
+ {"name":"Christmas 2026","event":"Christmas","event_slug":"christmas","date":"2026-12-25","start":"2026-12-17T00:00:00+05:30","end":"2026-12-25T23:59:59+05:30","priority":100,"category":"Pindi Vantalu","theme":"christmas"},
+]
+
+def campaign_seed():
+    for f in FESTIVALS_2026:
+        if not db.campaigns.find_one({"event_slug":f["event_slug"],"start_at":f["start"]}):
+            db.campaigns.insert_one({
+                **f,"start_at":f["start"],"end_at":f["end"],"approval_status":"approved",
+                "announcement":f"Celebrate {f['event']} with Amma Home Foods",
+                "eyebrow":f["event"].upper(),
+                "hero_title":f"{f['event']} Specials",
+                "hero_subtitle":"Authentic homemade flavours, made for your celebrations.",
+                "offer_text":"Festive specials available for a limited time",
+                "cta_text":"Shop Festival Specials","cta_link":"/"+("pindi-vantalu" if f["category"]=="Pindi Vantalu" else "pickles"),
+                "featured_category":f["category"],"show_countdown":True,"show_announcement":True,
+                "theme":f["theme"],"sections":["announcement","hero","countdown","offer","products","contact"],
+                "created_at":now(),"updated_at":now()
+            })
+    db.campaigns.create_index([("approval_status",ASCENDING),("start_at",ASCENDING),("end_at",ASCENDING),("priority",DESCENDING)])
+    db.campaign_events.create_index([("campaign_id",ASCENDING),("type",ASCENDING)])
+    db.coupons.create_index([("code",ASCENDING)],unique=True)
+
+@app.get("/api/campaigns/active")
+def active_campaign():
+    t=now().isoformat()
+    c=db.campaigns.find_one({"approval_status":"approved","start_at":{"$lte":t},"end_at":{"$gte":t}},sort=[("priority",DESCENDING),("start_at",DESCENDING)])
+    return clean_doc(c) if c else None
+
+@app.get("/api/admin/campaigns")
+def admin_campaigns(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.campaigns.find({}).sort([("start_at",ASCENDING),("priority",DESCENDING)])]
+
+@app.post("/api/admin/campaigns")
+def admin_campaign_create(x:CampaignIn,u=Depends(admin_user)):
+    d=x.model_dump(); d["created_at"]=now(); d["updated_at"]=now()
+    if d["approval_status"]=="approved": d["approved_at"]=now(); d["approved_by"]=u["_id"]
+    r=db.campaigns.insert_one(d); d["_id"]=r.inserted_id; return clean_doc(d)
+
+@app.put("/api/admin/campaigns/{cid}")
+def admin_campaign_update(cid:str,x:CampaignIn,u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oidv=ObjectId(cid)
+    except: raise HTTPException(400,"Invalid campaign")
+    d=x.model_dump(); d["updated_at"]=now()
+    if d["approval_status"]=="approved": d["approved_at"]=now(); d["approved_by"]=u["_id"]
+    r=db.campaigns.find_one_and_update({"_id":oidv},{"$set":d},return_document=__import__("pymongo").ReturnDocument.AFTER)
+    if not r: raise HTTPException(404,"Campaign not found")
+    return clean_doc(r)
+
+@app.post("/api/admin/campaigns/{cid}/approve")
+def admin_campaign_approve(cid:str,u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oidv=ObjectId(cid)
+    except: raise HTTPException(400,"Invalid campaign")
+    r=db.campaigns.find_one_and_update({"_id":oidv},{"$set":{"approval_status":"approved","approved_at":now(),"approved_by":u["_id"],"updated_at":now()}},return_document=__import__("pymongo").ReturnDocument.AFTER)
+    if not r: raise HTTPException(404,"Campaign not found")
+    return clean_doc(r)
+
+@app.delete("/api/admin/campaigns/{cid}")
+def admin_campaign_delete(cid:str,u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oidv=ObjectId(cid)
+    except: raise HTTPException(400,"Invalid campaign")
+    r=db.campaigns.delete_one({"_id":oidv})
+    if not r.deleted_count: raise HTTPException(404,"Campaign not found")
+    return {"ok":True}
+
+@app.post("/api/campaigns/{cid}/event")
+def campaign_event(cid:str,x:CampaignEventIn):
+    allowed={"view","cta_click","contact_click","product_click"}
+    if x.type not in allowed: raise HTTPException(400,"Invalid event")
+    db.campaign_events.insert_one({"campaign_id":cid,"type":x.type,"created_at":now()})
+    return {"ok":True}
+
+@app.get("/api/admin/campaign-analytics")
+def campaign_analytics(u=Depends(admin_user)):
+    pipeline=[{"$group":{"_id":{"campaign_id":"$campaign_id","type":"$type"},"count":{"$sum":1}}}]
+    out={}
+    for x in db.campaign_events.aggregate(pipeline):
+        cid=x["_id"]["campaign_id"]; typ=x["_id"]["type"]; out.setdefault(cid,{"_id":cid})[{"view":"views","cta_click":"cta_clicks","contact_click":"contact_clicks","product_click":"product_clicks"}.get(typ,typ)]=x["count"]
+    return list(out.values())
+
+@app.post("/api/admin/campaigns/media")
+async def campaign_media(file:UploadFile=File(...),u=Depends(admin_user)):
+    if not file.content_type or not file.content_type.startswith("image/"): raise HTTPException(400,"Image files only")
+    data=await file.read()
+    if len(data)>8*1024*1024: raise HTTPException(413,"Image must be 8MB or smaller")
+    try:
+        result=cloudinary.uploader.upload(data,folder="amma-home-foods/campaigns",resource_type="image")
+        return {"ok":True,"url":result.get("secure_url"),"public_id":result.get("public_id")}
+    except Exception as e:
+        raise HTTPException(503,f"Campaign media upload failed: {e}")
+
+@app.post("/api/admin/marketing/ai-generate")
+def ai_generate(x:AICampaignIn,u=Depends(admin_user)):
+    key=os.getenv("AI_API_KEY","").strip()
+    if not key: raise HTTPException(503,"AI is not configured. Add AI_API_KEY, AI_BASE_URL and AI_MODEL to backend/.env.")
+    base=os.getenv("AI_BASE_URL","https://api.openai.com/v1").rstrip("/")
+    model=os.getenv("AI_MODEL","gpt-4.1-mini")
+    prompt=f"""Create a premium ecommerce festival campaign for Amma Home Foods, a Telangana homemade pickles and Pindi Vantalu brand. Event: {x.event}. Offer: {x.offer}. Products: {x.products}. Tone: {x.tone}. Return ONLY valid JSON with keys event,event_slug,theme,eyebrow,hero_title,hero_subtitle,announcement,offer_text,cta_text,cta_link,featured_category,show_countdown,show_announcement,sections. Do not invent a discount beyond the supplied offer."""
+    try:
+        rr=requests.post(f"{base}/chat/completions",headers={"Authorization":f"Bearer {key}","Content-Type":"application/json"},json={"model":model,"messages":[{"role":"system","content":"You are a senior ecommerce campaign copywriter. Output strict JSON."},{"role":"user","content":prompt}],"temperature":0.7},timeout=45)
+        rr.raise_for_status(); content=rr.json()["choices"][0]["message"]["content"].strip()
+        content=re.sub(r"^```(?:json)?|```$","",content).strip()
+        data=json.loads(content)
+        data.update({"name":f"{x.event} Campaign","approval_status":"draft","priority":80})
+        return data
+    except Exception as e: raise HTTPException(502,f"AI generation failed: {e}")
+
+@app.post("/api/admin/coupons")
+def create_coupon(x:CouponIn,u=Depends(admin_user)):
+    code=x.code.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9_-]{3,32}",code): raise HTTPException(400,"Invalid coupon code")
+    if x.discount_type not in {"percent","fixed"}: raise HTTPException(400,"Invalid discount type")
+    if x.discount_type=="percent" and not 0<x.discount_value<=100: raise HTTPException(400,"Percent must be 1-100")
+    d=x.model_dump(); d["code"]=code; d["created_at"]=now(); d["updated_at"]=now()
+    try: r=db.coupons.insert_one(d)
+    except Exception: raise HTTPException(409,"Coupon code already exists")
+    return {"ok":True,"id":str(r.inserted_id),"code":code}
+
+@app.get("/api/coupons/validate")
+def validate_coupon(code:str,subtotal:float):
+    c=db.coupons.find_one({"code":code.strip().upper(),"active":True})
+    if not c: raise HTTPException(404,"Coupon not found or inactive")
+    t=now()
+    if c.get("starts_at") and str(c["starts_at"])>t.isoformat(): raise HTTPException(400,"Coupon is not active yet")
+    if c.get("ends_at") and str(c["ends_at"])<t.isoformat(): raise HTTPException(400,"Coupon has expired")
+    if subtotal<float(c.get("min_subtotal",0)): raise HTTPException(400,f"Minimum order value is ₹{c.get('min_subtotal',0):.0f}")
+    used=int(c.get("used_count",0))
+    if used>=int(c.get("max_uses",1)): raise HTTPException(400,"Coupon usage limit reached")
+    discount=subtotal*float(c["discount_value"])/100 if c["discount_type"]=="percent" else float(c["discount_value"])
+    if c.get("max_discount") is not None: discount=min(discount,float(c["max_discount"]))
+    discount=min(discount,subtotal)
+    return {"valid":True,"code":c["code"],"discount":round(discount,2),"subtotal":subtotal}
+
+@app.post("/api/admin/campaigns/broadcast")
+def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
+    c=db.campaigns.find_one({"_id":__import__("bson").ObjectId(x.campaign_id)})
+    if not c: raise HTTPException(404,"Campaign not found")
+    if x.channel not in {"whatsapp","email","instagram","push"}: raise HTTPException(400,"Unsupported channel")
+    if c.get("approval_status")!="approved": raise HTTPException(400,"Approve the campaign before broadcasting")
+    subject=f"{c.get('event') or c.get('name')} — Amma Home Foods"
+    text=f"{c.get('announcement') or c.get('hero_title')}\n\n{c.get('hero_subtitle','')}\n\n{c.get('offer_text','')}\n\n{c.get('cta_link','https://ammahomepickles.in/')}"
+    sent=0; failed=0
+    if x.channel=="email":
+        recipients=list(db.users.find({"role":"customer","marketing_opt_in":True},{"email":1}))
+        for r in recipients:
+            try:
+                send_resend_email(r.get("email",""),subject,f"<h2>{c.get('hero_title','Festival Specials')}</h2><p>{c.get('hero_subtitle','')}</p><p><strong>{c.get('offer_text','')}</strong></p><p><a href='{c.get('cta_link','https://ammahomepickles.in/')}'>{c.get('cta_text','Shop now')}</a></p>")
+                sent+=1
+            except Exception: failed+=1
+    elif x.channel=="whatsapp":
+        recipients=list(db.users.find({"role":"customer","marketing_opt_in":True,"phone":{"$exists":True}},{"phone":1}))
+        for r in recipients:
+            try:
+                if send_account_whatsapp(str(r.get("phone","")),text): sent+=1
+                else: failed+=1
+            except Exception: failed+=1
+    elif x.channel=="instagram":
+        token=os.getenv("INSTAGRAM_PAGE_ACCESS_TOKEN","").strip()
+        image=c.get("hero_image","").strip()
+        if not token or not image:
+            raise HTTPException(503,"Instagram publishing requires INSTAGRAM_PAGE_ACCESS_TOKEN and a public campaign hero_image")
+        account_id=os.getenv("INSTAGRAM_BUSINESS_ACCOUNT_ID","").strip()
+        if not account_id: raise HTTPException(503,"INSTAGRAM_BUSINESS_ACCOUNT_ID is missing")
+        try:
+            rr=requests.post(f"https://graph.facebook.com/v20.0/{account_id}/media",params={"image_url":image,"caption":text,"access_token":token},timeout=30)
+            rr.raise_for_status(); creation=rr.json()["id"]
+            rr=requests.post(f"https://graph.facebook.com/v20.0/{account_id}/media_publish",params={"creation_id":creation,"access_token":token},timeout=30)
+            rr.raise_for_status(); sent=1
+        except Exception as e: raise HTTPException(502,f"Instagram publish failed: {e}")
+    else:
+        # Push delivery is enabled when pywebpush/VAPID settings are installed.
+        try:
+            from pywebpush import webpush
+        except ImportError:
+            raise HTTPException(503,"Install pywebpush and configure VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT")
+        vapid_private=os.getenv("VAPID_PRIVATE_KEY","").strip(); subject_vapid=os.getenv("VAPID_SUBJECT","mailto:orders@ammahomepickles.in")
+        if not vapid_private: raise HTTPException(503,"VAPID_PRIVATE_KEY is missing")
+        for r in db.push_subscriptions.find({}):
+            try:
+                webpush(subscription_info=r["subscription"],data=json.dumps({"title":c.get("hero_title",c.get("name")),"body":c.get("offer_text","Festival specials are live"),"url":c.get("cta_link","/")}),vapid_private_key=vapid_private,vapid_claims={"sub":subject_vapid})
+                sent+=1
+            except Exception: failed+=1
+    db.marketing_broadcasts.insert_one({"campaign_id":c["_id"],"channel":x.channel,"status":"completed","sent":sent,"failed":failed,"created_at":now(),"created_by":u["_id"]})
+    return {"ok":True,"message":f"{x.channel.title()} campaign sent to {sent} opted-in recipient(s); {failed} failed."}
+
+# Optional external festival feed. It only creates drafts; it never auto-publishes.
+@app.post("/api/admin/marketing/sync-calendar")
+def sync_calendar(u=Depends(admin_user)):
+    url=os.getenv("FESTIVAL_CALENDAR_URL","").strip()
+    if not url: return {"ok":True,"created":0,"message":"No FESTIVAL_CALENDAR_URL configured; built-in 2026 Telangana calendar remains active."}
+    try:
+        data=requests.get(url,timeout=20).json()
+    except Exception as e: raise HTTPException(502,f"Festival calendar fetch failed: {e}")
+    created=0
+    for ev in data if isinstance(data,list) else data.get("events",[]):
+        if not ev.get("name") or not ev.get("date"): continue
+        if not db.festival_events.find_one({"name":ev["name"],"date":ev["date"]}):
+            db.festival_events.insert_one({**ev,"source":"external","created_at":now()}); created+=1
+    return {"ok":True,"created":created}
+
+@app.post("/api/admin/marketing/ai-image")
+def ai_image(prompt:str,u=Depends(admin_user)):
+    key=os.getenv("AI_API_KEY","").strip()
+    if not key: raise HTTPException(503,"AI is not configured")
+    base=os.getenv("AI_BASE_URL","https://api.openai.com/v1").rstrip("/")
+    try:
+        rr=requests.post(f"{base}/images/generations",headers={"Authorization":f"Bearer {key}","Content-Type":"application/json"},json={"model":os.getenv("AI_IMAGE_MODEL","gpt-image-1"),"prompt":prompt,"size":"1536x1024"},timeout=120)
+        rr.raise_for_status(); d=rr.json(); items=d.get("data",[])
+        if not items: raise ValueError("AI returned no image")
+        item=items[0]
+        if item.get("url"): return {"ok":True,"url":item["url"]}
+        b64=item.get("b64_json")
+        if b64:
+            result=cloudinary.uploader.upload("data:image/png;base64,"+b64,folder="amma-home-foods/campaigns/ai",resource_type="image")
+            return {"ok":True,"url":result.get("secure_url"),"public_id":result.get("public_id")}
+        raise ValueError("Unsupported image response")
+    except Exception as e: raise HTTPException(502,f"AI image generation failed: {e}")
+
+@app.post("/api/push/subscribe")
+def push_subscribe(subscription:dict,u=Depends(auth)):
+    db.push_subscriptions.update_one({"user_id":u["_id"],"endpoint":subscription.get("endpoint")},{"$set":{"user_id":u["_id"],"subscription":subscription,"updated_at":now()}},upsert=True)
+    return {"ok":True}

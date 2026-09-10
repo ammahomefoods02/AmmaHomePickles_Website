@@ -11733,3 +11733,818 @@ body,
     box-sizing: border-box;
   }
 }
+
+/* ============================================================
+   PREMIUM FESTIVAL CAMPAIGN
+   ============================================================ */
+
+.premium-campaign {
+  position: relative;
+  overflow: hidden;
+  margin: 0 0 40px;
+  background: #f8f4e8;
+  color: #17251c;
+}
+
+/* ------------------------------------------------------------
+   MARQUEE
+   ------------------------------------------------------------ */
+
+.premium-campaign-marquee {
+  height: 38px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  background: #063b25;
+  color: #f9df8a;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.premium-marquee-track {
+  min-width: max-content;
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  padding-left: 100%;
+  animation: premiumFestivalMarquee 30s linear infinite;
+}
+
+.premium-marquee-track b {
+  opacity: .55;
+}
+
+@keyframes premiumFestivalMarquee {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+/* ------------------------------------------------------------
+   HERO
+   ------------------------------------------------------------ */
+
+.premium-festival-hero {
+  min-height: 590px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  background:
+    radial-gradient(
+      circle at 75% 30%,
+      rgba(224, 170, 54, .28),
+      transparent 30%
+    ),
+    radial-gradient(
+      circle at 20% 60%,
+      rgba(255, 192, 61, .18),
+      transparent 28%
+    ),
+    linear-gradient(
+      135deg,
+      #062d1d,
+      #0b4329 45%,
+      #2c1709
+    );
+  background-size: cover;
+  background-position: center;
+}
+
+.premium-festival-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      circle at 50% 45%,
+      rgba(255, 221, 126, .14),
+      transparent 34%
+    );
+  pointer-events: none;
+}
+
+.festival-hero-inner {
+  position: relative;
+  z-index: 2;
+  width: min(1420px, 100%);
+  margin: auto;
+  padding: 70px clamp(22px, 6vw, 90px);
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1.35fr)
+    minmax(260px, .65fr);
+  align-items: center;
+  gap: 45px;
+}
+
+.festival-hero-copy {
+  max-width: 850px;
+}
+
+.festival-kicker {
+  display: inline-block;
+  margin-bottom: 17px;
+  color: #f3d67c;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: .25em;
+}
+
+.festival-hero-copy h1 {
+  margin: 0;
+  color: #fff4ca;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(48px, 6.5vw, 92px);
+  line-height: .94;
+  letter-spacing: -.045em;
+  text-shadow:
+    0 4px 25px rgba(0,0,0,.4);
+}
+
+.festival-hero-subtitle {
+  max-width: 690px;
+  margin: 24px 0;
+  color: rgba(255,255,255,.9);
+  font-size: 18px;
+  line-height: 1.7;
+}
+
+/* ------------------------------------------------------------
+   BENEFITS
+   ------------------------------------------------------------ */
+
+.festival-benefits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 25px;
+  margin: 28px 0;
+}
+
+.festival-benefits div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #fff;
+  font-size: 12px;
+}
+
+.festival-benefits span {
+  font-size: 22px;
+  filter: drop-shadow(
+    0 0 8px rgba(245, 208, 91, .5)
+  );
+}
+
+/* ------------------------------------------------------------
+   BUTTONS
+   ------------------------------------------------------------ */
+
+.festival-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 13px;
+  margin-top: 22px;
+}
+
+.festival-shop-button,
+.festival-whatsapp-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: 54px;
+  padding: 0 25px;
+  border-radius: 999px;
+  text-decoration: none;
+  font-weight: 900;
+  transition:
+    transform .2s ease,
+    box-shadow .2s ease;
+}
+
+.festival-shop-button {
+  background: linear-gradient(
+    135deg,
+    #ffe59a,
+    #d9a82e
+  );
+  color: #211707;
+  box-shadow:
+    0 10px 35px rgba(238, 191, 72, .35);
+}
+
+.festival-whatsapp-button {
+  border: 1px solid rgba(255,255,255,.55);
+  color: #fff;
+  background: rgba(255,255,255,.07);
+  backdrop-filter: blur(10px);
+}
+
+.festival-shop-button:hover,
+.festival-whatsapp-button:hover {
+  transform: translateY(-3px);
+}
+
+/* ------------------------------------------------------------
+   COUNTDOWN
+   ------------------------------------------------------------ */
+
+.festival-countdown {
+  width: fit-content;
+  min-width: 390px;
+  margin-top: 25px;
+  padding: 15px 23px;
+  border: 1px solid rgba(248,216,115,.6);
+  border-radius: 18px;
+  background:
+    linear-gradient(
+      135deg,
+      rgba(112,19,12,.92),
+      rgba(59,10,7,.88)
+    );
+  box-shadow:
+    0 14px 40px rgba(0,0,0,.24),
+    inset 0 1px rgba(255,255,255,.1);
+}
+
+.countdown-heading {
+  color: #f4d878;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: .18em;
+}
+
+.countdown-numbers {
+  margin-top: 4px;
+  color: #fff;
+  font-size: 29px;
+  font-weight: 900;
+  letter-spacing: .08em;
+}
+
+/* ------------------------------------------------------------
+   OFFER CARD
+   ------------------------------------------------------------ */
+
+.festival-offer-card {
+  position: relative;
+  min-height: 390px;
+  border-radius: 28px;
+  padding: 28px;
+  overflow: hidden;
+  background:
+    radial-gradient(
+      circle at 50% 70%,
+      rgba(235, 180, 60, .25),
+      transparent 40%
+    ),
+    linear-gradient(
+      145deg,
+      #f9e9b2,
+      #dcae42
+    );
+  box-shadow:
+    0 25px 70px rgba(0,0,0,.35);
+  transform: rotate(1deg);
+}
+
+.festival-offer-card::before {
+  content: "";
+  position: absolute;
+  inset: 12px;
+  border: 1px solid rgba(73,42,6,.35);
+  border-radius: 21px;
+}
+
+.offer-ribbon {
+  position: absolute;
+  top: 28px;
+  right: -36px;
+  padding: 9px 45px;
+  background: #9d1917;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: .12em;
+  transform: rotate(35deg);
+}
+
+.offer-card-content {
+  position: relative;
+  z-index: 2;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+}
+
+.offer-card-content > span {
+  color: #7b1c15;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: .2em;
+}
+
+.offer-card-content h3 {
+  margin: 14px 0 8px;
+  color: #261707;
+  font-family: Georgia, serif;
+  font-size: 40px;
+  line-height: .95;
+}
+
+.offer-card-content p {
+  margin: 0 0 18px;
+  color: #5b4118;
+  line-height: 1.5;
+}
+
+.offer-highlight {
+  display: inline-block;
+  margin: auto;
+  padding: 10px 15px;
+  border-radius: 999px;
+  background: #9d1917;
+  color: #fff;
+  font-size: 16px;
+}
+
+.offer-card-content a {
+  display: inline-block;
+  width: fit-content;
+  margin: 22px auto 0;
+  padding: 12px 22px;
+  border-radius: 999px;
+  background: #073e27;
+  color: #fff;
+  text-decoration: none;
+  font-weight: 900;
+}
+
+/* ------------------------------------------------------------
+   GLOW
+   ------------------------------------------------------------ */
+
+.festival-glow {
+  position: absolute;
+  width: 320px;
+  height: 320px;
+  border-radius: 50%;
+  filter: blur(70px);
+  opacity: .18;
+  pointer-events: none;
+}
+
+.glow-one {
+  top: -100px;
+  right: 20%;
+  background: #ffd45d;
+}
+
+.glow-two {
+  bottom: -120px;
+  left: 15%;
+  background: #ff8d38;
+}
+
+/* ------------------------------------------------------------
+   TRUST STRIP
+   ------------------------------------------------------------ */
+
+.festival-trust-strip {
+  display: grid;
+  grid-template-columns:
+    repeat(4, 1fr);
+  background: #fffaf0;
+  border-bottom: 1px solid #eadfca;
+}
+
+.festival-trust-strip > div {
+  min-height: 85px;
+  padding: 17px 25px;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  border-right: 1px solid #eadfca;
+}
+
+.festival-trust-strip > div:last-child {
+  border-right: 0;
+}
+
+.festival-trust-strip span {
+  font-size: 25px;
+}
+
+.festival-trust-strip section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.festival-trust-strip strong {
+  font-size: 13px;
+}
+
+.festival-trust-strip small {
+  color: #777;
+  font-size: 11px;
+}
+
+/* ------------------------------------------------------------
+   PRODUCTS
+   ------------------------------------------------------------ */
+
+.festival-products-section {
+  padding: 60px clamp(18px, 6vw, 90px);
+  background:
+    radial-gradient(
+      circle at 10% 20%,
+      rgba(211,190,120,.13),
+      transparent 25%
+    ),
+    #fffdf8;
+}
+
+.festival-products-heading {
+  max-width: 1300px;
+  margin: auto auto 28px;
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 25px;
+}
+
+.festival-products-heading span {
+  color: #a22a1f;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: .2em;
+}
+
+.festival-products-heading h2 {
+  margin: 7px 0;
+  color: #173523;
+  font-family: Georgia, serif;
+  font-size: clamp(32px, 4vw, 48px);
+}
+
+.festival-products-heading p {
+  margin: 0;
+  color: #777;
+}
+
+.festival-products-heading > a {
+  padding: 11px 20px;
+  border: 1px solid #b44a35;
+  border-radius: 999px;
+  color: #8d241b;
+  text-decoration: none;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.festival-product-grid {
+  max-width: 1300px;
+  margin: auto;
+  display: grid;
+  grid-template-columns:
+    repeat(6, minmax(0, 1fr));
+  gap: 17px;
+}
+
+.festival-product-card {
+  overflow: hidden;
+  border: 1px solid #ebe5d7;
+  border-radius: 17px;
+  background: #fff;
+  box-shadow:
+    0 8px 25px rgba(60,45,20,.08);
+  transition:
+    transform .2s ease,
+    box-shadow .2s ease;
+}
+
+.festival-product-card:hover {
+  transform: translateY(-6px);
+  box-shadow:
+    0 18px 35px rgba(60,45,20,.15);
+}
+
+.festival-product-image {
+  display: block;
+  position: relative;
+  aspect-ratio: 1 / .86;
+  overflow: hidden;
+  background: #f1ede3;
+}
+
+.festival-product-image img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  transition: transform .4s ease;
+}
+
+.festival-product-card:hover
+.festival-product-image img {
+  transform: scale(1.06);
+}
+
+.festival-product-image > span {
+  position: absolute;
+  left: 9px;
+  top: 9px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #a9201b;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 900;
+}
+
+.festival-product-info {
+  padding: 13px;
+}
+
+.festival-stars {
+  color: #e1a92f;
+  font-size: 11px;
+  letter-spacing: .04em;
+}
+
+.festival-product-info h3 {
+  margin: 6px 0 4px;
+  color: #163523;
+  font-size: 15px;
+}
+
+.festival-product-info p {
+  min-height: 30px;
+  margin: 0;
+  color: #777;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.festival-price {
+  margin: 9px 0;
+  color: #171717;
+  font-size: 17px;
+  font-weight: 900;
+}
+
+.festival-price small {
+  color: #888;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.festival-add-cart {
+  width: 100%;
+  border: 0;
+  border-radius: 999px;
+  padding: 10px;
+  background: #08743f;
+  color: #fff;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.festival-add-cart:hover {
+  background: #055b31;
+}
+
+/* ------------------------------------------------------------
+   PROMO STRIP
+   ------------------------------------------------------------ */
+
+.festival-promo-strip {
+  display: grid;
+  grid-template-columns:
+    repeat(3, 1fr);
+  gap: 10px;
+  padding: 0 clamp(18px, 5vw, 70px) 40px;
+  background: #fffdf8;
+}
+
+.festival-promo-strip > div {
+  min-height: 90px;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 20px 25px;
+  border-radius: 15px;
+  background:
+    linear-gradient(
+      135deg,
+      #4a160c,
+      #7d2b16
+    );
+  color: #fff;
+}
+
+.festival-promo-strip > div:nth-child(2) {
+  background:
+    linear-gradient(
+      135deg,
+      #063b25,
+      #0a6240
+    );
+}
+
+.festival-promo-strip > div:nth-child(3) {
+  background:
+    linear-gradient(
+      135deg,
+      #e7b84b,
+      #f4d98a
+    );
+  color: #241707;
+}
+
+.festival-promo-strip span {
+  font-size: 29px;
+}
+
+.festival-promo-strip section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.festival-promo-strip strong {
+  font-size: 14px;
+}
+
+.festival-promo-strip small {
+  opacity: .75;
+  font-size: 11px;
+}
+
+/* ------------------------------------------------------------
+   FESTIVAL THEMES
+   ------------------------------------------------------------ */
+
+.campaign-ganesh
+.premium-festival-hero {
+  background-color: #261208;
+}
+
+.campaign-bathukamma
+.premium-festival-hero {
+  background-color: #3a1237;
+}
+
+.campaign-dasara
+.premium-festival-hero {
+  background-color: #351507;
+}
+
+.campaign-diwali
+.premium-festival-hero {
+  background-color: #351207;
+}
+
+.campaign-kartika
+.premium-festival-hero {
+  background-color: #0a2130;
+}
+
+.campaign-christmas
+.premium-festival-hero {
+  background-color: #08251b;
+}
+
+/* ------------------------------------------------------------
+   MOBILE
+   ------------------------------------------------------------ */
+
+@media (max-width: 1100px) {
+
+  .festival-product-grid {
+    grid-template-columns:
+      repeat(3, minmax(0, 1fr));
+  }
+
+  .festival-hero-inner {
+    grid-template-columns: 1fr;
+  }
+
+  .festival-offer-card {
+    max-width: 420px;
+  }
+
+}
+
+@media (max-width: 800px) {
+
+  .premium-festival-hero {
+    min-height: auto;
+  }
+
+  .festival-hero-inner {
+    padding: 55px 20px;
+  }
+
+  .festival-hero-copy h1 {
+    font-size: 50px;
+  }
+
+  .festival-benefits {
+    gap: 13px;
+  }
+
+  .festival-benefits div {
+    width: calc(50% - 8px);
+  }
+
+  .festival-countdown {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .festival-trust-strip {
+    grid-template-columns:
+      repeat(2, 1fr);
+  }
+
+  .festival-trust-strip > div {
+    border-bottom: 1px solid #eadfca;
+  }
+
+  .festival-products-heading {
+    align-items: start;
+    flex-direction: column;
+  }
+
+  .festival-product-grid {
+    grid-template-columns:
+      repeat(2, minmax(0, 1fr));
+  }
+
+  .festival-promo-strip {
+    grid-template-columns: 1fr;
+  }
+
+}
+
+@media (max-width: 500px) {
+
+  .premium-campaign-marquee {
+    font-size: 9px;
+  }
+
+  .festival-hero-copy h1 {
+    font-size: 42px;
+  }
+
+  .festival-hero-subtitle {
+    font-size: 15px;
+  }
+
+  .festival-actions {
+    flex-direction: column;
+  }
+
+  .festival-shop-button,
+  .festival-whatsapp-button {
+    width: 100%;
+  }
+
+  .festival-trust-strip {
+    grid-template-columns: 1fr;
+  }
+
+  .festival-trust-strip > div {
+    border-right: 0;
+  }
+
+  .festival-product-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 9px;
+  }
+
+  .festival-product-info {
+    padding: 9px;
+  }
+
+  .festival-product-info h3 {
+    font-size: 13px;
+  }
+
+  .festival-product-info p {
+    font-size: 9px;
+  }
+
+}
