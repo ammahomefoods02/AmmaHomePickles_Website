@@ -226,6 +226,7 @@ class OrderIn(BaseModel):
     shipping: Optional[dict] = None
     payment_method: str = "cod"
     notes: str = ""
+    coupon_code: Optional[str] = None
 
 
 class StatusIn(BaseModel):
