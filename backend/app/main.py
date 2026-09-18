@@ -1,0 +1,6917 @@
+﻿import os, io, hmac, hashlib, secrets, re, base64, json
+import threading
+import time
+import html
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+from pathlib import Path
+from typing import Optional, Any
+import jwt, requests, razorpay
+from fastapi import FastAPI, APIRouter, Body, Depends, HTTPException, UploadFile, File, Header, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, EmailStr, Field
+from pymongo import MongoClient, ASCENDING, DESCENDING
+from passlib.context import CryptContext
+from dotenv import load_dotenv
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+from reportlab.lib.utils import ImageReader
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
+import cloudinary
+import cloudinary.uploader
+import pyotp
+import qrcode
+
+ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+load_dotenv(ENV_FILE)
+
+PORT=int(os.getenv("PORT","8000"))
+DB_NAME=os.getenv("DATABASE_NAME","amma-home-pickles-app")
+MONGO_URI=os.getenv("MONGO_URI","")
+JWT_SECRET=os.getenv("JWT_SECRET","CHANGE_ME")
+FRONTEND_URL=os.getenv("FRONTEND_URL","http://localhost:5173")
+BACKEND_URL=os.getenv("BACKEND_URL","http://localhost:8000")
+
+# Permanent product-image storage using Cloudinary.
+cloudinary.config(
+    cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME","").strip(),
+    api_key=os.getenv("CLOUDINARY_API_KEY","").strip(),
+    api_secret=os.getenv("CLOUDINARY_API_SECRET","").strip(),
+    secure=True,
+)
+UPLOAD_DIR=Path(os.getenv("UPLOAD_DIR","uploads")); UPLOAD_DIR.mkdir(exist_ok=True)
+pwd=CryptContext(schemes=["bcrypt"], deprecated="auto")
+client=MongoClient(
+    MONGO_URI,
+    serverSelectionTimeoutMS=15000,
+    connectTimeoutMS=10000,
+    maxPoolSize=int(os.getenv("MONGO_MAX_POOL_SIZE", "50")),
+    minPoolSize=int(os.getenv("MONGO_MIN_POOL_SIZE", "5")),
+    waitQueueTimeoutMS=int(os.getenv("MONGO_WAIT_QUEUE_TIMEOUT_MS", "5000")),
+) if MONGO_URI else None
+db=client[DB_NAME] if client else None
+if not MONGO_URI:
+    raise RuntimeError("MONGO_URI is missing. Check backend/.env")
+if not JWT_SECRET:
+    raise RuntimeError("JWT_SECRET is missing. Check backend/.env")
+
+app=FastAPI(title="Amma Home Foods API", version="5.0.0")
+app.add_middleware(CORSMiddleware, allow_origins=[
+    FRONTEND_URL,
+    "https://ammahomepickles.in",
+    "https://www.ammahomepickles.in",
+    "https://ammahomepickles-website.pages.dev",
+    "http://localhost:5173",
+], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+@app.middleware("http")
+async def security_rate_limit_middleware(request: Request, call_next):
+    try:
+        apply_rate_limit(request)
+    except HTTPException as exc:
+        if exc.status_code == 429:
+            security_event("rate_limit_exceeded", request, f"Rate limit exceeded for {request.url.path}", "critical", f"ratelimit:{request_ip(request)}:{request.url.path}")
+            from fastapi.responses import JSONResponse
+            return JSONResponse(status_code=429, content={"detail": exc.detail})
+    response = await call_next(request)
+    return response
+
+def now(): return datetime.now(timezone.utc)
+
+IST = ZoneInfo("Asia/Kolkata")
+
+def now_ist_text(value=None):
+    """
+    Convert a UTC datetime to India Standard Time for display.
+    MongoDB continues storing timezone-aware UTC datetimes.
+    """
+    if value is None:
+        value = now()
+
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except Exception:
+            return str(value)
+
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+
+        return value.astimezone(IST).strftime(
+            "%d %b %Y, %I:%M:%S %p IST"
+        )
+
+    return str(value)
+def oid(s): return str(s)
+def clean_doc(obj):
+    from bson import ObjectId
+    from datetime import datetime
+
+    if isinstance(obj, ObjectId):
+        return str(obj)
+
+    if isinstance(obj, datetime):
+        return obj.isoformat()
+
+    if isinstance(obj, dict):
+        return {str(k): clean_doc(v) for k, v in obj.items()}
+
+    if isinstance(obj, list):
+        return [clean_doc(v) for v in obj]
+
+    if isinstance(obj, tuple):
+        return [clean_doc(v) for v in obj]
+
+    return obj
+
+def token_for(user):
+    return jwt.encode({"sub":str(user["_id"]), "role":user.get("role","customer"), "exp":datetime.now(timezone.utc)+timedelta(minutes=int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES","10080")))}, JWT_SECRET, algorithm="HS256")
+
+def temporary_token_for(user, purpose: str, minutes: int = 10):
+    return jwt.encode({
+        "sub": str(user["_id"]),
+        "role": user.get("role", "customer"),
+        "purpose": purpose,
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=minutes),
+    }, JWT_SECRET, algorithm="HS256")
+
+def decode_temporary_token(token: str, purpose: str):
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        if payload.get("purpose") != purpose:
+            raise ValueError("wrong purpose")
+        return payload
+    except Exception:
+        raise HTTPException(401, "Invalid or expired security session")
+
+def auth(authorization: Optional[str]=Header(None)):
+    if not authorization or not authorization.startswith("Bearer "): raise HTTPException(401,"Login required")
+    try:
+        p=jwt.decode(authorization[7:],JWT_SECRET,algorithms=["HS256"])
+        if p.get("purpose"):
+            raise HTTPException(401, "Invalid or expired session")
+        u=db.users.find_one({"_id": __import__("bson").ObjectId(p["sub"])})
+        if not u: raise HTTPException(401,"Account not found")
+        return u
+    except HTTPException:
+        raise
+    except Exception: raise HTTPException(401,"Invalid or expired session")
+def admin_user(request: Request, u=Depends(auth)):
+    if u.get("role")!="admin":
+        security_event("admin_access_denied", request, f"Non-admin account attempted admin access: {u.get('email','unknown')}", "critical", f"admin-denied:{request_ip(request)}:{u.get('_id','unknown')}")
+        raise HTTPException(403,"Admin access denied")
+    return u
+
+class Signup(BaseModel):
+    name:str=Field(min_length=2,max_length=100)
+    email:EmailStr
+    phone:str=Field(min_length=10,max_length=15)
+    password:str=Field(min_length=6,max_length=100)
+class Login(BaseModel):
+    email:str
+    password:str
+class GoogleLogin(BaseModel): credential:str
+class Address(BaseModel):
+    label:str="Home"; name:str; phone:str; address:str; city:str; state:str="Telangana"; pincode:str
+class ProductIn(BaseModel):
+    name:str; subtitle:str=""; description:str=""; category:str
+    images:list[str]=[]; variants:list[dict]=[]
+    tags:list[str]=[]; isVeg:bool=True; rating:float=0; reviews:int=0
+    is_active:bool=True; featured:bool=False; show_home:bool=False; show_gallery:bool=False; gallery_order:int=0
+class OrderItem(BaseModel):
+    product_id:str; weight:str; quantity:int=Field(ge=1); price:float
+class OrderIn(BaseModel):
+    items:list[OrderItem]; address_id:Optional[str]=None; shipping:Optional[dict]=None
+    payment_method:str="cod"; notes:str=""; coupon_code:Optional[str]=None
+class StatusIn(BaseModel): status:str
+class ContactIn(BaseModel): name:str; email:EmailStr; phone:str=""; message:str
+
+@app.get("/api/health")
+def health():
+    db.command("ping")
+    return {"ok":True,"service":"Amma Home Foods API","database":DB_NAME}
+
+# ---------- AUTH ----------
+
+class Signup(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    email: EmailStr
+    phone: str = Field(min_length=10, max_length=15)
+    password: str = Field(min_length=6, max_length=100)
+
+
+class Login(BaseModel):
+    email: str
+    password: str
+
+
+class GoogleLogin(BaseModel):
+    credential: str
+
+
+class SignupOTPVerify(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    email: EmailStr
+    phone: str = Field(min_length=10, max_length=15)
+    password: str = Field(min_length=6, max_length=100)
+    otp: str
+
+
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordIn(BaseModel):
+    email: EmailStr
+    otp: str
+    password: str
+
+
+class Address(BaseModel):
+    label: str = "Home"
+    name: str
+    phone: str = ""
+    address: str
+    city: str
+    state: str = "Telangana"
+    pincode: str
+
+
+class ProductIn(BaseModel):
+    name: str
+    subtitle: str = ""
+    description: str = ""
+    category: str
+    images: list[str] = []
+    variants: list[dict] = []
+    tags: list[str] = []
+    isVeg: bool = True
+    rating: float = 0
+    reviews: int = 0
+    is_active: bool = True
+    featured: bool = False
+    show_home: bool = False
+    show_gallery: bool = False
+    gallery_order: int = 0
+
+
+class OrderItem(BaseModel):
+    product_id: str
+    weight: str
+    quantity: int = Field(ge=1)
+    price: float
+
+
+class OrderIn(BaseModel):
+    items: list[OrderItem]
+    address_id: Optional[str] = None
+    shipping: Optional[dict] = None
+    payment_method: str = "cod"
+    notes: str = ""
+    coupon_code: Optional[str] = None
+
+
+class StatusIn(BaseModel):
+    status: str
+
+
+class ContactIn(BaseModel):
+    name: str
+    email: EmailStr
+    phone: str = ""
+    message: str
+
+
+@app.get("/api/health")
+def health():
+    db.command("ping")
+    return {
+        "ok": True,
+        "service": "Amma Home Foods API",
+        "database": DB_NAME,
+    }
+
+
+# =========================================================
+# EMAIL HELPER
+# =========================================================
+
+# =========================================================
+# EVOLUTION GO WHATSAPP
+# =========================================================
+
+def normalize_indian_mobile(phone: str) -> str:
+    """Normalize an Indian mobile number to digits with the +91 country code omitted."""
+    digits = re.sub(r"\D", "", str(phone or ""))
+    if digits.startswith("91") and len(digits) == 12:
+        return digits
+    if len(digits) == 10 and digits[0] in "6789":
+        return "91" + digits
+    return ""
+
+
+def _evolution_go_request(path: str, phone: str, payload: dict) -> bool:
+    """Call Evolution Go using the connected instance token."""
+    base_url = os.getenv("EVOLUTION_GO_API_URL", "").strip().rstrip("/")
+    api_key = os.getenv("EVOLUTION_GO_API_KEY", "").strip()
+
+    if not base_url or not api_key:
+        print("EVOLUTION GO ERROR: EVOLUTION_GO_API_URL or EVOLUTION_GO_API_KEY is missing")
+        return False
+
+    mobile = normalize_indian_mobile(phone)
+    if not mobile:
+        print("EVOLUTION GO ERROR: invalid Indian mobile number")
+        return False
+
+    body = dict(payload)
+    body["number"] = mobile
+
+    try:
+        response = requests.post(
+            f"{base_url}{path}",
+            headers={
+                "apikey": api_key,
+                "Content-Type": "application/json",
+            },
+            json=body,
+            timeout=30,
+        )
+
+        print(
+            f"EVOLUTION GO WhatsApp {path} status={response.status_code} "
+            f"content_type={response.headers.get('content-type', '')}"
+        )
+
+        if response.status_code >= 400:
+            print("EVOLUTION GO WhatsApp response=", response.text[:1000])
+            return False
+
+        return True
+
+    except requests.RequestException as e:
+        print("EVOLUTION GO WhatsApp network error:", type(e).__name__, str(e))
+        return False
+    except Exception as e:
+        print("EVOLUTION GO WhatsApp error:", str(e))
+        return False
+
+
+def send_evolution_text(phone: str, text: str) -> bool:
+    """Send a WhatsApp text through Evolution Go."""
+    return _evolution_go_request(
+        "/send/text",
+        phone,
+        {"text": str(text)},
+    )
+
+
+def send_evolution_document(
+    phone: str,
+    document_bytes: bytes,
+    filename: str,
+    caption: str = "",
+) -> bool:
+    """Send a document through Evolution Go using base64 media."""
+    payload = {
+        "type": "document",
+        "url": base64.b64encode(document_bytes).decode("ascii"),
+        "filename": filename,
+    }
+
+    if caption:
+        payload["caption"] = caption
+
+    return _evolution_go_request(
+        "/send/media",
+        phone,
+        payload,
+    )
+
+
+def whatsapp_track_url(order) -> str:
+    order_number = str(order.get("order_number", "")).strip()
+    return (
+        "https://ammahomepickles.in/track"
+        + (f"?order={order_number}" if order_number else "")
+    )
+
+
+
+def _whatsapp_font(size: int, bold: bool = False):
+    """Load a Unicode font for the generated WhatsApp image."""
+    candidates = [
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/lato/Lato-Bold.ttf" if bold else "/usr/share/fonts/truetype/lato/Lato-Regular.ttf",
+    ]
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def _fit_text(draw, text, font, max_width):
+    """Return text wrapped to fit a pixel width."""
+    text = str(text or "")
+    words = text.split()
+    if not words:
+        return [""]
+    lines, current = [], ""
+    for word in words:
+        candidate = word if not current else current + " " + word
+        if draw.textbbox((0, 0), candidate, font=font)[2] <= max_width:
+            current = candidate
+        else:
+            if current:
+                lines.append(current)
+            # Break a single very long token safely.
+            if draw.textbbox((0, 0), word, font=font)[2] > max_width:
+                chunk = ""
+                for ch in word:
+                    test = chunk + ch
+                    if draw.textbbox((0, 0), test, font=font)[2] <= max_width:
+                        chunk = test
+                    else:
+                        if chunk:
+                            lines.append(chunk)
+                        chunk = ch
+                current = chunk
+            else:
+                current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _rounded(draw, xy, radius, fill, outline=None, width=1):
+    draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
+
+
+
+def _fetch_brand_logo_image():
+    """
+    Load the WhatsApp logo from the backend path first.
+    Fallback to the public website logo only if the backend file is unavailable.
+    """
+    candidates = [
+        Path(WHATSAPP_LOGO_PATH),
+        Path(__file__).resolve().parent / "logo.jpg",
+        Path(__file__).resolve().parent / "logo.png",
+        UPLOAD_DIR / "logo.jpg",
+        UPLOAD_DIR / "logo.png",
+    ]
+
+    for path in candidates:
+        try:
+            if path.exists() and path.is_file():
+                return Image.open(path).convert("RGBA")
+        except Exception as e:
+            print("WHATSAPP LOCAL LOGO ERROR:", str(e))
+
+    try:
+        r = requests.get(BRAND_LOGO_URL, timeout=10)
+        r.raise_for_status()
+        return Image.open(io.BytesIO(r.content)).convert("RGBA")
+    except Exception as e:
+        print("WHATSAPP LOGO FETCH ERROR:", str(e))
+        return None
+
+def _fetch_order_product_image(order):
+    """Try to use the first ordered product image as the decorative food image."""
+    try:
+        for item in order.get("items") or []:
+            pid = item.get("product_id")
+            if not pid:
+                continue
+            try:
+                product = db.products.find_one(
+                    {"_id": __import__("bson").ObjectId(str(pid))}
+                )
+            except Exception:
+                product = None
+
+            for image_url in (product or {}).get("images") or []:
+                image_url = str(image_url).strip()
+                if not image_url:
+                    continue
+
+                if image_url.startswith("/"):
+                    image_url = BACKEND_URL.rstrip("/") + image_url
+                elif image_url.startswith("uploads/"):
+                    image_url = BACKEND_URL.rstrip("/") + "/" + image_url
+
+                if image_url.startswith(("http://", "https://")):
+                    r = requests.get(image_url, timeout=8)
+                    r.raise_for_status()
+                    return Image.open(io.BytesIO(r.content)).convert("RGBA")
+    except Exception as e:
+        print("WHATSAPP PRODUCT IMAGE FETCH ERROR:", str(e))
+    return None
+
+
+def _whatsapp_font(size: int, bold: bool = False, italic: bool = False):
+    """Load a Unicode font for the generated WhatsApp image."""
+    candidates = []
+    if italic:
+        candidates += [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+            "/usr/share/fonts/truetype/lato/Lato-Italic.ttf",
+        ]
+    elif bold:
+        candidates += [
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/lato/Lato-Bold.ttf",
+        ]
+    else:
+        candidates += [
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/lato/Lato-Regular.ttf",
+        ]
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            pass
+    return ImageFont.load_default()
+
+
+def _fit_text(draw, text, font, max_width):
+    """Wrap text to a pixel width without overflowing the WhatsApp card."""
+    text = str(text or "")
+    words = text.split()
+    if not words:
+        return [""]
+    lines, current = [], ""
+    for word in words:
+        candidate = word if not current else current + " " + word
+        if draw.textbbox((0, 0), candidate, font=font)[2] <= max_width:
+            current = candidate
+        else:
+            if current:
+                lines.append(current)
+            if draw.textbbox((0, 0), word, font=font)[2] > max_width:
+                chunk = ""
+                for ch in word:
+                    test = chunk + ch
+                    if draw.textbbox((0, 0), test, font=font)[2] <= max_width:
+                        chunk = test
+                    else:
+                        if chunk:
+                            lines.append(chunk)
+                        chunk = ch
+                current = chunk
+            else:
+                current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _rounded(draw, xy, radius, fill, outline=None, width=1):
+    draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
+
+
+def _leaf(draw, x, y, scale=1.0, flip=False, fill=(44, 139, 83)):
+    """Small decorative leaf used to reproduce the green botanical border."""
+    w, h = int(74 * scale), int(28 * scale)
+    if flip:
+        x1, x2 = x, x - w
+    else:
+        x1, x2 = x, x + w
+    draw.ellipse((min(x1, x2), y-h, max(x1, x2), y+h), fill=fill)
+    draw.line((x, y, x2, y), fill=(28, 103, 63), width=max(2, int(3*scale)))
+
+
+def _paste_contain(base, image, box):
+    """Paste an RGBA image inside box while preserving aspect ratio."""
+    if image is None:
+        return
+    x1, y1, x2, y2 = box
+    target_w, target_h = x2-x1, y2-y1
+    image = image.copy()
+    image.thumbnail((target_w, target_h), Image.Resampling.LANCZOS)
+    x = x1 + (target_w-image.width)//2
+    y = y1 + (target_h-image.height)//2
+    if image.mode == "RGBA":
+        base.paste(image, (x, y), image)
+    else:
+        base.paste(image, (x, y))
+
+
+def whatsapp_track_url(order) -> str:
+    order_number = str(order.get("order_number", "")).strip()
+    return (
+        "https://ammahomepickles.in/track"
+        + (f"?order={order_number}" if order_number else "")
+    )
+
+
+def _order_payment_label(order):
+    payment_method = str(order.get("payment_method", "cod")).strip().lower()
+    if payment_method == "razorpay":
+        return "Online Payment"
+    if payment_method == "cod":
+        return "Cash on Delivery"
+    return payment_method.replace("_", " ").title()
+
+
+def whatsapp_confirmation_image(order) -> bytes:
+    """
+    Render the SUPPLIED WhatsApp artwork as the actual master template.
+
+    The template is the user's supplied design, not a newly drawn approximation.
+    Only backend-driven fields are replaced:
+      - customer name
+      - order ID
+      - payment method
+      - order total
+      - order status
+      - tracking URL
+
+    The PDF generator functions are intentionally untouched.
+    """
+    template_path = (
+        Path(__file__).resolve().parent
+        / "assets"
+        / "whatsapp_order_confirmation_template.png"
+    )
+
+    if not template_path.exists():
+        raise RuntimeError(
+            f"WhatsApp template missing: {template_path}. "
+            "Deploy backend/app/assets/whatsapp_order_confirmation_template.png"
+        )
+
+    im = Image.open(template_path).convert("RGB")
+    draw = ImageDraw.Draw(im)
+
+    W, H = im.size
+
+    # The supplied artwork is 1024x1280. Keep those exact dimensions.
+    # Colors are sampled from the supplied artwork so the overlays disappear
+    # into the original UI instead of creating a new design.
+    cream = (250, 249, 239)
+    pale_green = (232, 244, 217)
+    green = (0, 103, 61)
+    white = (255, 255, 255)
+    dark = (17, 34, 27)
+    link_green = (0, 126, 63)
+
+    name = str(
+        order.get("customer_name")
+        or (order.get("shipping") or {}).get("name")
+        or "Customer"
+    ).strip()
+
+    order_number = str(order.get("order_number", "")).strip()
+    payment_label = _order_payment_label(order)
+    total = float(order.get("total", 0) or 0)
+    track_url = whatsapp_track_url(order)
+
+    # ---------------------------------------------------------------
+    # LOGO — backend logo path FIRST, exactly as requested.
+    # ---------------------------------------------------------------
+    logo = _fetch_brand_logo_image()
+    if logo:
+        # The supplied UI has the complete brand logo in this area.
+        # Replace only that logo block; the rest of the artwork stays pixel
+        # identical to the supplied template.
+        draw.rectangle((232, 18, 425, 190), fill=cream)
+        logo = logo.copy()
+        logo.thumbnail((190, 170), Image.Resampling.LANCZOS)
+        lx = 329 - logo.width // 2
+        ly = 103 - logo.height // 2
+
+        if logo.mode == "RGBA":
+            im.paste(logo, (lx, ly), logo)
+        else:
+            im.paste(logo, (lx, ly))
+
+        draw = ImageDraw.Draw(im)
+
+    # ---------------------------------------------------------------
+    # CUSTOMER NAME
+    # Keep the original "Hello ...!" line and replace only its dynamic text.
+    # ---------------------------------------------------------------
+    draw.rectangle((178, 393, 425, 427), fill=cream)
+    body_bold = _whatsapp_font(21, True)
+
+    # Fit long customer names without changing the UI.
+    name_font = body_bold
+    if draw.textbbox((0, 0), f"Hello {name}! 👋", font=name_font)[2] > 245:
+        name_font = _whatsapp_font(18, True)
+
+    draw.text(
+        (183, 398),
+        f"Hello {name}! 👋",
+        fill=dark,
+        font=name_font,
+    )
+
+    # ---------------------------------------------------------------
+    # ORDER DETAILS — replace values only; labels/design remain untouched.
+    # ---------------------------------------------------------------
+    # The original value column is x≈335..625.
+    draw.rectangle((334, 557, 632, 682), fill=pale_green)
+
+    value_font = _whatsapp_font(17, False)
+    status_font = _whatsapp_font(17, False)
+    value_x = 358
+
+    values = [
+        (563, order_number),
+        (595, payment_label),
+        (627, f"₹{total:,.2f}"),
+    ]
+
+    for y, value in values:
+        text = str(value)
+        font = value_font
+
+        # Keep long order IDs/payment labels inside the original card.
+        if draw.textbbox((0, 0), text, font=font)[2] > 260:
+            font = _whatsapp_font(14, False)
+
+        draw.text((value_x, y), text, fill=dark, font=font)
+
+    # Status: the original green check icon remains in the supplied artwork.
+    draw.text(
+        (400, 659),
+        "Order Placed",
+        fill=green,
+        font=status_font,
+    )
+
+    # ---------------------------------------------------------------
+    # TRACKING URL — replace only the URL inside the existing green pill.
+    # ---------------------------------------------------------------
+    draw.rectangle((238, 790, 824, 821), fill=link_green)
+
+    track_font = _whatsapp_font(13, False)
+    if draw.textbbox((0, 0), track_url, font=track_font)[2] > 545:
+        track_font = _whatsapp_font(11, False)
+
+    draw.text(
+        (251, 797),
+        track_url,
+        fill=white,
+        font=track_font,
+    )
+
+    # Repaint the right arrow that was temporarily covered by the URL area.
+    draw.text(
+        (826, 794),
+        "›",
+        fill=white,
+        font=_whatsapp_font(25, False),
+    )
+
+    # ---------------------------------------------------------------
+    # Output: exact template dimensions, JPEG suitable for WhatsApp.
+    # ---------------------------------------------------------------
+    out = io.BytesIO()
+    im.save(
+        out,
+        format="JPEG",
+        quality=97,
+        optimize=True,
+        progressive=True,
+    )
+    return out.getvalue()
+
+def whatsapp_order_confirmation_caption(order) -> str:
+    """Short caption; URL stays clickable in WhatsApp."""
+    return (
+        f"Amma Home Foods — Order {str(order.get('order_number', '')).strip()} confirmed.\n"
+        f"Track your order: {whatsapp_track_url(order)}"
+    )
+
+
+def send_order_confirmation_whatsapp(order) -> bool:
+    """
+    Send ONE image in the exact 3rd-reference design, then the SAME two PDFs.
+    No separate plain-text confirmation is sent.
+    """
+    if order.get("whatsapp_confirmation_sent") is True:
+        return True
+
+    phone = str(order.get("phone", "")).strip()
+    if not phone:
+        return False
+
+    image_data = whatsapp_confirmation_image(order)
+
+    if not _evolution_go_request(
+        "/send/media",
+        phone,
+        {
+            "type": "image",
+            "url": base64.b64encode(image_data).decode("ascii"),
+            "filename": f"{str(order.get('order_number', 'ORDER')).strip()}.jpg",
+            "caption": whatsapp_order_confirmation_caption(order),
+        },
+    ):
+        return False
+
+    order_number = str(order.get("order_number", "ORDER")).strip()
+
+    # PDF functions and PDF contents are intentionally untouched.
+    if not send_evolution_document(
+        phone,
+        order_id_pdf(order),
+        f"{order_number}.pdf",
+        "📄 Order Confirmation",
+    ):
+        return False
+
+    if not send_evolution_document(
+        phone,
+        invoice_pdf(order),
+        f"{order_number}-Invoice.pdf",
+        "🧾 Order Invoice",
+    ):
+        return False
+
+    db.orders.update_one(
+        {"_id": order["_id"]},
+        {
+            "$set": {
+                "whatsapp_confirmation_sent": True,
+                "whatsapp_confirmation_sent_at": now(),
+            }
+        },
+    )
+    return True
+
+
+def whatsapp_status_text(order, status: str) -> str:
+    """Legacy text formatter kept for compatibility; status notifications use images."""
+    order_number = str(order.get("order_number", "")).strip()
+    track_url = whatsapp_track_url(order)
+    clean_status = str(status or "").strip().lower()
+    return (
+        "AMMA HOME FOODS\n\n"
+        f"Order update: {clean_status.replace('_', ' ').title()}\n"
+        f"Order ID: {order_number}\n"
+        f"Track: {track_url}"
+    )
+
+
+def whatsapp_status_content(order, status: str) -> dict:
+    """Customer-facing status title/message."""
+    clean_status = str(status or "").strip().lower()
+    content = {
+        "pending": ("ORDER RECEIVED", "Your order has been received successfully and is waiting to be processed.", "green"),
+        "payment_pending": ("PAYMENT PENDING", "Your order is waiting for successful online payment.", "gold"),
+        "confirmed": ("ORDER CONFIRMED", "Your order is confirmed and has been accepted by Amma Home Foods.", "green"),
+        "processing": ("ORDER BEING PREPARED", "Your order is now being freshly prepared and carefully packed.", "green"),
+        "packed": ("ORDER PACKED", "Your order has been carefully packed and is ready for shipment.", "green"),
+        "ready_to_ship": ("READY FOR SHIPMENT", "Your order is packed and ready to be handed over to the delivery partner.", "green"),
+        "shipped": ("ORDER SHIPPED", "Your order has been handed over to the delivery partner and is on its way.", "blue"),
+        "in_transit": ("ORDER IN TRANSIT", "Your package is moving through the delivery network.", "blue"),
+        "out_for_delivery": ("OUT FOR DELIVERY", "Your Amma Home Foods order is out for delivery today.", "gold"),
+        "delivered": ("ORDER DELIVERED", "Your order has been successfully delivered. We hope you enjoy the authentic homemade taste!", "green"),
+        "cancelled": ("ORDER CANCELLED", "Your order has been cancelled. Please contact Amma Home Foods if you need assistance.", "red"),
+        "payment_failed": ("PAYMENT FAILED", "We could not complete the online payment for this order. Please try again or contact us.", "red"),
+        "returned": ("ORDER RETURNED", "Your shipment has been marked as returned. Please contact Amma Home Foods if you need assistance.", "red"),
+        "payment_collected": ("PAYMENT COLLECTED", "Your Cash on Delivery payment has been collected successfully.", "green"),
+        "awb_assigned": ("SHIPMENT ASSIGNED", "A shipment has been assigned to your order.", "blue"),
+    }
+    title, message, tone = content.get(
+        clean_status,
+        ("ORDER UPDATE", f"Your order status is now {clean_status.replace('_', ' ').title()}.", "green"),
+    )
+    return {"status": clean_status, "title": title, "message": message, "tone": tone}
+
+
+def whatsapp_status_image(order, status: str) -> bytes:
+    """Keep status notifications in the same 3rd-reference visual language."""
+    W, H = 1080, 1320
+    green = (8, 91, 57)
+    dark = (22, 57, 43)
+    cream = (255, 253, 239)
+    outer = (35, 171, 103)
+    light = (232, 244, 222)
+    white = (255, 255, 255)
+    blue = (225, 242, 251)
+    gold = (250, 241, 207)
+    red = (250, 228, 225)
+    border = (208, 226, 207)
+
+    tone = whatsapp_status_content(order, status)
+    tone_fill = {"green": light, "blue": blue, "gold": gold, "red": red}.get(tone["tone"], light)
+
+    im = Image.new("RGB", (W, H), outer)
+    draw = ImageDraw.Draw(im)
+    _rounded(draw, (66, 20, W-66, H-20), 34, cream)
+
+    logo = _fetch_brand_logo_image()
+    draw.ellipse((94, 60, 235, 201), fill=white)
+    if logo:
+        logo.thumbnail((120, 120), Image.Resampling.LANCZOS)
+        _paste_contain(im, logo, (105, 70, 224, 190))
+    else:
+        draw.text((164, 130), "AHF", fill=green, font=_whatsapp_font(35, True), anchor="mm")
+
+    draw.text((258, 72), "Amma Home Foods", fill=dark, font=_whatsapp_font(35, True))
+    draw.text((258, 116), "Authentic Taste • Pure Love", fill=green, font=_whatsapp_font(18, False))
+    draw.text((258, 148), BRAND_ADDRESS, fill=dark, font=_whatsapp_font(15, False))
+    draw.text((258, 174), BRAND_PHONES, fill=dark, font=_whatsapp_font(15, False))
+
+    _rounded(draw, (92, 230, W-92, 350), 22, green)
+    draw.text((W//2, 270), tone["title"], fill=white,
+              font=_whatsapp_font(31, True), anchor="mm")
+    draw.text((W//2, 318), "AMMA HOME FOODS • ORDER UPDATE",
+              fill=(218, 239, 224), font=_whatsapp_font(15, False), anchor="mm")
+
+    customer_name = str(
+        order.get("customer_name")
+        or (order.get("shipping") or {}).get("name")
+        or "Customer"
+    ).strip()
+    order_number = str(order.get("order_number", "")).strip()
+    total = float(order.get("total", 0) or 0)
+    draw.text((105, 385), f"Hello {customer_name}!", fill=dark, font=_whatsapp_font(21, True))
+    lines = _fit_text(draw, tone["message"], _whatsapp_font(19, False), W-210)
+    yy = 420
+    for line in lines[:3]:
+        draw.text((105, yy), line, fill=dark, font=_whatsapp_font(19, False))
+        yy += 27
+
+    card_y1 = max(505, yy+15)
+    _rounded(draw, (92, card_y1, W-92, card_y1+200), 20, tone_fill, border, 2)
+    draw.text((116, card_y1+20), "ORDER DETAILS", fill=green, font=_whatsapp_font(24, True))
+
+    rows = [
+        ("Order ID", order_number),
+        ("Payment", _order_payment_label(order)),
+        ("Order Total", f"₹{total:,.2f}"),
+        ("Status", tone["title"].title()),
+    ]
+    ry = card_y1+62
+    for label, value in rows:
+        draw.text((120, ry), label, fill=dark, font=_whatsapp_font(17, True))
+        draw.text((285, ry), ":", fill=dark, font=_whatsapp_font(17, True))
+        draw.text((315, ry), str(value), fill=dark, font=_whatsapp_font(17, False))
+        ry += 33
+
+    track_y = card_y1+225
+    _rounded(draw, (92, track_y, W-92, track_y+142), 20, blue, (193, 219, 235), 2)
+    draw.text((116, track_y+18), "🔗  TRACK YOUR ORDER", fill=green, font=_whatsapp_font(24, True))
+    draw.text((120, track_y+54), "Track your order anytime:", fill=dark, font=_whatsapp_font(17, False))
+    draw.text((125, track_y+93), whatsapp_track_url(order)[:95], fill=(20,105,190),
+              font=_whatsapp_font(14, False))
+
+    footer_y = track_y+165
+    _rounded(draw, (92, footer_y, W-92, H-35), 22, green)
+    draw.text((W//2, footer_y+42), "We'll keep you updated on WhatsApp",
+              fill=white, font=_whatsapp_font(19, True), anchor="mm")
+    draw.text((W//2, footer_y+74), "AMMA HOME FOODS",
+              fill=white, font=_whatsapp_font(20, True), anchor="mm")
+    draw.text((W//2, footer_y+108), "Authentic Taste • Pure Love",
+              fill=(220, 238, 225), font=_whatsapp_font(15, False), anchor="mm")
+
+    out = io.BytesIO()
+    im.save(out, format="JPEG", quality=94, optimize=True, progressive=True)
+    return out.getvalue()
+
+
+def whatsapp_status_caption(order, status: str) -> str:
+    tone = whatsapp_status_content(order, status)
+    return (
+        f"Amma Home Foods — {tone['title']}\n"
+        f"Order: {str(order.get('order_number', '')).strip()}\n"
+        f"Track: {whatsapp_track_url(order)}"
+    )
+
+
+def send_order_status_whatsapp(order, status: str) -> bool:
+    """Send one branded image notification per distinct order status."""
+    clean_status = str(status or "").strip().lower()
+    if not clean_status:
+        return False
+    if order.get("whatsapp_last_status_sent") == clean_status:
+        return True
+
+    phone = str(order.get("phone", "")).strip()
+    if not phone:
+        return False
+
+    image_data = whatsapp_status_image(order, clean_status)
+    sent = _evolution_go_request(
+        "/send/media",
+        phone,
+        {
+            "type": "image",
+            "url": base64.b64encode(image_data).decode("ascii"),
+            "filename": f"{str(order.get('order_number', 'ORDER')).strip()}-{clean_status}.jpg",
+            "caption": whatsapp_status_caption(order, clean_status),
+        },
+    )
+
+    if sent:
+        db.orders.update_one(
+            {"_id": order["_id"]},
+            {
+                "$set": {
+                    "whatsapp_last_status_sent": clean_status,
+                    "whatsapp_last_status_sent_at": now(),
+                }
+            },
+        )
+    return sent
+
+
+def send_resend_email(to_email: str, subject: str, html: str):
+    key = os.getenv("RESEND_API_KEY", "")
+
+    if not key:
+        raise HTTPException(
+            status_code=503,
+            detail="Email service is not configured"
+        )
+
+    resend_from = (
+        os.getenv("RESEND_FROM_EMAIL")
+        or os.getenv("EMAIL_FROM")
+        or "Amma Home Foods <onboarding@resend.dev>"
+    )
+
+    try:
+        response = requests.post(
+            "https://api.resend.com/emails",
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "from": resend_from,
+                "to": [to_email],
+                "subject": subject,
+                "html": html,
+            },
+            timeout=20,
+        )
+
+        response.raise_for_status()
+        return True
+
+    except Exception as e:
+        print("RESEND EMAIL ERROR:", str(e))
+
+        try:
+            print("RESEND RESPONSE:", response.text)
+        except Exception:
+            pass
+
+        return False
+
+
+# =========================================================
+# SIGNUP OTP
+# =========================================================
+
+@app.post("/api/auth/signup/request-otp")
+def signup_request_otp(x: Signup):
+
+    email = str(x.email).strip().lower()
+    name = x.name.strip()
+    phone = x.phone.strip()
+
+    if not normalize_indian_mobile(phone):
+        raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
+
+    # Existing account
+    if db.users.find_one({"email": email}):
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists. Please login."
+        )
+
+    # Remove old OTPs
+    db.signup_otps.delete_many({
+        "email": email
+    })
+
+    # Generate 6 digit OTP
+    otp = f"{secrets.randbelow(1000000):06d}"
+
+    expires_at = now() + timedelta(minutes=10)
+
+    # IMPORTANT:
+    # Do NOT store password in signup_otps.
+    db.signup_otps.insert_one({
+        "email": email,
+        "name": name,
+        "phone": phone,
+        "otp": otp,
+        "expires_at": expires_at,
+        "created_at": now(),
+        "used": False,
+    })
+
+    customer_name = name or "Customer"
+
+    html = f"""
+    <div style="
+        font-family:Arial,sans-serif;
+        max-width:620px;
+        margin:auto;
+        padding:32px;
+        color:#173628;
+        background:#ffffff;
+    ">
+
+        <div style="
+            border:1px solid #e6eee8;
+            border-radius:20px;
+            padding:30px;
+        ">
+
+            <div style="
+                font-size:13px;
+                font-weight:800;
+                letter-spacing:2px;
+                color:#98752f;
+            ">
+                AMMA HOME FOODS
+            </div>
+
+            <h2 style="
+                margin:10px 0 8px;
+                font-size:28px;
+            ">
+                Verify your email
+            </h2>
+
+            <p style="font-size:15px;">
+                Hello {customer_name},
+            </p>
+
+            <p style="font-size:15px;line-height:1.6;">
+                Thank you for creating an account with
+                <b>Amma Home Foods</b>.
+                Use the OTP below to verify your email address.
+            </p>
+
+            <div style="
+                margin:28px 0;
+                padding:22px;
+                text-align:center;
+                background:#f3f7f3;
+                border-radius:16px;
+                border:1px solid #dfe9e1;
+            ">
+
+                <div style="
+                    font-size:12px;
+                    color:#6d7b72;
+                    letter-spacing:1px;
+                    margin-bottom:8px;
+                ">
+                    YOUR VERIFICATION CODE
+                </div>
+
+                <div style="
+                    font-size:36px;
+                    font-weight:900;
+                    letter-spacing:9px;
+                    color:#173628;
+                ">
+                    {otp}
+                </div>
+
+            </div>
+
+            <p style="font-size:14px;">
+                This OTP expires in <b>10 minutes</b>.
+            </p>
+
+            <p style="
+                font-size:13px;
+                color:#718078;
+                line-height:1.5;
+            ">
+                If you did not try to create an Amma Home Foods account,
+                you can safely ignore this email.
+            </p>
+
+        </div>
+    </div>
+    """
+
+    sent = send_resend_email(
+        email,
+        "Amma Home Foods — Verify Your Email",
+        html
+    )
+
+    whatsapp_sent = send_evolution_text(
+        phone,
+        f"Amma Home Foods: Your signup verification OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
+    )
+
+    if not sent or not whatsapp_sent:
+        db.signup_otps.delete_many({
+            "email": email,
+            "otp": otp,
+        })
+
+        raise HTTPException(
+            status_code=502,
+            detail="Could not send signup verification OTP. Please try again."
+        )
+
+    return {
+        "ok": True,
+        "message": "Verification OTP sent to your email and WhatsApp number.",
+        "email": email,
+        "expires_in": 600,
+    }
+
+
+# =========================================================
+# RESEND SIGNUP OTP
+# =========================================================
+
+@app.post("/api/auth/signup/resend-otp")
+def signup_resend_otp(x: Signup):
+
+    return signup_request_otp(x)
+
+
+# =========================================================
+# VERIFY SIGNUP OTP + CREATE ACCOUNT
+# =========================================================
+
+@app.post("/api/auth/signup/verify-otp")
+def signup_verify_otp(x: SignupOTPVerify):
+
+    email = str(x.email).strip().lower()
+    otp = str(x.otp).strip()
+
+    if not otp.isdigit() or len(otp) != 6:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid 6-digit OTP"
+        )
+
+    record = db.signup_otps.find_one({
+        "email": email,
+        "otp": otp,
+        "used": False,
+    })
+
+    if not record:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired OTP"
+        )
+
+    expires_at = record.get("expires_at")
+
+    if not expires_at:
+        db.signup_otps.delete_one({
+            "_id": record["_id"]
+        })
+
+        raise HTTPException(
+            status_code=400,
+            detail="OTP has expired"
+        )
+
+    # MongoDB can return naive UTC datetime.
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(
+            tzinfo=timezone.utc
+        )
+
+    if expires_at < now():
+
+        db.signup_otps.delete_one({
+            "_id": record["_id"]
+        })
+
+        raise HTTPException(
+            status_code=400,
+            detail="OTP has expired"
+        )
+
+    # Check again immediately before account creation.
+    if db.users.find_one({"email": email}):
+        db.signup_otps.delete_one({
+            "_id": record["_id"]
+        })
+
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists. Please login."
+        )
+
+    user = {
+        "name": x.name.strip(),
+        "email": email,
+        "phone": x.phone.strip(),
+        "password_hash": pwd.hash(x.password),
+        "role": "customer",
+        "provider": "email",
+        "email_verified": True,
+        "email_verified_at": now(),
+        "created_at": now(),
+        "last_login": now(),
+    }
+
+    try:
+        result = db.users.insert_one(user)
+        user["_id"] = result.inserted_id
+
+    except Exception as e:
+        print("SIGNUP USER CREATION ERROR:", str(e))
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not create your account"
+        )
+
+    # OTP can never be reused.
+    db.signup_otps.update_one(
+        {"_id": record["_id"]},
+        {
+            "$set": {
+                "used": True,
+                "used_at": now(),
+            }
+        }
+    )
+
+    try:
+        notify_account_change(user, "Welcome to Amma Home Foods", "Your account has been created successfully. Welcome to the Amma Home Foods family!")
+    except Exception as exc:
+        print("SIGNUP WELCOME NOTIFICATION ERROR:", str(exc))
+
+    return {
+        "ok": True,
+        "message": "Account created successfully.",
+        "token": token_for(user),
+        "user": clean_doc(user),
+    }
+
+
+# =========================================================
+# SECURITY, RATE LIMITING & DURABLE NOTIFICATION QUEUE
+# =========================================================
+
+ADMIN_ALERT_EMAIL = os.getenv("ADMIN_ALERT_EMAIL", "ammahomefoods02@gmail.com").strip()
+
+RATE_LIMITS = {
+    "/api/auth/login": (10, 60),
+    "/api/auth/google": (10, 60),
+    "/api/auth/signup/request-otp": (5, 600),
+    "/api/auth/signup/resend-otp": (5, 600),
+    "/api/auth/forgot-password": (5, 600),
+    "/api/auth/admin/2fa/setup": (5, 600),
+    "/api/auth/admin/2fa/enable": (10, 300),
+    "/api/auth/admin/2fa/verify": (10, 300),
+    "/api/orders": (20, 60),
+}
+
+def request_ip(request: Optional[Request]) -> str:
+    if not request:
+        return "unknown"
+    # Cloudflare's connecting IP is only trusted because this app is expected
+    # to sit behind Cloudflare; fall back to the direct socket IP.
+    return str(
+        request.headers.get("CF-Connecting-IP")
+        or (request.client.host if request.client else "unknown")
+    ).strip()
+
+def rate_limit_or_429(key: str, limit: int, window_seconds: int):
+    now_value = now()
+    reset_value = now_value + timedelta(seconds=window_seconds)
+    try:
+        doc = db.rate_limits.find_one_and_update(
+            {"_id": key},
+            [{"$set": {
+                "count": {"$cond": [
+                    {"$gt": ["$reset_at", now_value]},
+                    {"$add": [{"$ifNull": ["$count", 0]}, 1]},
+                    1,
+                ]},
+                "reset_at": {"$cond": [
+                    {"$gt": ["$reset_at", now_value]},
+                    "$reset_at",
+                    reset_value,
+                ]},
+            }}],
+            upsert=True,
+            return_document=__import__("pymongo").ReturnDocument.AFTER,
+        )
+        if int(doc.get("count", 1)) > limit:
+            raise HTTPException(429, "Too many requests. Please try again later.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # Do not take the entire site down if the limiter itself has a transient
+        # database issue. Sensitive endpoints still have endpoint-specific checks.
+        print("RATE LIMITER ERROR:", type(exc).__name__, str(exc))
+
+def apply_rate_limit(request: Request):
+    path = request.url.path.rstrip("/") or "/"
+    rule = RATE_LIMITS.get(path)
+    if not rule and request.method.upper() == "POST" and path.startswith("/api/orders/") and path.endswith("/verify-payment"):
+        rule = (10, 60)
+    if not rule:
+        return
+    limit, window = rule
+    rate_limit_or_429(f"ip:{request_ip(request)}:{path}", limit, window)
+
+def enqueue_job(job_type: str, payload: dict, delay_seconds: int = 0, dedupe_key: str = ""):
+    try:
+        doc = {
+            "type": job_type,
+            "payload": payload,
+            "status": "pending",
+            "attempts": 0,
+            "next_attempt_at": now() + timedelta(seconds=delay_seconds),
+            "created_at": now(),
+            "updated_at": now(),
+        }
+        if dedupe_key:
+            doc["dedupe_key"] = dedupe_key
+        db.notification_jobs.insert_one(doc)
+        return True
+    except __import__("pymongo").errors.DuplicateKeyError:
+        return True
+    except Exception as exc:
+        print("NOTIFICATION QUEUE ENQUEUE ERROR:", type(exc).__name__, str(exc))
+        return False
+
+def security_event(event_type: str, request: Optional[Request] = None, detail: str = "", severity: str = "warning", dedup_key: str = ""):
+    ip = request_ip(request)
+    event = {
+        "event_type": event_type,
+        "severity": severity,
+        "ip": ip,
+        "detail": str(detail)[:3000],
+        "created_at": now(),
+    }
+    try:
+        db.security_events.insert_one(event)
+        # Email alerts are deduplicated so a bot cannot turn a single incident
+        # into hundreds of admin emails.
+        key = dedup_key or f"{event_type}:{ip}"
+        recent = db.security_alert_dedup.find_one({"_id": key})
+        if not recent or recent.get("sent_at", datetime.min.replace(tzinfo=timezone.utc)) < now() - timedelta(minutes=15):
+            db.security_alert_dedup.update_one(
+                {"_id": key},
+                {"$set": {"sent_at": now(), "event_type": event_type}},
+                upsert=True,
+            )
+            enqueue_job("security_alert", {"event": event})
+    except Exception as exc:
+        print("SECURITY EVENT ERROR:", type(exc).__name__, str(exc))
+
+def _order_admin_alert_html(order: dict) -> str:
+    shipping = order.get("shipping") or {}
+    items = order.get("items") or []
+    rows = "".join(
+        f"<tr><td>{html.escape(str(i.get('name','')))}<br><small>{html.escape(str(i.get('weight','')))} × {int(i.get('quantity',0))}</small></td>"
+        f"<td align='right'>₹{float(i.get('price',0))*int(i.get('quantity',0)):,.2f}</td></tr>"
+        for i in items
+    )
+    address = ", ".join(str(shipping.get(k,"")) for k in ("address","city","state","pincode") if shipping.get(k))
+    return f"""
+<!doctype html><html><body style='font-family:Arial;background:#f4f6f3;padding:20px'>
+<div style='max-width:700px;margin:auto;background:#fff;border-radius:16px;overflow:hidden;border:1px solid #dfe7df'>
+<div style='background:#174c35;color:#fff;padding:22px'><h2 style='margin:0'>NEW ORDER RECEIVED</h2><div style='margin-top:5px'>Amma Home Foods Admin Alert</div></div>
+<div style='padding:24px;color:#20372a'>
+<h3 style='margin-top:0'>Order {html.escape(str(order.get('order_number','')))}</h3>
+<table width='100%' cellpadding='7'><tr><td><b>Customer</b></td><td>{html.escape(str(order.get('customer_name','')))}</td></tr>
+<tr><td><b>Email</b></td><td>{html.escape(str(order.get('email','')))}</td></tr>
+<tr><td><b>Phone</b></td><td>{html.escape(str(order.get('phone','')))}</td></tr>
+<tr><td><b>Payment</b></td><td>{html.escape(str(order.get('payment_method','')).upper())} / {html.escape(str(order.get('payment_status','')).upper())}</td></tr>
+<tr><td><b>Status</b></td><td>{html.escape(str(order.get('status','')).replace('_',' ').title())}</td></tr>
+<tr><td><b>Placed At</b></td><td>{html.escape(now_ist_text(order.get('created_at')))}</td></tr>
+<tr><td><b>User ID</b></td><td>{html.escape(str(order.get('user_id','')))}</td></tr>
+<tr><td><b>Delivery Address</b></td><td>{html.escape(address)}</td></tr></table>
+<h3>Items</h3><table width='100%' cellpadding='8' style='border-collapse:collapse'>{rows}</table>
+<hr><table width='100%' cellpadding='7'><tr><td>Subtotal</td><td align='right'>₹{float(order.get('subtotal',0)):,.2f}</td></tr>
+<tr><td>Delivery</td><td align='right'>₹{float(order.get('delivery_charge',0)):,.2f}</td></tr>
+<tr><td>Coupon</td><td align='right'>{html.escape(str((order.get('coupon') or {}).get('code','') or 'None'))}</td></tr>
+<tr><td><b>Total</b></td><td align='right'><b>₹{float(order.get('total',0)):,.2f}</b></td></tr></table>
+<p style='margin-top:24px;color:#68766d'>This alert was generated from the saved MongoDB order document.</p>
+</div></div></body></html>"""
+
+def send_admin_order_alert(order: dict) -> bool:
+    if not ADMIN_ALERT_EMAIL or order.get("admin_order_alert_sent") is True:
+        return True
+    subject = f"Amma Home Foods — NEW ORDER {order.get('order_number','')} — ₹{float(order.get('total',0)):,.2f}"
+    ok = send_notification_email(
+        ADMIN_ALERT_EMAIL,
+        subject,
+        "New Order Received",
+        _order_admin_alert_html(order),
+    )
+    # send_notification_email accepts plain text/body; this call is intentionally
+    # handled below by the dedicated HTML sender for the full database details.
+    return ok
+
+def send_admin_order_alert_html(order: dict) -> bool:
+    if not ADMIN_ALERT_EMAIL or order.get("admin_order_alert_sent") is True:
+        return True
+    key = os.getenv("RESEND_API_KEY", "").strip()
+    if not key:
+        return False
+    try:
+        response = requests.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            json={"from": os.getenv("RESEND_FROM", "Amma Home Foods <noreply@ammahomepickles.in>"), "to": [ADMIN_ALERT_EMAIL],
+                  "subject": f"Amma Home Foods — NEW ORDER {order.get('order_number','')} — ₹{float(order.get('total',0)):,.2f}",
+                  "html": _order_admin_alert_html(order)},
+            timeout=15,
+        )
+        if response.ok:
+            db.orders.update_one({"_id": order["_id"], "admin_order_alert_sent": {"$ne": True}}, {"$set": {"admin_order_alert_sent": True, "admin_order_alert_sent_at": now()}})
+            return True
+        print("ADMIN ORDER EMAIL ERROR:", response.text[:1000])
+    except Exception as exc:
+        print("ADMIN ORDER EMAIL ERROR:", type(exc).__name__, str(exc))
+    return False
+
+def _process_notification_job(job: dict) -> bool:
+    typ = job.get("type")
+    payload = job.get("payload") or {}
+    if typ in {"order_confirmation", "admin_order_alert"}:
+        oid = payload.get("order_id")
+        try:
+            order = db.orders.find_one({"_id": __import__("bson").ObjectId(str(oid))})
+        except Exception:
+            order = None
+        if not order:
+            return True
+        if typ == "admin_order_alert":
+            return send_admin_order_alert_html(order)
+        email_ok = True
+        if not order.get("confirmation_email_sent"):
+            result = send_email(order, payload.get("email_kind", "order_confirmation"))
+            email_ok = bool(result.get("sent"))
+            if email_ok:
+                db.orders.update_one({"_id": order["_id"], "confirmation_email_sent": {"$ne": True}}, {"$set": {"confirmation_email_sent": True, "confirmation_email_sent_at": now()}})
+        whatsapp_ok = send_order_confirmation_whatsapp(order)
+        return email_ok and whatsapp_ok
+    if typ == "security_alert":
+        event = payload.get("event") or {}
+        body = "\n".join([
+            f"Event: {event.get('event_type','')}",
+            f"Severity: {event.get('severity','')}",
+            f"IP: {event.get('ip','')}",
+            f"Time (IST): {now_ist_text(event.get('created_at'))}",
+            f"Details: {event.get('detail','')}",
+        ])
+        return send_notification_email(ADMIN_ALERT_EMAIL, f"Amma Home Foods — SECURITY ALERT — {event.get('event_type','')}", "Suspicious activity detected", body)
+    return True
+
+def notification_worker_loop():
+    while True:
+        try:
+            stale_cutoff = now() - timedelta(minutes=10)
+            db.notification_jobs.update_many({"status":"processing", "locked_at":{"$lt":stale_cutoff}}, {"$set":{"status":"pending", "next_attempt_at":now(), "updated_at":now()}})
+            job = db.notification_jobs.find_one_and_update(
+                {"status":"pending", "next_attempt_at":{"$lte":now()}},
+                {"$set":{"status":"processing", "locked_at":now(), "updated_at":now()}, "$inc":{"attempts":1}},
+                sort=[("created_at", ASCENDING)],
+                return_document=__import__("pymongo").ReturnDocument.AFTER,
+            )
+            if not job:
+                time.sleep(1.5)
+                continue
+            ok = _process_notification_job(job)
+            if ok:
+                db.notification_jobs.update_one({"_id":job["_id"]}, {"$set":{"status":"done","completed_at":now(),"updated_at":now()}})
+            else:
+                attempts = int(job.get("attempts",1))
+                if attempts >= int(os.getenv("NOTIFICATION_MAX_ATTEMPTS","8")):
+                    db.notification_jobs.update_one({"_id":job["_id"]}, {"$set":{"status":"dead","last_error":"max attempts reached","updated_at":now()}})
+                else:
+                    delay = min(3600, 2 ** min(attempts, 10))
+                    db.notification_jobs.update_one({"_id":job["_id"]}, {"$set":{"status":"pending","next_attempt_at":now()+timedelta(seconds=delay),"updated_at":now()}})
+        except Exception as exc:
+            print("NOTIFICATION WORKER ERROR:", type(exc).__name__, str(exc))
+            time.sleep(2)
+
+# =========================================================
+# NORMAL LOGIN
+# =========================================================
+
+@app.post("/api/auth/login")
+def login(x: Login, request: Request):
+
+    email = str(x.email).strip().lower()
+
+    user = db.users.find_one({
+        "email": email
+    })
+
+    if not user:
+        security_event("login_unknown_account", request, f"Login attempted for {email}", "warning", f"login:{request_ip(request)}:{email}")
+        raise HTTPException(401, "Invalid email or password")
+
+    password_hash = user.get("password_hash", "")
+
+    if not password_hash:
+        raise HTTPException(
+            status_code=401,
+            detail="This account does not have a password login. Try Google."
+        )
+
+    try:
+        valid = pwd.verify(
+            x.password,
+            password_hash
+        )
+    except Exception:
+        valid = False
+
+    if not valid:
+        security_event("login_failed", request, f"Invalid password for {email}", "warning", f"login:{request_ip(request)}:{email}")
+        raise HTTPException(401, "Invalid email or password")
+
+    db.users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "last_login": now()
+            }
+        }
+    )
+
+    user = db.users.find_one({
+        "_id": user["_id"]
+    })
+
+    try:
+        notify_account_change(user, "New login to your account", "A successful login was detected on your Amma Home Foods account.")
+    except Exception as exc:
+        print("LOGIN NOTIFICATION ERROR:", str(exc))
+
+    if user.get("role") == "admin":
+        if not user.get("admin_2fa_enabled"):
+            return {
+                "setup_required": True,
+                "setup_token": temporary_token_for(user, "admin_2fa_setup", 10),
+                "user": clean_doc(user),
+            }
+        return {
+            "requires_2fa": True,
+            "challenge_token": temporary_token_for(user, "admin_2fa_challenge", 5),
+            "user": clean_doc(user),
+        }
+
+    return {"token": token_for(user), "user": clean_doc(user)}
+
+
+# =========================================================
+# GOOGLE LOGIN
+# =========================================================
+
+@app.post("/api/auth/google")
+def google(x: GoogleLogin, request: Request):
+    try:
+        info = id_token.verify_oauth2_token(
+            x.credential,
+            google_requests.Request(),
+            os.getenv("GOOGLE_CLIENT_ID")
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid Google credential"
+        )
+
+    email = str(info.get("email", "")).strip().lower()
+
+    if not email:
+        raise HTTPException(
+            status_code=400,
+            detail="Google account has no email"
+        )
+
+    if info.get("email_verified") is not True:
+        raise HTTPException(
+            status_code=401,
+            detail="Google email is not verified"
+        )
+
+    # IMPORTANT:
+    # Find the existing MongoDB account first.
+    u = db.users.find_one({
+        "email": email
+    })
+
+    if u:
+        # Existing account = SAME PERSON
+        db.users.update_one(
+            {"_id": u["_id"]},
+            {
+                "$set": {
+                    "last_login": now()
+                }
+            }
+        )
+
+        u = db.users.find_one({
+            "_id": u["_id"]
+        })
+
+    else:
+        # Completely new Google user
+        u = {
+            "name": info.get("name") or "Google Customer",
+            "email": email,
+            "phone": "",
+            "password_hash": pwd.hash(
+                secrets.token_urlsafe(32)
+            ),
+            "role": "customer",
+            "provider": "google",
+            "created_at": now(),
+            "last_login": now(),
+        }
+
+        result = db.users.insert_one(u)
+        u["_id"] = result.inserted_id
+
+    try:
+        notify_account_change(u, "Google login successful", "Your Amma Home Foods account was accessed successfully using Google sign-in.")
+    except Exception as exc:
+        print("GOOGLE LOGIN NOTIFICATION ERROR:", str(exc))
+
+    if u.get("role") == "admin":
+        if not u.get("admin_2fa_enabled"):
+            return {
+                "setup_required": True,
+                "setup_token": temporary_token_for(u, "admin_2fa_setup", 10),
+                "user": clean_doc(u),
+            }
+        return {
+            "requires_2fa": True,
+            "challenge_token": temporary_token_for(u, "admin_2fa_challenge", 5),
+            "user": clean_doc(u),
+        }
+
+    return {"token": token_for(u), "user": clean_doc(u)}
+
+# =========================================================
+# ADMIN AUTHENTICATOR (GOOGLE AUTHENTICATOR / TOTP)
+# =========================================================
+class Admin2FAEnableIn(BaseModel):
+    setup_token: str
+    code: str
+
+class Admin2FAVerifyIn(BaseModel):
+    challenge_token: str
+    code: str
+
+def _admin_from_temp(token: str, purpose: str):
+    payload = decode_temporary_token(token, purpose)
+    if payload.get("role") != "admin":
+        raise HTTPException(403, "Admin access denied")
+    try:
+        u = db.users.find_one({"_id": __import__("bson").ObjectId(payload["sub"]), "role":"admin"})
+    except Exception:
+        u = None
+    if not u:
+        raise HTTPException(401, "Admin account not found")
+    return u
+
+def _qr_data_uri(otpauth_url: str) -> str:
+    qr = qrcode.QRCode(version=None, box_size=8, border=4)
+    qr.add_data(otpauth_url)
+    qr.make(fit=True)
+    image = qr.make_image()
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+@app.post("/api/auth/admin/2fa/setup")
+def admin_2fa_setup(request: Request, setup_token: str = Body(..., embed=True)):
+    u = _admin_from_temp(setup_token, "admin_2fa_setup")
+    secret = pyotp.random_base32()
+    db.users.update_one({"_id":u["_id"]}, {"$set":{"admin_2fa_pending_secret":secret, "admin_2fa_setup_started_at":now()}})
+    issuer = "Amma Home Foods"
+    label = f"{issuer}:{u.get('email','admin')}"
+    otpauth = pyotp.TOTP(secret).provisioning_uri(name=label, issuer_name=issuer)
+    return {"ok":True, "qr_data_uri":_qr_data_uri(otpauth), "secret":secret, "issuer":issuer, "account":u.get("email","")}
+
+@app.post("/api/auth/admin/2fa/enable")
+def admin_2fa_enable(x: Admin2FAEnableIn, request: Request):
+    u = _admin_from_temp(x.setup_token, "admin_2fa_setup")
+    secret = str(u.get("admin_2fa_pending_secret") or "").strip()
+    if not secret or not pyotp.TOTP(secret).verify(str(x.code).strip(), valid_window=1):
+        security_event("admin_2fa_setup_failed", request, f"Failed authenticator setup for {u.get('email','admin')}", "critical", f"admin2fa-setup:{request_ip(request)}")
+        raise HTTPException(401, "Invalid authenticator code")
+    recovery_codes = [secrets.token_hex(4).upper() for _ in range(8)]
+    recovery_hashes = [pwd.hash(c) for c in recovery_codes]
+    db.users.update_one({"_id":u["_id"]}, {"$set":{"admin_2fa_enabled":True,"admin_2fa_secret":secret,"admin_2fa_recovery_hashes":recovery_hashes,"admin_2fa_enabled_at":now()}, "$unset":{"admin_2fa_pending_secret":"","admin_2fa_setup_started_at":""}})
+    latest = db.users.find_one({"_id":u["_id"]})
+    security_event("admin_2fa_enabled", request, "Authenticator-based admin 2FA enabled", "info", f"admin2fa-enabled:{u['_id']}")
+    return {"ok":True,"token":token_for(latest),"user":clean_doc(latest),"recovery_codes":recovery_codes,"warning":"Save these recovery codes securely. They are shown only once."}
+
+@app.post("/api/auth/admin/2fa/verify")
+def admin_2fa_verify(x: Admin2FAVerifyIn, request: Request):
+    u = _admin_from_temp(x.challenge_token, "admin_2fa_challenge")
+    code = str(x.code).strip().replace(" ", "")
+    valid = False
+    secret = str(u.get("admin_2fa_secret") or "").strip()
+    if secret:
+        valid = pyotp.TOTP(secret).verify(code, valid_window=1)
+    if not valid:
+        hashes = u.get("admin_2fa_recovery_hashes") or []
+        for idx, stored in enumerate(hashes):
+            try:
+                if pwd.verify(code.upper(), stored):
+                    valid = True
+                    hashes.pop(idx)
+                    db.users.update_one({"_id":u["_id"]}, {"$set":{"admin_2fa_recovery_hashes":hashes}})
+                    break
+            except Exception:
+                pass
+    if not valid:
+        security_event("admin_2fa_failed", request, f"Invalid authenticator code for {u.get('email','admin')}", "critical", f"admin2fa:{request_ip(request)}:{u['_id']}")
+        raise HTTPException(401, "Invalid authenticator code")
+    db.users.update_one({"_id":u["_id"]}, {"$set":{"last_login":now(),"admin_2fa_last_verified_at":now()}})
+    latest = db.users.find_one({"_id":u["_id"]})
+    try:
+        notify_account_change(latest, "Admin login successful", "Your administrator account completed a successful authenticator verification.")
+    except Exception as exc:
+        print("ADMIN LOGIN NOTIFICATION ERROR:", str(exc))
+    return {"token":token_for(latest),"user":clean_doc(latest)}
+
+# =========================================================
+# CURRENT USER
+# =========================================================
+
+@app.get("/api/auth/me")
+def me(u=Depends(auth)):
+    return clean_doc(u)
+
+
+class PhoneUpdateIn(BaseModel):
+    phone: str = Field(min_length=10, max_length=15)
+
+
+@app.put("/api/auth/phone")
+def update_account_phone(x: PhoneUpdateIn, u=Depends(auth)):
+    """
+    Change the customer's primary mobile number and synchronize all
+    customer-owned contact data so stale address/order phone numbers
+    cannot be used for future notifications or regenerated PDFs.
+    """
+    new_phone = re.sub(r"\D", "", str(x.phone or ""))
+    if len(new_phone) == 12 and new_phone.startswith("91"):
+        new_phone = new_phone[2:]
+
+    if not re.fullmatch(r"[6-9]\d{9}", new_phone):
+        raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
+
+    old_phone = str(u.get("phone") or "").strip()
+    if old_phone and normalize_indian_mobile(old_phone) == normalize_indian_mobile(new_phone):
+        raise HTTPException(400, "Please enter a different mobile number")
+
+    duplicate = db.users.find_one(
+        {"phone": new_phone, "_id": {"$ne": u["_id"]}}
+    )
+    if duplicate:
+        raise HTTPException(
+            409,
+            "This mobile number is already linked to another account",
+        )
+
+    changed_at = now()
+
+    # Account phone is the single source of truth.
+    db.users.update_one(
+        {"_id": u["_id"]},
+        {"$set": {"phone": new_phone, "updated_at": changed_at}},
+    )
+
+    # Synchronize every saved address owned by this account.
+    db.addresses.update_many(
+        {"user_id": u["_id"]},
+        {"$set": {"phone": new_phone, "updated_at": changed_at}},
+    )
+
+    # Synchronize every existing order. Both fields are updated because
+    # different PDF/order views can read either the top-level or shipping phone.
+    db.orders.update_many(
+        {"user_id": u["_id"]},
+        {
+            "$set": {
+                "phone": new_phone,
+                "shipping.phone": new_phone,
+                "updated_at": changed_at,
+            }
+        },
+    )
+
+    updated = db.users.find_one({"_id": u["_id"]}) or u
+
+    send_notification_email(
+        str(updated.get("email") or ""),
+        "Amma Home Foods — Mobile Number Updated",
+        "Mobile number updated successfully",
+        f"Hello {updated.get('name') or 'Customer'},\n\n"
+        f"Your Amma Home Foods account mobile number has been updated successfully.\n\n"
+        f"New mobile number: +91 {new_phone}\n\n"
+        "Your saved delivery addresses and existing order contact numbers "
+        "have also been synchronized automatically.\n\n"
+        "If you did not make this change, please contact Amma Home Foods immediately.",
+    )
+
+    send_account_whatsapp(
+        new_phone,
+        "AMMA HOME FOODS\n\n"
+        "MOBILE NUMBER UPDATED\n\n"
+        f"Your account mobile number is now +91 {new_phone}.\n\n"
+        "Your saved delivery addresses and existing order contact numbers "
+        "have also been updated automatically.\n\n"
+        "If you did not make this change, please contact Amma Home Foods immediately.",
+    )
+
+    if old_phone and normalize_indian_mobile(old_phone) != normalize_indian_mobile(new_phone):
+        send_account_whatsapp(
+            old_phone,
+            "AMMA HOME FOODS\n\n"
+            "SECURITY ALERT\n\n"
+            "Your account mobile number was changed. "
+            "If you did not make this change, please contact Amma Home Foods immediately.",
+        )
+
+    return clean_doc(updated)
+
+
+@app.post("/api/auth/logout")
+def logout(u=Depends(auth)):
+    try:
+        notify_account_change(u, "Logged out successfully", "You have successfully logged out of your Amma Home Foods account.")
+    except Exception as exc:
+        print("LOGOUT NOTIFICATION ERROR:", str(exc))
+    return {"ok": True, "message": "Logged out successfully."}
+
+
+# =========================================================
+# FORGOT PASSWORD — SEND OTP
+# =========================================================
+
+@app.post("/api/auth/forgot-password")
+def forgot_password(x: ForgotPasswordIn):
+
+    email = str(x.email).strip().lower()
+
+    user = db.users.find_one({
+        "email": email
+    })
+
+    # Do not reveal whether account exists.
+    if not user:
+        return {
+            "ok": True,
+            "message": (
+                "If an account exists for this email, "
+                "a verification OTP has been sent."
+            )
+        }
+
+    otp = f"{secrets.randbelow(1000000):06d}"
+
+    expires_at = now() + timedelta(minutes=10)
+
+    db.password_otps.delete_many({
+        "email": email
+    })
+
+    db.password_otps.insert_one({
+        "email": email,
+        "otp": otp,
+        "expires_at": expires_at,
+        "created_at": now(),
+        "used": False,
+    })
+
+    customer_name = str(
+        user.get("name") or "Customer"
+    )
+
+    html = f"""
+    <div style="
+        font-family:Arial,sans-serif;
+        max-width:620px;
+        margin:auto;
+        padding:32px;
+        color:#173628;
+    ">
+
+        <div style="
+            border:1px solid #e6eee8;
+            border-radius:20px;
+            padding:30px;
+        ">
+
+            <div style="
+                font-size:13px;
+                font-weight:800;
+                letter-spacing:2px;
+                color:#98752f;
+            ">
+                AMMA HOME FOODS
+            </div>
+
+            <h2>Password Reset</h2>
+
+            <p>Hello {customer_name},</p>
+
+            <p>
+                Use the verification code below to reset your password.
+            </p>
+
+            <div style="
+                margin:25px 0;
+                padding:22px;
+                text-align:center;
+                background:#f3f7f3;
+                border-radius:16px;
+            ">
+                <div style="
+                    font-size:36px;
+                    font-weight:900;
+                    letter-spacing:9px;
+                ">
+                    {otp}
+                </div>
+            </div>
+
+            <p>
+                This OTP expires in <b>10 minutes</b>.
+            </p>
+
+        </div>
+    </div>
+    """
+
+    sent = send_resend_email(
+        email,
+        "Amma Home Foods — Password Reset OTP",
+        html
+    )
+
+    phone = str(user.get("phone") or "").strip()
+    whatsapp_sent = True if not phone else send_evolution_text(
+        phone,
+        f"Amma Home Foods: Your password reset OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
+    )
+
+    if not sent or not whatsapp_sent:
+
+        db.password_otps.delete_many({
+            "email": email,
+            "otp": otp
+        })
+
+        raise HTTPException(
+            status_code=502,
+            detail="Could not send password recovery OTP. Please try again."
+        )
+
+    return {
+        "ok": True,
+        "message": "A verification OTP has been sent to your registered email and WhatsApp number."
+    }
+
+
+# =========================================================
+# VERIFY PASSWORD OTP
+# =========================================================
+
+@app.post("/api/auth/verify-otp")
+def verify_password_otp(
+    email: str = Body(...),
+    otp: str = Body(...)
+):
+
+    email = str(email).strip().lower()
+    otp = str(otp).strip()
+
+    if not email:
+        raise HTTPException(
+            status_code=400,
+            detail="Email is required"
+        )
+
+    if not otp.isdigit() or len(otp) != 6:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid 6-digit OTP"
+        )
+
+    record = db.password_otps.find_one({
+        "email": email,
+        "otp": otp,
+        "used": False,
+    })
+
+    if not record:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired OTP"
+        )
+
+    expires_at = record.get("expires_at")
+
+    if not expires_at:
+        raise HTTPException(
+            status_code=400,
+            detail="OTP has expired"
+        )
+
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(
+            tzinfo=timezone.utc
+        )
+
+    if expires_at < now():
+
+        db.password_otps.delete_one({
+            "_id": record["_id"]
+        })
+
+        raise HTTPException(
+            status_code=400,
+            detail="OTP has expired"
+        )
+
+    if not db.users.find_one({
+        "email": email
+    }):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired OTP"
+        )
+
+    return {
+        "ok": True,
+        "message": "OTP verified successfully."
+    }
+
+
+# =========================================================
+# RESET PASSWORD
+# =========================================================
+
+class ResetPasswordIn(BaseModel):
+    email: EmailStr
+    otp: str
+    password: str
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(x: ResetPasswordIn):
+
+    email = str(x.email).strip().lower()
+    otp = str(x.otp).strip()
+    new_password = str(x.password)
+
+    if not otp.isdigit() or len(otp) != 6:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid OTP"
+        )
+
+    if len(new_password) < 6:
+        raise HTTPException(
+            status_code=400,
+            detail="Password must be at least 6 characters long"
+        )
+
+    record = db.password_otps.find_one({
+        "email": email,
+        "otp": otp,
+        "used": False,
+    })
+
+    if not record:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired OTP"
+        )
+
+    expires_at = record.get("expires_at")
+
+    if not expires_at:
+        db.password_otps.delete_one({
+            "_id": record["_id"]
+        })
+        raise HTTPException(
+            status_code=400,
+            detail="OTP has expired"
+        )
+
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(
+            tzinfo=timezone.utc
+        )
+
+    if expires_at < now():
+        db.password_otps.delete_one({
+            "_id": record["_id"]
+        })
+        raise HTTPException(
+            status_code=400,
+            detail="OTP has expired"
+        )
+
+    user = db.users.find_one({
+        "email": email
+    })
+
+    if not user:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired OTP"
+        )
+
+    db.users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "password_hash": pwd.hash(new_password)
+            }
+        }
+    )
+
+    db.password_otps.update_one(
+        {"_id": record["_id"]},
+        {
+            "$set": {
+                "used": True,
+                "used_at": now(),
+            }
+        }
+    )
+
+    refreshed_user = db.users.find_one({"_id": user["_id"]})
+    try:
+        notify_account_change(refreshed_user, "Password changed successfully", "Your Amma Home Foods password has been changed successfully.")
+    except Exception as exc:
+        print("PASSWORD RESET NOTIFICATION ERROR:", str(exc))
+
+    return {
+        "ok": True,
+        "message": "Password reset successfully."
+    }
+# ---------- PRODUCTS ----------
+@app.get("/api/products")
+def products(
+    category: Optional[str] = None,
+    q: Optional[str] = None,
+    active: bool = True
+):
+    query = {"is_active": True} if active else {}
+
+    # Category matching is case-insensitive.
+    if category:
+        query["category"] = {
+            "$regex": f"^{__import__('re').escape(category.strip())}$",
+            "$options": "i"
+        }
+
+    if q:
+        query["$or"] = [
+            {"name": {"$regex": q, "$options": "i"}},
+            {"description": {"$regex": q, "$options": "i"}},
+            {"tags": {"$regex": q, "$options": "i"}}
+        ]
+
+    return [
+        clean_doc(x)
+        for x in db.products.find(query).sort(
+            [("featured", DESCENDING), ("name", ASCENDING)]
+        )
+    ]
+@app.get("/api/products/home-showcase")
+def home_showcase():
+    return [clean_doc(x) for x in db.products.find({"is_active":True,"show_home":True}).sort("gallery_order",ASCENDING)]
+@app.get("/api/products/gallery")
+def gallery():
+    return [clean_doc(x) for x in db.products.find({"is_active":True,"show_gallery":True}).sort("gallery_order",ASCENDING)]
+@app.get("/api/products/{pid}")
+def product(pid:str):
+    try: x=db.products.find_one({"_id":__import__("bson").ObjectId(pid)})
+    except: x=None
+    if not x: raise HTTPException(404,"Product not found")
+    return clean_doc(x)
+
+@app.post("/api/admin/products")
+def create_product(x:ProductIn, u=Depends(admin_user)):
+    d=x.model_dump(); d["created_at"]=now(); d["updated_at"]=now()
+    r=db.products.insert_one(d); d["_id"]=r.inserted_id
+    return clean_doc(d)
+@app.put("/api/admin/products/{pid}")
+def update_product(pid:str,x:ProductIn,u=Depends(admin_user)):
+    d=x.model_dump(); d["updated_at"]=now()
+    r=db.products.update_one({"_id":__import__("bson").ObjectId(pid)},{"$set":d})
+    if not r.matched_count: raise HTTPException(404,"Product not found")
+    return {"ok":True}
+@app.patch("/api/admin/products/{pid}/status")
+def product_status(pid:str,is_active:bool,u=Depends(admin_user)):
+    db.products.update_one({"_id":__import__("bson").ObjectId(pid)},{"$set":{"is_active":is_active,"updated_at":now()}})
+    return {"ok":True}
+@app.post("/api/admin/products/{pid}/image")
+async def product_image(
+    pid: str,
+    file: UploadFile = File(...),
+    replace: bool = False,
+    u=Depends(admin_user),
+):
+    try:
+        product_id = __import__("bson").ObjectId(pid)
+    except Exception:
+        raise HTTPException(400, "Invalid product ID")
+
+    product = db.products.find_one({"_id": product_id})
+
+    if not product:
+        raise HTTPException(404, "Product not found")
+
+    ext = Path(file.filename or "").suffix.lower() or ".jpg"
+
+    allowed = {
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".gif",
+    }
+
+    if ext not in allowed:
+        raise HTTPException(
+            400,
+            "Unsupported image format"
+        )
+
+    data = await file.read()
+
+    if not data:
+        raise HTTPException(
+            400,
+            "Uploaded image is empty"
+        )
+
+    # Store product images permanently in Cloudinary.
+    # Render's local filesystem is not reliable as permanent storage.
+    cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME","").strip()
+    cloud_api_key = os.getenv("CLOUDINARY_API_KEY","").strip()
+    cloud_api_secret = os.getenv("CLOUDINARY_API_SECRET","").strip()
+
+    if not cloud_name or not cloud_api_key or not cloud_api_secret:
+        raise HTTPException(
+            503,
+            "Permanent image storage is not configured. Add CLOUDINARY_CLOUD_NAME, "
+            "CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in Render."
+        )
+
+    try:
+        upload_result = cloudinary.uploader.upload(
+            io.BytesIO(data),
+            folder="amma-home-foods/products",
+            public_id=secrets.token_hex(16),
+            resource_type="image",
+            overwrite=False,
+        )
+        url = str(upload_result.get("secure_url") or "").strip()
+        if not url:
+            raise RuntimeError("Cloudinary did not return a secure image URL")
+    except Exception as e:
+        print("CLOUDINARY PRODUCT IMAGE UPLOAD ERROR:", str(e))
+        raise HTTPException(502, "Product image upload failed. Please try again.")
+
+    if replace:
+        # New image becomes the primary image.
+        # Keep both fields for compatibility
+        # with old and new storefront data.
+        db.products.update_one(
+            {"_id": product_id},
+            {
+                "$set": {
+                    "images": [url],
+                    "image": url,
+                    "updated_at": now(),
+                }
+            },
+        )
+    else:
+        # New product/additional image.
+        db.products.update_one(
+            {"_id": product_id},
+            {
+                "$push": {
+                    "images": url
+                },
+                "$set": {
+                    "image": url,
+                    "updated_at": now(),
+                },
+            },
+        )
+
+    return {
+        "ok": True,
+        "url": url,
+    }
+def delete_product(pid:str,u=Depends(admin_user)):
+    db.products.delete_one({"_id":__import__("bson").ObjectId(pid)}); return {"ok":True}
+# ---------- ADDRESSES ----------
+@app.get("/api/addresses")
+def addresses(u=Depends(auth)):
+    return [clean_doc(x) for x in db.addresses.find({"user_id":u["_id"]}).sort("created_at",DESCENDING)]
+@app.post("/api/addresses")
+def add_address(x:Address,u=Depends(auth)):
+    d=x.model_dump(); d["user_id"]=u["_id"]; d["created_at"]=now()
+    r=db.addresses.insert_one(d); d["_id"]=r.inserted_id
+    try:
+        notify_account_change(u, "Address saved successfully", "A new delivery address was added to your Amma Home Foods account.")
+    except Exception as exc:
+        print("ADDRESS ADD NOTIFICATION ERROR:", str(exc))
+    return clean_doc(d)
+@app.put("/api/addresses/{aid}")
+def edit_address(aid:str,x:Address,u=Depends(auth)):
+    try:
+        address_id = __import__("bson").ObjectId(aid)
+    except Exception:
+        raise HTTPException(400, "Invalid address ID")
+
+    existing = db.addresses.find_one({"_id": address_id, "user_id": u["_id"]})
+    if not existing:
+        raise HTTPException(404, "Address not found")
+
+    changes = x.model_dump(exclude_unset=True)
+    db.addresses.update_one(
+        {"_id": address_id, "user_id": u["_id"]},
+        {"$set": {**changes, "updated_at": now()}},
+    )
+    updated = db.addresses.find_one({"_id": address_id, "user_id": u["_id"]})
+
+    try:
+        notify_account_change(
+            u,
+            "Address updated successfully",
+            "Your saved delivery address was updated successfully.",
+        )
+    except Exception as exc:
+        print("ADDRESS UPDATE NOTIFICATION ERROR:", str(exc))
+
+    return clean_doc(updated)
+@app.delete("/api/addresses/{aid}")
+def del_address(aid:str,u=Depends(auth)):
+    try:
+        address_id = __import__("bson").ObjectId(aid)
+    except Exception:
+        raise HTTPException(400, "Invalid address ID")
+    result = db.addresses.delete_one({"_id": address_id, "user_id": u["_id"]})
+    if result.deleted_count == 0:
+        raise HTTPException(404, "Address not found")
+    try:
+        notify_account_change(u, "Address removed", "A saved delivery address was removed from your account.")
+    except Exception as exc:
+        print("ADDRESS DELETE NOTIFICATION ERROR:", str(exc))
+    return {"ok":True}
+
+# =========================================================
+# EMAIL / PDF / WHATSAPP
+# =========================================================
+
+BRAND_LOGO_URL = "https://ammahomepickles.in/logo.jpg"
+WHATSAPP_LOGO_PATH = os.getenv(
+    "WHATSAPP_LOGO_PATH",
+    str(Path(__file__).resolve().parent / "logo.jpg"),
+)
+BRAND_ADDRESS = "Bellampalli, Mancherial Dist, Telangana - 500001"
+BRAND_PHONES = "6300787801 | 9010420155"
+BRAND_EMAIL = "ammahomefoods02@gmail.com"
+
+def _fetch_brand_logo():
+    """Fetch the public website logo for ReportLab PDF generation."""
+    # Prefer a local logo when it exists so PDF generation does not depend
+    # on an external HTTP request.
+    local_candidates = [
+        Path(__file__).resolve().parent / "logo.jpg",
+        Path(__file__).resolve().parent / "logo.png",
+        UPLOAD_DIR / "logo.jpg",
+        UPLOAD_DIR / "logo.png",
+    ]
+
+    for path in local_candidates:
+        try:
+            if path.exists() and path.is_file():
+                return ImageReader(str(path))
+        except Exception as exc:
+            print("LOCAL PDF LOGO ERROR:", str(exc))
+
+    try:
+        r = requests.get(BRAND_LOGO_URL, timeout=10)
+        r.raise_for_status()
+        # ReportLab accepts ImageReader around an in-memory stream.
+        return ImageReader(io.BytesIO(r.content))
+    except Exception as e:
+        print("BRAND LOGO FETCH ERROR:", str(e))
+        return None
+
+def invoice_pdf(order):
+    """
+    Professional invoice PDF.
+
+    Timestamps:
+    - Order placed = created_at
+    - Razorpay payment verified = payment_verified_at
+    - COD payment collected = cod_collected_at
+    - All customer-facing timestamps are displayed in IST.
+    """
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+
+    w, h = A4
+
+    # =====================================================
+    # HEADER
+    # =====================================================
+
+    c.setFillColorRGB(0.08, 0.25, 0.17)
+    c.roundRect(
+        35,
+        h - 135,
+        w - 70,
+        95,
+        10,
+        fill=1,
+        stroke=0,
+    )
+
+    logo = _fetch_brand_logo()
+    if logo:
+        try:
+            c.drawImage(logo, 50, h - 120, width=68, height=68, preserveAspectRatio=True, mask='auto')
+        except Exception as e:
+            print("PDF LOGO DRAW ERROR:", str(e))
+
+    c.setFillColorRGB(1, 1, 1)
+    c.setFont("Helvetica-Bold", 20)
+    c.drawString(128, h - 70, "AMMA HOME FOODS")
+    c.setFont("Helvetica", 8.5)
+    c.drawString(128, h - 86, "Authentic Taste. Pure Love.")
+    c.drawString(128, h - 101, BRAND_ADDRESS)
+    c.drawString(128, h - 114, f"Phone: {BRAND_PHONES}  |  Email: {BRAND_EMAIL}")
+
+    y = h - 160
+
+    # =====================================================
+    # TITLE
+    # =====================================================
+
+    c.setFillColorRGB(0.08, 0.15, 0.11)
+
+    c.setFont(
+        "Helvetica-Bold",
+        18,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Order Invoice",
+    )
+
+    y -= 32
+
+    # =====================================================
+    # ORDER INFORMATION
+    # =====================================================
+
+    c.setFont(
+        "Helvetica-Bold",
+        10,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Order placed",
+    )
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    c.drawString(
+        145,
+        y,
+        now_ist_text(order.get("created_at")),
+    )
+
+    y -= 18
+
+    # -----------------------------------------------------
+    # PAYMENT VERIFIED
+    # -----------------------------------------------------
+
+    c.setFont(
+        "Helvetica-Bold",
+        10,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Payment verified",
+    )
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    payment_method = str(
+        order.get(
+            "payment_method",
+            "",
+        )
+    ).lower()
+
+    payment_status = str(
+        order.get(
+            "payment_status",
+            "",
+        )
+    ).lower()
+
+    payment_verified_at = (
+        order.get("payment_verified_at")
+        or order.get("cod_collected_at")
+    )
+
+    if payment_verified_at:
+
+        payment_text = now_ist_text(
+            payment_verified_at
+        )
+
+    elif payment_method == "cod":
+
+        payment_text = (
+            "Pending — Cash on Delivery"
+        )
+
+    elif payment_status in (
+        "payment_pending",
+        "pending",
+        "",
+    ):
+
+        payment_text = (
+            "Pending — Online payment"
+        )
+
+    else:
+
+        payment_text = (
+            payment_status
+            .replace("_", " ")
+            .title()
+        )
+
+    c.drawString(
+        145,
+        y,
+        payment_text,
+    )
+
+    y -= 18
+
+    # -----------------------------------------------------
+    # ORDER ID
+    # -----------------------------------------------------
+
+    c.setFont(
+        "Helvetica-Bold",
+        10,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Order ID",
+    )
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    c.drawString(
+        145,
+        y,
+        str(
+            order.get(
+                "order_number",
+                "",
+            )
+        ),
+    )
+
+    y -= 18
+
+    # -----------------------------------------------------
+    # CUSTOMER
+    # -----------------------------------------------------
+
+    c.setFont(
+        "Helvetica-Bold",
+        10,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Customer",
+    )
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    c.drawString(
+        145,
+        y,
+        str(
+            order.get(
+                "customer_name",
+                "",
+            )
+        ),
+    )
+
+    y -= 18
+
+    # -----------------------------------------------------
+    # PHONE
+    # -----------------------------------------------------
+
+    c.setFont(
+        "Helvetica-Bold",
+        10,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Phone",
+    )
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    c.drawString(
+        145,
+        y,
+        str(
+            order.get(
+                "phone",
+                "",
+            )
+        ),
+    )
+
+    y -= 18
+
+    # -----------------------------------------------------
+    # PAYMENT METHOD
+    # -----------------------------------------------------
+
+    c.setFont(
+        "Helvetica-Bold",
+        10,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Payment",
+    )
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    c.drawString(
+        145,
+        y,
+        str(
+            order.get(
+                "payment_method",
+                "",
+            )
+        ).upper(),
+    )
+
+    y -= 35
+
+    # =====================================================
+    # DELIVERY ADDRESS
+    # =====================================================
+
+    c.setFont(
+        "Helvetica-Bold",
+        12,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Delivery Address",
+    )
+
+    y -= 18
+
+    shipping = order.get(
+        "shipping",
+        {},
+    )
+
+    if not isinstance(
+        shipping,
+        dict,
+    ):
+        shipping = {}
+
+    address_lines = [
+        shipping.get("name", ""),
+        shipping.get("phone", ""),
+        shipping.get("address", ""),
+        shipping.get("city", ""),
+        shipping.get("state", ""),
+        shipping.get("pincode", ""),
+    ]
+
+    c.setFont(
+        "Helvetica",
+        9,
+    )
+
+    for line in address_lines:
+
+        if line:
+
+            c.drawString(
+                50,
+                y,
+                str(line)[:100],
+            )
+
+            y -= 14
+
+    y -= 15
+
+    # =====================================================
+    # ITEMS
+    # =====================================================
+
+    c.setFont(
+        "Helvetica-Bold",
+        11,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Item",
+    )
+
+    c.drawString(
+        330,
+        y,
+        "Qty",
+    )
+
+    c.drawString(
+        390,
+        y,
+        "Price",
+    )
+
+    c.drawString(
+        470,
+        y,
+        "Total",
+    )
+
+    y -= 8
+
+    c.line(
+        50,
+        y,
+        w - 50,
+        y,
+    )
+
+    y -= 20
+
+    c.setFont(
+        "Helvetica",
+        9,
+    )
+
+    for item in order.get(
+        "items",
+        [],
+    ):
+
+        name = str(
+            item.get(
+                "name",
+                "",
+            )
+        )
+
+        weight = str(
+            item.get(
+                "weight",
+                "",
+            )
+        )
+
+        try:
+            qty = int(
+                item.get(
+                    "quantity",
+                    1,
+                )
+            )
+        except Exception:
+            qty = 1
+
+        try:
+            price = float(
+                item.get(
+                    "price",
+                    0,
+                )
+            )
+        except Exception:
+            price = 0.0
+
+        total = price * qty
+
+        display_name = (
+            f"{name} ({weight})"
+            if weight
+            else name
+        )
+
+        c.drawString(
+            50,
+            y,
+            display_name[:45],
+        )
+
+        c.drawString(
+            330,
+            y,
+            str(qty),
+        )
+
+        c.drawString(
+            390,
+            y,
+            f"Rs.{price:,.2f}",
+        )
+
+        c.drawString(
+            470,
+            y,
+            f"Rs.{total:,.2f}",
+        )
+
+        y -= 18
+
+    y -= 10
+
+    # =====================================================
+    # TOTAL
+    # =====================================================
+
+    box_height = 85
+
+    c.setFillColorRGB(
+        0.95,
+        0.97,
+        0.95,
+    )
+
+    c.roundRect(
+        45,
+        y - box_height,
+        w - 90,
+        box_height,
+        10,
+        fill=1,
+        stroke=0,
+    )
+
+    c.setFillColorRGB(
+        0.08,
+        0.25,
+        0.17,
+    )
+
+    c.setFont(
+        "Helvetica-Bold",
+        10,
+    )
+
+    c.drawString(
+        65,
+        y - 25,
+        "Subtotal",
+    )
+
+    c.drawRightString(
+        w - 65,
+        y - 25,
+        f"Rs.{float(order.get('subtotal', 0)):,.2f}",
+    )
+
+    c.drawString(
+        65,
+        y - 45,
+        "Delivery",
+    )
+
+    c.drawRightString(
+        w - 65,
+        y - 45,
+        f"Rs.{float(order.get('delivery_charge', 0)):,.2f}",
+    )
+
+    c.setFont(
+        "Helvetica-Bold",
+        15,
+    )
+
+    c.drawString(
+        65,
+        y - 68,
+        "Grand Total",
+    )
+
+    c.drawRightString(
+        w - 65,
+        y - 68,
+        f"Rs.{float(order.get('total', 0)):,.2f}",
+    )
+
+    # =====================================================
+    # FOOTER
+    # =====================================================
+
+    y -= 120
+
+    c.setFillColorRGB(
+        0.35,
+        0.40,
+        0.37,
+    )
+
+    c.setFont(
+        "Helvetica",
+        9,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "GST: Not applicable | FSSAI: Not applicable",
+    )
+
+    c.drawString(
+        50,
+        y - 16,
+        "This is a simple order receipt for homemade food products.",
+    )
+
+    c.setFillColorRGB(
+        0.08,
+        0.25,
+        0.17,
+    )
+
+    c.setFont(
+        "Helvetica-Bold",
+        11,
+    )
+
+    c.drawCentredString(
+        w / 2,
+        y - 50,
+        "Thank you for ordering from Amma Home Foods!",
+    )
+
+    c.save()
+
+    buf.seek(0)
+
+    return buf.getvalue()
+
+# =========================================================
+# ORDER ID PDF
+# =========================================================
+
+def order_id_pdf(order):
+
+    buf = io.BytesIO()
+
+    c = canvas.Canvas(
+        buf,
+        pagesize=A4,
+    )
+
+    w, h = A4
+
+    # =====================================================
+    # HEADER
+    # =====================================================
+
+    c.setFillColorRGB(0.08, 0.25, 0.17)
+    c.roundRect(30, h - 135, w - 60, 95, 12, fill=1, stroke=0)
+
+    logo = _fetch_brand_logo()
+    if logo:
+        try:
+            c.drawImage(logo, 48, h - 120, width=68, height=68, preserveAspectRatio=True, mask='auto')
+        except Exception as e:
+            print("PDF LOGO DRAW ERROR:", str(e))
+
+    c.setFillColorRGB(1, 1, 1)
+    c.setFont("Helvetica-Bold", 21)
+    c.drawString(126, h - 67, "AMMA HOME FOODS")
+    c.setFont("Helvetica", 8.5)
+    c.drawString(126, h - 83, "Authentic Taste. Pure Love.")
+    c.drawString(126, h - 98, BRAND_ADDRESS)
+    c.drawString(126, h - 111, f"Phone: {BRAND_PHONES}  |  Email: {BRAND_EMAIL}")
+
+    y = h - 160
+
+    # =====================================================
+    # TITLE
+    # =====================================================
+
+    c.setFillColorRGB(
+        0.08,
+        0.15,
+        0.11,
+    )
+
+    c.setFont(
+        "Helvetica-Bold",
+        18,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Order Confirmation",
+    )
+
+    y -= 32
+
+    # =====================================================
+    # ORDER PLACED
+    # =====================================================
+
+    c.setFont(
+        "Helvetica-Bold",
+        10,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Order placed",
+    )
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    c.drawString(
+        160,
+        y,
+        now_ist_text(
+            order.get("created_at")
+        ),
+    )
+
+    y -= 20
+
+    # =====================================================
+    # PAYMENT VERIFIED
+    # =====================================================
+
+    c.setFont(
+        "Helvetica-Bold",
+        10,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Payment verified",
+    )
+
+    payment_method = str(
+        order.get(
+            "payment_method",
+            "",
+        )
+    ).lower()
+
+    payment_verified_at = (
+        order.get("payment_verified_at")
+        or order.get("cod_collected_at")
+    )
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    if payment_verified_at:
+
+        payment_text = now_ist_text(
+            payment_verified_at
+        )
+
+    elif payment_method == "cod":
+
+        payment_text = (
+            "Pending — Cash on Delivery"
+        )
+
+    else:
+
+        payment_text = (
+            "Pending — Online payment"
+        )
+
+    c.drawString(
+        160,
+        y,
+        payment_text,
+    )
+
+    y -= 22
+
+    # =====================================================
+    # ORDER ID
+    # =====================================================
+
+    c.setFont(
+        "Helvetica-Bold",
+        10,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Order ID",
+    )
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    c.drawString(
+        160,
+        y,
+        str(
+            order.get(
+                "order_number",
+                "",
+            )
+        ),
+    )
+
+    y -= 22
+
+    # =====================================================
+    # STATUS
+    # =====================================================
+
+    c.setFont(
+        "Helvetica-Bold",
+        10,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Order status",
+    )
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    status = str(
+        order.get(
+            "status",
+            "pending",
+        )
+    ).replace(
+        "_",
+        " ",
+    ).title()
+
+    c.drawString(
+        160,
+        y,
+        status,
+    )
+
+    y -= 35
+
+    # =====================================================
+    # CUSTOMER
+    # =====================================================
+
+    c.setFont(
+        "Helvetica-Bold",
+        12,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Customer",
+    )
+
+    y -= 18
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    customer_lines = [
+        order.get(
+            "customer_name",
+            "",
+        ),
+        order.get(
+            "email",
+            "",
+        ),
+        order.get(
+            "phone",
+            "",
+        ),
+    ]
+
+    for line in customer_lines:
+
+        if line:
+
+            c.drawString(
+                50,
+                y,
+                str(line)[:100],
+            )
+
+            y -= 15
+
+    y -= 12
+
+    # =====================================================
+    # ITEMS
+    # =====================================================
+
+    c.setFont(
+        "Helvetica-Bold",
+        12,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Items",
+    )
+
+    y -= 22
+
+    c.setFont(
+        "Helvetica",
+        10,
+    )
+
+    for item in order.get(
+        "items",
+        [],
+    ):
+
+        name = str(
+            item.get(
+                "name",
+                "",
+            )
+        )
+
+        weight = str(
+            item.get(
+                "weight",
+                "",
+            )
+        )
+
+        try:
+
+            qty = int(
+                item.get(
+                    "quantity",
+                    1,
+                )
+            )
+
+        except Exception:
+
+            qty = 1
+
+        try:
+
+            amount = (
+                float(
+                    item.get(
+                        "price",
+                        0,
+                    )
+                )
+                * qty
+            )
+
+        except Exception:
+
+            amount = 0.0
+
+        display_name = (
+            f"{name} ({weight})"
+            if weight
+            else name
+        )
+
+        c.drawString(
+            50,
+            y,
+            display_name[:55],
+        )
+
+        c.drawRightString(
+            w - 60,
+            y,
+            f"x {qty}   Rs.{amount:,.2f}",
+        )
+
+        y -= 19
+
+    y -= 15
+
+    # =====================================================
+    # TOTAL BOX
+    # =====================================================
+
+    c.setFillColorRGB(
+        0.95,
+        0.97,
+        0.95,
+    )
+
+    c.roundRect(
+        45,
+        y - 75,
+        w - 90,
+        75,
+        10,
+        fill=1,
+        stroke=0,
+    )
+
+    c.setFillColorRGB(
+        0.10,
+        0.25,
+        0.17,
+    )
+
+    c.setFont(
+        "Helvetica-Bold",
+        11,
+    )
+
+    c.drawString(
+        65,
+        y - 25,
+        "Payment Method",
+    )
+
+    c.drawRightString(
+        w - 65,
+        y - 25,
+        str(
+            order.get(
+                "payment_method",
+                "",
+            )
+        ).upper(),
+    )
+
+    c.drawString(
+        65,
+        y - 47,
+        "Total",
+    )
+
+    c.setFont(
+        "Helvetica-Bold",
+        16,
+    )
+
+    c.drawRightString(
+        w - 65,
+        y - 47,
+        f"Rs.{float(order.get('total', 0)):,.2f}",
+    )
+
+    # =====================================================
+    # FOOTER
+    # =====================================================
+
+    y -= 115
+
+    c.setFillColorRGB(
+        0.35,
+        0.40,
+        0.37,
+    )
+
+    c.setFont(
+        "Helvetica",
+        9,
+    )
+
+    c.drawString(
+        50,
+        y,
+        "Thank you for choosing Amma Home Foods.",
+    )
+
+    c.drawString(50, y - 16, "Pure Homemade Taste • Freshly Prepared • Hygienic Packing")
+    c.drawString(50, y - 32, BRAND_ADDRESS)
+    c.drawString(50, y - 48, f"Phone: {BRAND_PHONES}  |  Email: {BRAND_EMAIL}")
+
+    c.save()
+
+    buf.seek(0)
+
+    return buf.getvalue()
+
+# =========================================================
+# EMAIL
+# =========================================================
+
+def send_email(order, kind="order_confirmation"):
+    key = os.getenv("RESEND_API_KEY")
+    recipient = order.get("email", "")
+
+    if not recipient:
+        return {
+            "sent": False,
+            "reason": "no_recipient"
+        }
+
+    if not key:
+        db.email_logs.insert_one({
+            "order_id": order["_id"],
+            "recipient": recipient,
+            "kind": kind,
+            "sent": False,
+            "error": "RESEND_API_KEY not configured",
+            "created_at": now(),
+        })
+
+        return {
+            "sent": False,
+            "reason": "email_not_configured"
+        }
+
+    # ---------------------------------------------
+    # GENERATE BOTH PDF ATTACHMENTS
+    # ---------------------------------------------
+
+    order_id_pdf_data = order_id_pdf(order)
+    invoice_pdf_data = invoice_pdf(order)
+
+    order_number = order["order_number"]
+
+    customer_name = (
+        order.get("customer_name")
+        or order.get("shipping", {}).get("name")
+        or "Customer"
+    )
+
+    payment_method = str(
+        order.get("payment_method", "")
+    ).upper()
+
+    payment_status = str(
+        order.get("payment_status", "")
+    ).upper()
+
+    status = str(
+        order.get("status", "confirmed")
+    ).replace("_", " ").title()
+
+    total = float(order.get("total", 0))
+
+    shipping = order.get("shipping", {})
+
+    address = shipping.get("address", "")
+    city = shipping.get("city", "")
+    state = shipping.get("state", "")
+    pincode = shipping.get("pincode", "")
+
+    address_text = ", ".join(
+        x for x in [
+            address,
+            city,
+            state,
+            pincode,
+        ]
+        if x
+    )
+
+    # ---------------------------------------------
+    # ITEM HTML
+    # ---------------------------------------------
+
+    item_rows = ""
+
+    for item in order.get("items", []):
+        item_total = (
+            float(item.get("price", 0))
+            * int(item.get("quantity", 0))
+        )
+
+        item_rows += f"""
+        <tr>
+            <td style="
+                padding:14px 0;
+                border-bottom:1px solid #edf1ed;
+            ">
+                <div style="
+                    font-weight:700;
+                    color:#173628;
+                    font-size:14px;
+                ">
+                    {item.get("name", "")}
+                </div>
+
+                <div style="
+                    margin-top:4px;
+                    color:#87938b;
+                    font-size:12px;
+                ">
+                    {item.get("weight", "")}
+                    × {item.get("quantity", 0)}
+                </div>
+            </td>
+
+            <td align="right" style="
+                padding:14px 0;
+                border-bottom:1px solid #edf1ed;
+                font-weight:700;
+                color:#285d40;
+                font-size:13px;
+            ">
+                ₹{item_total:,.2f}
+            </td>
+        </tr>
+        """
+
+    # ---------------------------------------------
+    # PREMIUM EMAIL
+    # ---------------------------------------------
+
+    html = f"""
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+      content="width=device-width,initial-scale=1.0">
+<title>Amma Home Foods Order</title>
+</head>
+
+<body style="
+    margin:0;
+    padding:0;
+    background:#f1f3ee;
+    font-family:Arial,Helvetica,sans-serif;
+">
+
+<table width="100%"
+       cellpadding="0"
+       cellspacing="0"
+       style="background:#f1f3ee;padding:35px 12px;">
+
+<tr>
+<td align="center">
+
+<table width="620"
+       cellpadding="0"
+       cellspacing="0"
+       style="
+           max-width:620px;
+           width:100%;
+           background:#ffffff;
+           border-radius:18px;
+           overflow:hidden;
+           box-shadow:0 10px 35px rgba(20,50,35,.08);
+       ">
+
+<!-- HEADER -->
+
+<tr>
+<td style="background:#174c35;padding:22px 28px;">
+<table width="100%" cellpadding="0" cellspacing="0">
+<tr>
+<td width="82" valign="middle">
+<img src="https://ammahomepickles.in/logo.jpg" width="68" height="68" alt="Amma Home Foods" style="display:block;border:0;border-radius:50%;background:#ffffff;padding:4px;">
+</td>
+<td valign="middle" style="padding-left:12px;">
+<div style="color:#ffffff;font-size:25px;font-weight:800;letter-spacing:.4px;">AMMA HOME FOODS</div>
+<div style="margin-top:5px;color:#dbe9df;font-size:12px;">Authentic Taste. Pure Love.</div>
+<div style="margin-top:8px;color:#ffffff;font-size:11px;line-height:1.55;">Bellampalli, Mancherial Dist, Telangana - 500001<br>Phone: 6300787801 | 9010420155<br>Email: ammahomefoods02@gmail.com</div>
+</td>
+</tr>
+</table>
+</td>
+</tr>
+
+<!-- BODY -->
+
+<tr>
+<td style="padding:35px 34px;">
+
+<div style="
+    display:inline-block;
+    padding:7px 11px;
+    border-radius:20px;
+    background:#edf7ef;
+    color:#287047;
+    font-size:10px;
+    font-weight:800;
+    letter-spacing:1px;
+">
+ORDER CONFIRMED
+</div>
+
+<h1 style="
+    margin:18px 0 10px;
+    color:#173628;
+    font-size:27px;
+    line-height:1.25;
+">
+Thank you for ordering from
+Amma Home Foods
+</h1>
+
+<p style="
+    margin:0 0 25px;
+    color:#738078;
+    font-size:13px;
+    line-height:1.7;
+">
+Hi {customer_name},<br>
+Your order has been successfully placed and is now being
+prepared with care.
+</p>
+
+<!-- ORDER ID -->
+
+<table width="100%"
+       cellpadding="0"
+       cellspacing="0"
+       style="
+           background:#f7f9f6;
+           border:1px solid #e1e9e2;
+           border-radius:12px;
+       ">
+
+<tr>
+
+<td style="padding:16px;">
+
+<div style="
+    color:#8a958f;
+    font-size:9px;
+    font-weight:700;
+    letter-spacing:1.5px;
+">
+ORDER ID
+</div>
+
+<div style="
+    margin-top:5px;
+    color:#173628;
+    font-size:16px;
+    font-weight:800;
+">
+{order_number}
+</div>
+
+</td>
+
+<td align="right"
+    style="padding:16px;">
+
+<div style="
+    display:inline-block;
+    padding:7px 11px;
+    border-radius:20px;
+    background:#e8f5eb;
+    color:#258046;
+    font-size:10px;
+    font-weight:800;
+">
+{status}
+</div>
+
+</td>
+
+</tr>
+
+</table>
+
+<!-- STORE -->
+
+<table width="100%"
+       cellpadding="0"
+       cellspacing="0"
+       style="margin-top:22px;">
+
+<tr>
+
+<td width="48"
+    valign="top">
+
+<div style="
+    width:40px;
+    height:40px;
+    border-radius:10px;
+    background:#eef5ef;
+    text-align:center;
+    line-height:40px;
+    color:#2e6d4a;
+    font-size:20px;
+">
+●
+</div>
+
+</td>
+
+<td valign="top">
+
+<div style="
+    color:#173628;
+    font-size:13px;
+    font-weight:800;
+">
+AMMA HOME FOODS
+</div>
+
+<div style="
+    margin-top:4px;
+    color:#7b877f;
+    font-size:11px;
+    line-height:1.5;
+">
+Bellampalli, Mancherial Dist, Telangana
+</div>
+
+</td>
+
+</tr>
+
+</table>
+
+<!-- ITEMS -->
+
+<div style="
+    margin-top:28px;
+    color:#173628;
+    font-size:14px;
+    font-weight:800;
+">
+Order Summary
+</div>
+
+<table width="100%"
+       cellpadding="0"
+       cellspacing="0"
+       style="margin-top:5px;">
+
+{item_rows}
+
+<tr>
+<td style="
+    padding-top:18px;
+    color:#718078;
+    font-size:12px;
+">
+Subtotal
+</td>
+
+<td align="right"
+    style="
+        padding-top:18px;
+        color:#315541;
+        font-size:12px;
+        font-weight:700;
+    ">
+₹{float(order.get("subtotal",0)):,.2f}
+</td>
+</tr>
+
+<tr>
+<td style="
+    padding-top:8px;
+    color:#718078;
+    font-size:12px;
+">
+Delivery
+</td>
+
+<td align="right"
+    style="
+        padding-top:8px;
+        color:#315541;
+        font-size:12px;
+        font-weight:700;
+    ">
+₹{float(order.get("delivery_charge",0)):,.2f}
+</td>
+</tr>
+
+<tr>
+<td style="
+    padding-top:13px;
+    color:#173628;
+    font-size:15px;
+    font-weight:800;
+">
+Total
+</td>
+
+<td align="right"
+    style="
+        padding-top:13px;
+        color:#1f7047;
+        font-size:17px;
+        font-weight:800;
+    ">
+₹{total:,.2f}
+</td>
+</tr>
+
+</table>
+
+<!-- PAYMENT -->
+
+<table width="100%"
+       cellpadding="0"
+       cellspacing="0"
+       style="
+           margin-top:22px;
+           background:#f8faf8;
+           border-radius:12px;
+       ">
+
+<tr>
+
+<td style="padding:14px;">
+
+<div style="
+    color:#89948e;
+    font-size:9px;
+    font-weight:700;
+">
+PAYMENT METHOD
+</div>
+
+<div style="
+    margin-top:4px;
+    color:#315541;
+    font-size:12px;
+    font-weight:800;
+">
+{payment_method}
+</div>
+
+</td>
+
+<td align="right"
+    style="padding:14px;">
+
+<div style="
+    color:#89948e;
+    font-size:9px;
+    font-weight:700;
+">
+PAYMENT STATUS
+</div>
+
+<div style="
+    margin-top:4px;
+    color:#287047;
+    font-size:12px;
+    font-weight:800;
+">
+{payment_status}
+</div>
+
+</td>
+
+</tr>
+
+</table>
+
+<!-- ADDRESS -->
+
+<div style="
+    margin-top:22px;
+    padding:15px;
+    border:1px solid #e5ebe6;
+    border-radius:12px;
+">
+
+<div style="
+    color:#173628;
+    font-size:11px;
+    font-weight:800;
+">
+DELIVERY ADDRESS
+</div>
+
+<div style="
+    margin-top:7px;
+    color:#748079;
+    font-size:11px;
+    line-height:1.6;
+">
+{shipping.get("name", customer_name)}<br>
+{address_text}
+</div>
+
+</div>
+
+<!-- BUTTON -->
+
+<div style="
+    margin-top:27px;
+    text-align:center;
+">
+
+<a href="{os.getenv("FRONTEND_URL","https://www.ammahomepickles.in")}/orders/{str(order["_id"])}"
+   style="
+       display:inline-block;
+       padding:13px 23px;
+       border-radius:9px;
+       background:#286744;
+       color:#ffffff;
+       text-decoration:none;
+       font-size:12px;
+       font-weight:800;
+   ">
+View Order Details
+</a>
+
+</div>
+
+<p style="
+    margin:25px 0 0;
+    color:#8b958f;
+    font-size:10px;
+    line-height:1.6;
+    text-align:center;
+">
+Your invoice and order confirmation are attached to this email.
+</p>
+
+</td>
+</tr>
+
+<!-- FOOTER -->
+
+<tr>
+<td style="
+    background:#174c35;
+    padding:18px 30px;
+    text-align:center;
+">
+
+<div style="
+    color:#ffffff;
+    font-size:11px;
+    font-weight:700;
+">
+Pure Homemade Taste • Freshly Prepared • Hygienic Packing
+</div>
+
+<div style="margin-top:8px;color:#bdd2c4;font-size:9px;line-height:1.6;">
+Bellampalli, Mancherial Dist, Telangana - 500001<br>6300787801 | 9010420155 | ammahomefoods02@gmail.com<br>© Amma Home Foods
+</div>
+
+</td>
+</tr>
+
+</table>
+
+</td>
+</tr>
+
+</table>
+
+</body>
+</html>
+"""
+
+    payload = {
+        "from": os.getenv(
+            "RESEND_FROM",
+            "Amma Home Foods <noreply@ammahomepickles.in>"
+        ),
+
+        "to": [recipient],
+
+        "subject": (
+            f"Your Amma Home Foods order "
+            f"{order_number} — Confirmed"
+        ),
+
+        "html": html,
+
+        "attachments": [
+            {
+                "filename": "Order_ID.pdf",
+                "content": base64.b64encode(
+                    order_id_pdf_data
+                ).decode(),
+            },
+            {
+                "filename": "Order_Invoice.pdf",
+                "content": base64.b64encode(
+                    invoice_pdf_data
+                ).decode(),
+            },
+        ],
+    }
+
+    try:
+        rr = requests.post(
+            "https://api.resend.com/emails",
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=20,
+        )
+
+        ok = rr.ok
+        err = None if ok else rr.text
+
+    except Exception as e:
+        ok = False
+        err = str(e)
+
+    db.email_logs.insert_one({
+        "order_id": order["_id"],
+        "recipient": recipient,
+        "kind": kind,
+        "sent": ok,
+        "error": err,
+        "created_at": now(),
+    })
+
+    return {
+        "sent": ok,
+        "error": err,
+    }
+
+def send_whatsapp(order, text):
+    """Backward-compatible wrapper used by existing order/status notifications."""
+    phone = str(order.get("phone", "")).strip()
+    if not phone:
+        return False
+    return send_evolution_text(phone, text)
+
+
+def send_account_whatsapp(phone: str, text: str) -> bool:
+    try:
+        return send_evolution_text(phone, text)
+    except Exception as exc:
+        print("ACCOUNT WHATSAPP NOTIFICATION ERROR:", str(exc))
+        return False
+
+
+def send_notification_email(to_email: str, subject: str, title: str, body: str) -> bool:
+    """Branded notification email for account/contact events; no order PDFs."""
+    if not to_email:
+        return False
+    key = os.getenv("RESEND_API_KEY", "").strip()
+    if not key:
+        print("ACCOUNT EMAIL NOTIFICATION: RESEND_API_KEY is not configured")
+        return False
+    html = f"""<!doctype html><html><body style="margin:0;background:#f1f3ee;font-family:Arial,Helvetica,sans-serif;"><div style="max-width:620px;margin:35px auto;padding:0 14px;"><div style="background:#174c35;color:#fff;border-radius:18px 18px 0 0;padding:24px 28px;"><div style="font-size:22px;font-weight:800;">AMMA HOME FOODS</div><div style="margin-top:5px;color:#dbe9df;font-size:12px;">Authentic Taste. Pure Love.</div></div><div style="background:#fff;padding:34px 30px;border:1px solid #e2e9e3;"><div style="display:inline-block;background:#edf7ef;color:#287047;border-radius:20px;padding:7px 11px;font-size:10px;font-weight:800;letter-spacing:1px;">ACCOUNT &amp; SECURITY</div><h2 style="color:#173628;font-size:26px;margin:18px 0 10px;">{title}</h2><p style="color:#66746c;font-size:14px;line-height:1.7;white-space:pre-line;">{body}</p></div><div style="background:#174c35;color:#bdd2c4;text-align:center;padding:18px;font-size:10px;line-height:1.6;border-radius:0 0 18px 18px;">Bellampalli, Mancherial Dist, Telangana - 500001<br>6300787801 | 9010420155 | ammahomefoods02@gmail.com<br>© Amma Home Foods</div></div></body></html>"""
+    try:
+        response = requests.post("https://api.resend.com/emails", headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, json={"from": os.getenv("RESEND_FROM", "Amma Home Foods <noreply@ammahomepickles.in>"), "to": [to_email], "subject": subject, "html": html}, timeout=20)
+        if not response.ok:
+            print("ACCOUNT EMAIL NOTIFICATION ERROR:", response.text[:1000])
+        return response.ok
+    except Exception as exc:
+        print("ACCOUNT EMAIL NOTIFICATION ERROR:", str(exc))
+        return False
+
+
+def notify_account_change(user: dict, title: str, email_body: str) -> dict:
+    name = str(user.get("name") or "Customer").strip()
+    email = str(user.get("email") or "").strip()
+    phone = str(user.get("phone") or "").strip()
+    message = f"Hello {name},\n\n{email_body}\n\nIf you did not make this change, please contact Amma Home Foods immediately."
+    email_sent = send_notification_email(email, f"Amma Home Foods — {title}", title, message) if email else False
+    whatsapp_sent = send_account_whatsapp(phone, f"AMMA HOME FOODS\n\n{title}\n\n{message}") if phone else False
+    return {"email_sent": email_sent, "whatsapp_sent": whatsapp_sent}
+
+# ---------- ORDERS ----------
+STATUS = [
+    "pending",
+    "payment_pending",
+    "confirmed",
+    "processing",
+    "packed",
+    "ready_to_ship",
+    "shipped",
+    "in_transit",
+    "out_for_delivery",
+    "delivered",
+    "cancelled",
+    "payment_failed",
+    "returned",
+]
+def order_number(): return "AHF-"+datetime.now().strftime("%Y%m%d")+"-"+secrets.token_hex(3).upper()
+def expire_abandoned_razorpay_orders():
+    cutoff = now() - timedelta(minutes=30)
+
+    expired = list(
+        db.orders.find(
+            {
+                "payment_method": "razorpay",
+                "payment_status": "payment_pending",
+                "status": "payment_pending",
+                "payment_created_at": {"$lt": cutoff},
+            }
+        )
+    )
+
+    for order in expired:
+        payment_failed_at = now()
+        db.orders.update_one(
+            {"_id": order["_id"]},
+            {
+                "$set": {
+                    "payment_status": "failed",
+                    "status": "payment_failed",
+                    "updated_at": payment_failed_at,
+                },
+                "$push": {
+                    "status_history": {
+                        "status": "payment_failed",
+                        "at": payment_failed_at,
+                        "source": "payment_timeout",
+                    }
+                },
+            },
+        )
+        latest = db.orders.find_one({"_id": order["_id"]})
+        try:
+            send_order_status_whatsapp(latest, "payment_failed")
+        except Exception:
+            pass
+
+    return len(expired)
+@app.post("/api/orders")
+def create_order(x:OrderIn,u=Depends(auth)):
+    expire_abandoned_razorpay_orders()
+
+    if not x.items: raise HTTPException(400,"Cart is empty")
+    items=[]; subtotal=0
+    for it in x.items:
+        try: p=db.products.find_one({"_id":__import__("bson").ObjectId(it.product_id),"is_active":True})
+        except: p=None
+        if not p: raise HTTPException(400,"Product unavailable")
+        variant=next((v for v in p.get("variants",[]) if v.get("weight")==it.weight),None)
+        if not variant: raise HTTPException(400,f"Variant unavailable: {p['name']} {it.weight}")
+        price=float(variant["price"])
+        items.append({"product_id":p["_id"],"name":p["name"],"weight":it.weight,"quantity":it.quantity,"price":price})
+        subtotal+=price*it.quantity
+            # DELIVERY CHARGE
+    delivery_settings = db.settings.find_one(
+        {"key": "delivery"}
+    ) or {
+        "enabled": False,
+        "charge": 0,
+    }
+
+    if delivery_settings.get("enabled", False):
+        delivery = float(delivery_settings.get("charge", 0))
+    else:
+        delivery = 0
+
+    # SERVER-AUTHORITATIVE COUPON CALCULATION
+    coupon_code = (x.coupon_code or "").strip().upper()
+    discount = 0.0
+    coupon_snapshot = None
+    if coupon_code:
+        c = db.coupons.find_one({"code": coupon_code, "active": True})
+        if not c:
+            raise HTTPException(400, "Coupon not found or inactive")
+        if subtotal < float(c.get("min_subtotal", 0)):
+            raise HTTPException(400, f"Minimum order value is ₹{float(c.get("min_subtotal",0)):.0f}")
+        if int(c.get("used_count",0)) >= int(c.get("max_uses",1)):
+            raise HTTPException(400, "Coupon usage limit reached")
+        if c.get("starts_at") and str(c["starts_at"]) > now().isoformat():
+            raise HTTPException(400, "Coupon is not active yet")
+        if c.get("ends_at") and str(c["ends_at"]) < now().isoformat():
+            raise HTTPException(400, "Coupon has expired")
+        discount = subtotal * float(c.get("discount_value",0)) / 100 if c.get("discount_type")=="percent" else float(c.get("discount_value",0))
+        if c.get("max_discount") is not None:
+            discount = min(discount, float(c["max_discount"]))
+        discount = min(discount, subtotal)
+        coupon_snapshot = {"code":coupon_code,"discount":round(discount,2),"discount_type":c.get("discount_type"),"discount_value":c.get("discount_value")}
+    total = max(0, subtotal - discount + delivery)
+
+    # DELIVERY ADDRESS
+    shipping = None
+
+    if x.address_id:
+        try:
+            a = db.addresses.find_one({
+                "_id": __import__("bson").ObjectId(x.address_id),
+                "user_id": u["_id"]
+            })
+        except:
+            a = None
+
+        if not a:
+            raise HTTPException(400, "Address not found")
+
+        shipping = {
+            k: a.get(k)
+            for k in [
+                "label",
+                "name",
+                "phone",
+                "address",
+                "city",
+                "state",
+                "pincode"
+            ]
+        }
+
+    if not shipping:
+        raise HTTPException(400, "Delivery address required")
+
+    # The current account phone is authoritative. A stale saved-address
+    # phone must never override it when an order is created.
+    account_phone = str(u.get("phone") or "").strip()
+    if not normalize_indian_mobile(account_phone):
+        raise HTTPException(
+            400,
+            "Your account does not have a valid mobile number. Please update it before placing an order.",
+        )
+
+    shipping["phone"] = account_phone
+
+    customer_name = (
+        u.get("name")
+        or u.get("full_name")
+        or u.get("username")
+        or shipping.get("name")
+        or "Customer"
+    )
+
+    customer_email = u.get("email", "")
+    # Persist the current account phone, never a stale address phone.
+    customer_phone = account_phone
+
+    d = {
+        "order_number": order_number(),
+        "user_id": u["_id"],
+        "customer_name": customer_name,
+        "email": customer_email,
+        "phone": customer_phone,
+        "shipping": shipping,
+        "items": items,
+        "subtotal": subtotal,
+        "delivery_charge": delivery,
+        "discount": discount,
+        "coupon": coupon_snapshot,
+        "total": total,
+        "payment_method": x.payment_method,
+        "payment_status": (
+    "pending" if x.payment_method == "cod" else "payment_pending"
+),
+
+"payment_created_at": (
+    now() if x.payment_method == "razorpay" else None
+),
+"payment_verified_at": None,
+"cod_collected_at": None,
+
+"status": (
+    "pending"
+    if x.payment_method == "cod"
+    else "payment_pending"
+),
+"notes": x.notes,
+"created_at": now(),
+"updated_at": now(),
+
+"status_history": [
+    {
+        "status": (
+    "pending"
+    if x.payment_method == "cod"
+    else "payment_pending"
+),
+        "at": now(),
+        "source": "order_created",
+    }
+]
+    }
+    if x.payment_method == "razorpay":
+        rz = razorpay.Client(
+            auth=(
+                os.getenv("RAZORPAY_KEY_ID", ""),
+                os.getenv("RAZORPAY_KEY_SECRET", "")
+            )
+        )
+
+        ro = rz.order.create({
+            "amount": int(total * 100),
+            "currency": "INR",
+            "receipt": d["order_number"],
+            "notes": {
+                "order_number": d["order_number"]
+            }
+        })
+
+        d["razorpay_order_id"] = ro["id"]
+
+    r = db.orders.insert_one(d)
+    d["_id"] = r.inserted_id
+    if coupon_snapshot:
+        db.coupons.update_one({"code": coupon_code}, {"$inc":{"used_count":1}})
+
+    # Shiprocket creation is ALWAYS manual from the Admin panel.
+    # Customer order/payment status is independent from Shiprocket status.
+    shiprocket_result = {
+        "ok": True,
+        "pending": True,
+        "reason": (
+            "waiting_for_admin_shipment_creation"
+            if x.payment_method == "cod"
+            else "waiting_for_razorpay_payment"
+        ),
+    }
+
+    if x.payment_method == "cod":
+        enqueue_job("order_confirmation", {"order_id": str(d["_id"]), "email_kind": "order_confirmation"}, dedupe_key=f"order-confirmation:{d["_id"]}")
+        enqueue_job("admin_order_alert", {"order_id": str(d["_id"])}, dedupe_key=f"admin-order-alert:{d["_id"]}")
+        email_result = {"queued": True}
+    else:
+        email_result = {"sent": False, "reason": "waiting_for_payment"}
+
+    return {
+        "id": str(r.inserted_id),
+        "order_number": d["order_number"],
+        "amount": int(total * 100),
+        "currency": "INR",
+        "razorpay_order_id": d.get("razorpay_order_id"),
+        "key_id": os.getenv("RAZORPAY_KEY_ID"),
+        "status": d["status"],
+        "email": email_result,
+        "shiprocket": shiprocket_result,
+    }
+@app.post("/api/orders/{oid}/verify-payment")
+def verify_payment(
+    oid: str,
+    payload: dict,
+    u=Depends(auth)
+):
+    try:
+        object_id = __import__("bson").ObjectId(oid)
+    except Exception:
+        raise HTTPException(404, "Order not found")
+
+    order = db.orders.find_one({
+        "_id": object_id,
+        "user_id": u["_id"],
+    })
+
+    if not order:
+        raise HTTPException(404, "Order not found")
+
+    razorpay_order_id = payload.get("razorpay_order_id")
+    razorpay_payment_id = payload.get("razorpay_payment_id")
+    razorpay_signature = payload.get("razorpay_signature")
+
+    if not all([
+        razorpay_order_id,
+        razorpay_payment_id,
+        razorpay_signature,
+    ]):
+        raise HTTPException(
+            400,
+            "Incomplete Razorpay payment response"
+        )
+
+    # ---------------------------------------------
+    # 1. MUST MATCH OUR STORED RAZORPAY ORDER
+    # ---------------------------------------------
+
+    if razorpay_order_id != order.get("razorpay_order_id"):
+        raise HTTPException(
+            400,
+            "Razorpay order mismatch"
+        )
+
+    try:
+        rz = razorpay.Client(
+            auth=(
+                os.getenv("RAZORPAY_KEY_ID", ""),
+                os.getenv("RAZORPAY_KEY_SECRET", "")
+            )
+        )
+
+        # -----------------------------------------
+        # 2. VERIFY CHECKOUT SIGNATURE
+        # -----------------------------------------
+
+        rz.utility.verify_payment_signature({
+            "razorpay_order_id": razorpay_order_id,
+            "razorpay_payment_id": razorpay_payment_id,
+            "razorpay_signature": razorpay_signature,
+        })
+
+        # -----------------------------------------
+        # 3. FETCH REAL PAYMENT FROM RAZORPAY
+        # -----------------------------------------
+
+        payment = rz.payment.fetch(
+            razorpay_payment_id
+        )
+
+        if payment.get("order_id") != razorpay_order_id:
+            raise HTTPException(
+                400,
+                "Payment order mismatch"
+            )
+
+        expected_amount = int(
+            round(float(order["total"]) * 100)
+        )
+
+        actual_amount = int(
+            payment.get("amount", 0)
+        )
+
+        if actual_amount != expected_amount:
+            raise HTTPException(
+                400,
+                "Payment amount mismatch"
+            )
+
+        if payment.get("status") != "captured":
+            raise HTTPException(
+                400,
+                "Payment has not been captured"
+            )
+
+    except HTTPException:
+        db.orders.update_one(
+            {"_id": order["_id"]},
+            {
+                "$set": {
+                    "payment_status": "failed",
+                    "status": "payment_failed",
+                    "updated_at": now(),
+                }
+            }
+        )
+        raise
+
+    except Exception as e:
+        db.orders.update_one(
+            {"_id": order["_id"]},
+            {
+                "$set": {
+                    "payment_status": "failed",
+                    "status": "payment_failed",
+                    "updated_at": now(),
+                }
+            }
+        )
+
+        raise HTTPException(
+            400,
+            "Payment verification failed"
+        )
+
+    # ---------------------------------------------
+    # 4. MARK ORDER PAID
+    # ---------------------------------------------
+
+    payment_verified_at = now()
+
+    db.orders.update_one(
+        {"_id": order["_id"]},
+        {
+            "$set": {
+                "payment_status": "paid",
+                "payment_id": razorpay_payment_id,
+                "payment_verified_at": payment_verified_at,
+                "status": "confirmed",
+                "updated_at": payment_verified_at,
+            },
+            "$push": {
+                "status_history": {
+                    "status": "confirmed",
+                    "at": payment_verified_at,
+                    "source": "razorpay_verify",
+                }
+            },
+        },
+    )
+
+    order = db.orders.find_one(
+        {"_id": order["_id"]}
+    )
+
+    # ---------------------------------------------
+    # 5. SHIPROCKET CREATION IS MANUAL
+    # ---------------------------------------------
+    shiprocket_result = {
+        "ok": True,
+        "pending": True,
+        "reason": "waiting_for_admin_shipment_creation",
+    }
+
+    # ---------------------------------------------
+    # 6. QUEUE CUSTOMER + ADMIN CONFIRMATIONS
+    # ---------------------------------------------
+    enqueue_job("order_confirmation", {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"}, dedupe_key=f"order-confirmation:{order["_id"]}")
+    enqueue_job("admin_order_alert", {"order_id": str(order["_id"])}, dedupe_key=f"admin-order-alert:{order["_id"]}")
+
+    return {
+        "verified": True,
+        "order": clean_doc(order),
+        "shiprocket": shiprocket_result,
+    }
+
+@app.get("/api/orders/mine")
+def my_orders(u=Depends(auth)):
+    query = {
+        "user_id": u["_id"],
+        "$or": [
+            # COD orders are valid immediately
+            {
+                "payment_method": "cod",
+                "status": {
+                    "$nin": ["cancelled", "payment_failed"]
+                }
+            },
+
+            # Razorpay orders are visible ONLY after
+            # successful backend payment verification
+            {
+                "payment_method": "razorpay",
+                "payment_status": "paid",
+                "status": {
+                    "$nin": ["cancelled", "payment_failed"]
+                }
+            },
+        ],
+    }
+
+    orders = (
+        db.orders
+        .find(query)
+        .sort("created_at", DESCENDING)
+    )
+
+    return [clean_doc(x) for x in orders]
+@app.get("/api/orders/track/{tracking_id}")
+def track(tracking_id: str):
+    tracking_id = tracking_id.strip()
+
+    o = db.orders.find_one({
+        "$or": [
+            {"order_number": tracking_id},
+            {"awb": tracking_id},
+            {"awb_code": tracking_id},
+        ]
+    })
+
+    if not o:
+        raise HTTPException(404, "Order or AWB not found")
+
+    # Never expose abandoned/unpaid Razorpay orders
+    if (
+        str(o.get("payment_method", "")).lower() == "razorpay"
+        and str(o.get("payment_status", "")).lower() != "paid"
+    ):
+        raise HTTPException(404, "Order not found")
+
+    if str(o.get("status", "")).lower() == "cancelled":
+        raise HTTPException(404, "Order not found")
+
+    # Public tracking response — do not expose the complete Mongo document
+    return clean_doc({
+    "_id": o.get("_id"),
+    "order_number": o.get("order_number"),
+    "status": o.get("status"),
+    "payment_method": o.get("payment_method"),
+    "payment_status": o.get("payment_status"),
+
+    # Order amount
+    "total": o.get("total"),
+    "subtotal": o.get("subtotal"),
+    "delivery_charge": o.get("delivery_charge"),
+
+    # Customer / delivery information
+    "customer_name": o.get("customer_name"),
+    "shipping": o.get("shipping"),
+
+    # Shipment information
+    "awb": o.get("awb"),
+    "awb_code": o.get("awb_code"),
+    "courier": o.get("courier"),
+    "courier_name": o.get("courier_name"),
+    "tracking_url": o.get("tracking_url"),
+    "shipment_id": o.get("shipment_id"),
+    "shiprocket_status": o.get("shiprocket_status"),
+
+    # Dates / timeline
+    "created_at": o.get("created_at"),
+    "updated_at": o.get("updated_at"),
+    "status_history": o.get("status_history", []),
+})
+
+@app.get("/api/orders/{oid}")
+def my_order(oid: str, u=Depends(auth)):
+    try:
+        object_id = __import__("bson").ObjectId(oid)
+    except Exception:
+        raise HTTPException(404, "Order not found")
+
+    o = db.orders.find_one({
+        "_id": object_id,
+        "user_id": u["_id"],
+    })
+
+    if not o:
+        raise HTTPException(404, "Order not found")
+
+    payment_method = str(
+        o.get("payment_method", "")
+    ).lower()
+
+    payment_status = str(
+        o.get("payment_status", "")
+    ).lower()
+
+    if payment_method == "razorpay":
+        if payment_status != "paid":
+            raise HTTPException(404, "Order not found")
+
+    if o.get("status") == "cancelled":
+        raise HTTPException(404, "Order not found")
+
+    return clean_doc(o)
+# ---------- DELIVERY SETTINGS ----------
+
+DEFAULT_DELIVERY_SETTINGS = {
+    "enabled": False,
+    "charge": 0,
+}
+
+
+@app.get("/api/delivery-settings")
+def get_delivery_settings():
+    settings = db.settings.find_one({"key": "delivery"})
+
+    if not settings:
+        settings = {
+            "key": "delivery",
+            "enabled": False,
+            "charge": 0,
+        }
+        db.settings.insert_one(settings)
+
+    return {
+        "enabled": bool(settings.get("enabled", False)),
+        "charge": float(settings.get("charge", 0)),
+    }
+
+
+@app.get("/api/admin/delivery-settings")
+def admin_get_delivery_settings(u=Depends(admin_user)):
+    settings = db.settings.find_one({"key": "delivery"})
+
+    if not settings:
+        settings = {
+            "key": "delivery",
+            "enabled": False,
+            "charge": 0,
+        }
+        db.settings.insert_one(settings)
+
+    return {
+        "enabled": bool(settings.get("enabled", False)),
+        "charge": float(settings.get("charge", 0)),
+    }
+
+
+@app.put("/api/admin/delivery-settings")
+def admin_update_delivery_settings(
+    x: dict,
+    u=Depends(admin_user),
+):
+    enabled = bool(x.get("enabled", False))
+
+    try:
+        charge = float(x.get("charge", 0))
+    except:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid delivery charge"
+        )
+
+    if charge < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Delivery charge cannot be negative"
+        )
+
+    db.settings.update_one(
+        {"key": "delivery"},
+        {
+            "$set": {
+                "key": "delivery",
+                "enabled": enabled,
+                "charge": charge,
+                "updated_at": now(),
+            }
+        },
+        upsert=True,
+    )
+
+    return {
+        "ok": True,
+        "enabled": enabled,
+        "charge": charge,
+    }
+# ---------- ADMIN CONTROL CENTER ----------
+@app.get("/api/admin/stats")
+def stats(u=Depends(admin_user)):
+    orders=list(db.orders.find({})); users=db.users.count_documents({"role":"customer"}); products=db.products.count_documents({})
+    totals={s:db.orders.count_documents({"status":s}) for s in STATUS}
+    revenue=sum(float(o.get("total",0)) for o in orders if o.get("payment_status")=="paid" or (o.get("payment_method")=="cod" and o.get("status")=="delivered"))
+    cod=sum(float(o.get("total",0)) for o in orders if o.get("payment_method")=="cod" and o.get("payment_status")!="paid")
+    today=datetime.now(timezone.utc).date().isoformat()
+    today_orders=sum(1 for o in orders if str(o.get("created_at","")).startswith(today))
+    return {"total_orders":len(orders),"today_orders":today_orders,"total_users":users,"total_products":products,"total_revenue":revenue,"pending_cod":cod,"paid_orders":db.orders.count_documents({"payment_status":"paid"}),"failed_payments":db.orders.count_documents({"payment_status":"failed"}),**totals}
+@app.get("/api/admin/orders")
+def admin_orders(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.orders.find({}).sort("created_at",DESCENDING)]
+@app.get("/api/admin/orders/{oid}")
+def admin_order(oid:str,u=Depends(admin_user)):
+    try: o=db.orders.find_one({"_id":__import__("bson").ObjectId(oid)})
+    except: o=None
+    if not o: raise HTTPException(404,"Order not found")
+    customer=db.users.find_one({"_id":o.get("user_id")}) if o.get("user_id") else None
+    o["customer_account"]=clean_doc(customer)
+    o["email_logs"]=[clean_doc(x) for x in db.email_logs.find({"order_id":o["_id"]}).sort("created_at",DESCENDING)]
+    return clean_doc(o)
+@app.put("/api/admin/orders/{oid}/status")
+def admin_status(oid:str,x:StatusIn,u=Depends(admin_user)):
+    if x.status not in STATUS: raise HTTPException(400,"Invalid status")
+    o=db.orders.find_one({"_id":__import__("bson").ObjectId(oid)})
+    if not o: raise HTTPException(404,"Order not found")
+    
+    if (
+        str(o.get("payment_method", "")).lower() == "razorpay"
+        and str(o.get("payment_status", "")).lower() != "paid"
+        and x.status not in ["payment_pending", "payment_failed", "cancelled"]
+    ):
+        raise HTTPException(
+            400,
+            "Razorpay payment must be successfully captured before processing this order"
+        )
+    status_at = now()
+
+    db.orders.update_one(
+        {"_id": o["_id"]},
+        {
+            "$set": {
+                "status": x.status,
+                "updated_at": status_at,
+            },
+            "$push": {
+                "status_history": {
+                    "status": x.status,
+                    "at": status_at,
+                    "by": u["email"],
+                    "source": "admin",
+                }
+            },
+        }
+    )
+    o=db.orders.find_one({"_id":o["_id"]})
+    send_email(o, f"order_{x.status}")
+    send_order_status_whatsapp(o, x.status)
+    return clean_doc(o)
+@app.post("/api/admin/orders/{oid}/cod-collected")
+def cod_collected(oid: str, u=Depends(admin_user)):
+    try:
+        o = db.orders.find_one({
+            "_id": __import__("bson").ObjectId(oid)
+        })
+    except Exception:
+        o = None
+
+    if not o:
+        raise HTTPException(404, "Order not found")
+
+    if o.get("payment_method") != "cod":
+        raise HTTPException(
+            400,
+            "This order is not a COD order"
+        )
+
+    if o.get("payment_status") == "paid":
+        return {
+            "ok": True,
+            "already_collected": True,
+            "order": clean_doc(o)
+        }
+
+    collected_at = now()
+
+    db.orders.update_one(
+        {"_id": o["_id"]},
+        {
+            "$set": {
+                "payment_status": "paid",
+                "cod_collected_at": collected_at,
+                "payment_verified_at": collected_at,
+                "updated_at": collected_at,
+            },
+            "$push": {
+                "status_history": {
+                    "status": "payment_collected",
+                    "at": collected_at,
+                    "source": "admin_cod_collected",
+                    "by": u["email"],
+                }
+            },
+        },
+    )
+
+    o = db.orders.find_one({"_id": o["_id"]})
+
+    send_email(o, "payment_confirmation")
+
+    # COD collection is a meaningful customer-facing order update.
+    try:
+        send_order_status_whatsapp(o, "payment_collected")
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "order": clean_doc(o)
+    }
+@app.get("/api/admin/customers")
+def customers(u=Depends(admin_user)):
+    out=[]
+    for c in db.users.find({"role":"customer"}).sort("created_at",DESCENDING):
+        n=db.orders.count_documents({"user_id":c["_id"]}); spent=sum(float(o.get("total",0)) for o in db.orders.find({"user_id":c["_id"],"payment_status":"paid"}))
+        c=clean_doc(c); c.update({"order_count":n,"total_spent":spent}); c.pop("password_hash",None); out.append(c)
+    return out
+@app.get("/api/admin/customers/{cid}")
+def customer_detail(cid:str,u=Depends(admin_user)):
+    try: c=db.users.find_one({"_id":__import__("bson").ObjectId(cid),"role":"customer"})
+    except: c=None
+    if not c: raise HTTPException(404,"Customer not found")
+    orders=[clean_doc(x) for x in db.orders.find({"user_id":c["_id"]}).sort("created_at",DESCENDING)]
+    total=sum(float(o.get("total",0)) for o in orders if o.get("payment_status")=="paid")
+    c=clean_doc(c); c.pop("password_hash",None); c.update({"order_count":len(orders),"total_spent":total,"orders":orders})
+    return c
+@app.get("/api/admin/email-logs")
+def email_logs(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.email_logs.find({}).sort("created_at",DESCENDING).limit(500)]
+@app.get("/api/admin/products")
+def admin_products(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.products.find({}).sort("created_at",DESCENDING)]
+    # ---------- ADMIN DATABASE COLLECTIONS ----------
+ADMIN_COLLECTIONS = {
+    "addresses",
+    "admins",
+    "messages",
+    "password_otps",
+    "sessions",
+    "signup_otps",
+    "users",
+    "settings",
+    "security_events",
+    "notification_jobs",
+}
+
+@app.get("/api/admin/collection/{collection}")
+def admin_collection(collection: str, u=Depends(admin_user)):
+    if collection not in ADMIN_COLLECTIONS:
+        raise HTTPException(404, "Collection not available")
+
+    docs = list(db[collection].find({}).sort("_id", DESCENDING))
+
+    # Never expose authentication secrets to the dashboard.
+    if collection in {"users", "admins"}:
+        for d in docs:
+            d.pop("password_hash", None)
+            d.pop("password", None)
+            d.pop("token", None)
+            d.pop("access_token", None)
+            d.pop("refresh_token", None)
+
+    if collection in {"password_otps", "signup_otps"}:
+        for d in docs:
+            d.pop("otp", None)
+            d.pop("code", None)
+            d.pop("token", None)
+
+    if collection == "sessions":
+        for d in docs:
+            d.pop("session", None)
+            d.pop("session_data", None)
+            d.pop("token", None)
+            d.pop("access_token", None)
+
+    if collection == "notification_jobs":
+        for d in docs:
+            d.pop("payload", None)
+
+    return [clean_doc(x) for x in docs]
+
+# ---------- RAZORPAY WEBHOOK ----------
+@app.post("/api/webhooks/razorpay")
+async def razorpay_webhook(
+    request: Request,
+    x_razorpay_signature: Optional[str] = Header(None)
+):
+    raw = await request.body()
+    secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
+
+    # Verify Razorpay webhook signature
+    if secret:
+        expected = hmac.new(
+            secret.encode(),
+            raw,
+            hashlib.sha256
+        ).hexdigest()
+
+        if (
+            not x_razorpay_signature
+            or not hmac.compare_digest(
+                expected,
+                x_razorpay_signature
+            )
+        ):
+            raise HTTPException(
+                401,
+                "Invalid Razorpay webhook signature"
+            )
+
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(
+            400,
+            "Invalid webhook payload"
+        )
+
+    event = payload.get("event", "")
+    ent = payload.get("payload", {})
+
+    payment = ent.get(
+        "payment", {}
+    ).get(
+        "entity", {}
+    )
+
+    razorpay_order_id = (
+        payment.get("order_id")
+        or ent.get("order", {})
+        .get("entity", {})
+        .get("id")
+    )
+
+    if not razorpay_order_id:
+        return {"ok": True}
+
+    order = db.orders.find_one({
+        "razorpay_order_id": razorpay_order_id
+    })
+
+    if not order:
+        return {"ok": True}
+
+    # Only successful payment events
+    if event in {
+        "payment.captured",
+        "order.paid"
+    }:
+
+        payment_id = payment.get("id")
+
+        # Mark order as paid
+        db.orders.update_one(
+            {"_id": order["_id"]},
+            {
+                "$set": {
+                    "payment_status": "paid",
+                    "payment_id": payment_id,
+                    "status": "confirmed",
+                    "updated_at": now(),
+                },
+                "$push": {
+                    "status_history": {
+                        "status": "confirmed",
+                        "at": now(),
+                        "source": "razorpay_webhook",
+                    }
+                },
+            }
+        )
+
+        # Reload latest order
+        order = db.orders.find_one({
+            "_id": order["_id"]
+        })
+
+        # Queue customer and admin notifications. The webhook remains fast even
+        # if WhatsApp/Evolution GO or Resend is temporarily unavailable.
+        enqueue_job("order_confirmation", {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"}, dedupe_key=f"order-confirmation:{order["_id"]}")
+        enqueue_job("admin_order_alert", {"order_id": str(order["_id"])}, dedupe_key=f"admin-order-alert:{order["_id"]}")
+
+    return {
+        "ok": True,
+        "event": event
+    }
+
+# ---------- SHIPROCKET ----------
+def shiprocket_token():
+    """
+    Authenticate with Shiprocket using the API-user credentials stored
+    in the backend environment.
+
+    IMPORTANT:
+    - Never log the password.
+    - Never log the returned bearer token.
+    - Shiprocket authentication is performed only when an Admin action
+      explicitly needs Shiprocket.
+    """
+    email = str(os.getenv("SHIPROCKET_EMAIL", "")).strip()
+    password = os.getenv("SHIPROCKET_PASSWORD", "")
+
+    if not email or not password:
+        raise HTTPException(
+            status_code=500,
+            detail="Shiprocket API credentials are not configured"
+        )
+
+    url = "https://apiv2.shiprocket.in/v1/external/auth/login"
+
+    try:
+        response = requests.post(
+            url,
+            json={
+                "email": email,
+                "password": password,
+            },
+            timeout=20,
+        )
+    except requests.RequestException as exc:
+        print(
+            f"[SHIPROCKET] auth network error: {type(exc).__name__}: {exc}"
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to Shiprocket authentication service"
+        )
+
+    print(
+        "[SHIPROCKET] auth "
+        f"status={response.status_code} "
+        f"content_type={response.headers.get('content-type', '')}"
+    )
+
+    if response.status_code >= 400:
+        # Safe: response body only. Password/token are never logged.
+        print(
+            "[SHIPROCKET] auth response="
+            f"{response.text[:2000]}"
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Shiprocket authentication failed "
+                f"(HTTP {response.status_code}): "
+                f"{response.text[:1000]}"
+            ),
+        )
+
+    try:
+        data = response.json()
+    except ValueError:
+        raise HTTPException(
+            status_code=502,
+            detail="Shiprocket authentication returned invalid JSON"
+        )
+
+    token = data.get("token")
+
+    if not token:
+        raise HTTPException(
+            status_code=502,
+            detail="Shiprocket authentication did not return a token"
+        )
+
+    return token
+
+
+def shiprocket_create_for_order(o):
+    """
+    Create exactly one Shiprocket order for an existing Amma Home Foods
+    order.
+
+    IMPORTANT:
+    - This function is called ONLY by the Admin shipment endpoint.
+    - Customer checkout NEVER calls this function automatically.
+    - Razorpay verification NEVER calls this function automatically.
+    - Shiprocket failure NEVER changes the customer's order.status.
+    - Courier/AWB assignment happens separately.
+    """
+
+    # ---------------------------------------------------------
+    # DUPLICATE PROTECTION
+    # ---------------------------------------------------------
+    if o.get("shiprocket_order_id") or o.get("shipment_id"):
+        return {
+            "ok": True,
+            "already_created": True,
+            "shiprocket_order_id": o.get("shiprocket_order_id"),
+            "shipment_id": o.get("shipment_id"),
+            "awb": o.get("awb"),
+            "courier": o.get("courier"),
+            "tracking_url": o.get("tracking_url"),
+            "shiprocket_status": o.get(
+                "shiprocket_status",
+                "created",
+            ),
+        }
+
+    order_number_value = str(
+        o.get("order_number", "")
+    ).strip()
+
+    if not order_number_value:
+        raise HTTPException(
+            status_code=400,
+            detail="Order number is missing"
+        )
+
+    shipping = o.get("shipping") or {}
+
+    if not isinstance(shipping, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid shipping address"
+        )
+
+    required_shipping_fields = [
+        "name",
+        "phone",
+        "address",
+        "city",
+        "pincode",
+    ]
+
+    missing_shipping = [
+        field
+        for field in required_shipping_fields
+        if not str(shipping.get(field, "")).strip()
+    ]
+
+    if missing_shipping:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Shipping address is incomplete. Missing: "
+                + ", ".join(missing_shipping)
+            ),
+        )
+
+    # ---------------------------------------------------------
+    # ORDER ITEMS
+    # ---------------------------------------------------------
+    order_items = []
+
+    for item in o.get("items", []):
+        try:
+            quantity = int(item.get("quantity", 1))
+        except Exception:
+            quantity = 1
+
+        if quantity < 1:
+            quantity = 1
+
+        try:
+            selling_price = float(item.get("price", 0))
+        except Exception:
+            selling_price = 0.0
+
+        order_items.append(
+            {
+                "name": str(item.get("name", "")).strip(),
+                "sku": str(item.get("product_id", "")).strip(),
+                "units": quantity,
+                "selling_price": selling_price,
+            }
+        )
+
+    if not order_items:
+        raise HTTPException(
+            status_code=400,
+            detail="Order has no products"
+        )
+
+    # ---------------------------------------------------------
+    # CUSTOMER NAME
+    # ---------------------------------------------------------
+    customer_name = str(
+        o.get("customer_name")
+        or shipping.get("name")
+        or "Customer"
+    ).strip()
+
+    if not customer_name:
+        customer_name = "Customer"
+
+    name_parts = customer_name.split()
+
+    billing_last_name = (
+        name_parts[-1]
+        if len(name_parts) >= 2
+        else "Customer"
+    )
+
+    # ---------------------------------------------------------
+    # PICKUP LOCATION
+    # ---------------------------------------------------------
+    pickup_location = str(
+        os.getenv(
+            "SHIPROCKET_PICKUP_LOCATION",
+            ""
+        )
+    ).strip()
+
+    if not pickup_location:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "SHIPROCKET_PICKUP_LOCATION is not configured. "
+                "Set it to the exact pickup-location name in Shiprocket."
+            ),
+        )
+
+    # ---------------------------------------------------------
+    # PAYMENT METHOD
+    # ---------------------------------------------------------
+    payment_method = str(
+        o.get("payment_method", "cod")
+    ).strip().lower()
+
+    shiprocket_payment_method = (
+        "COD"
+        if payment_method == "cod"
+        else "Prepaid"
+    )
+
+    # ---------------------------------------------------------
+    # ORDER DATE
+    # ---------------------------------------------------------
+    created_at = o.get("created_at")
+
+    if isinstance(created_at, datetime):
+        order_date = created_at.astimezone(
+            timezone.utc
+        ).strftime("%Y-%m-%d %H:%M")
+    else:
+        order_date = str(
+            created_at or now().strftime("%Y-%m-%d %H:%M")
+        )
+
+    # ---------------------------------------------------------
+    # SHIPROCKET PAYLOAD
+    # ---------------------------------------------------------
+    payload = {
+        "order_id": order_number_value,
+        "order_date": order_date,
+        "pickup_location": pickup_location,
+
+        "billing_customer_name": customer_name,
+        "billing_last_name": billing_last_name,
+
+        "billing_address": str(
+            shipping.get("address", "")
+        ).strip(),
+
+        "billing_city": str(
+            shipping.get("city", "")
+        ).strip(),
+
+        "billing_pincode": str(
+            shipping.get("pincode", "")
+        ).strip(),
+
+        "billing_state": str(
+            shipping.get("state")
+            or "Telangana"
+        ).strip(),
+
+        "billing_country": "India",
+
+        "billing_email": str(
+            o.get("email", "")
+        ).strip(),
+
+        "billing_phone": str(
+            o.get("phone")
+            or shipping.get("phone")
+            or ""
+        ).strip(),
+
+        "shipping_is_billing": True,
+
+        "order_items": order_items,
+
+        "payment_method": shiprocket_payment_method,
+
+        "sub_total": round(
+            float(o.get("subtotal", 0)),
+            2
+        ),
+
+        # Default package dimensions.
+        # These can later be replaced with real package data.
+        "length": 10,
+        "breadth": 10,
+        "height": 10,
+        "weight": 1,
+    }
+
+    # ---------------------------------------------------------
+    # AUTHENTICATE
+    # ---------------------------------------------------------
+    token = shiprocket_token()
+
+    # ---------------------------------------------------------
+    # CREATE SHIPROCKET ORDER
+    # ---------------------------------------------------------
+    create_url = (
+        "https://apiv2.shiprocket.in/v1/external/"
+        "orders/create/adhoc"
+    )
+
+    try:
+        response = requests.post(
+            create_url,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=30,
+        )
+    except requests.RequestException as exc:
+        print(
+            "[SHIPROCKET] create network error: "
+            f"{type(exc).__name__}: {exc}"
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Could not connect to Shiprocket order-creation service"
+            ),
+        )
+
+    print(
+        "[SHIPROCKET] create "
+        f"status={response.status_code} "
+        f"content_type={response.headers.get('content-type', '')} "
+        f"order_id={order_number_value} "
+        f"pickup_location={pickup_location}"
+    )
+
+    if response.status_code >= 400:
+        # Safe diagnostic.
+        # Authorization token is NOT logged.
+        print(
+            "[SHIPROCKET] create response="
+            f"{response.text[:2000]}"
+        )
+
+        raise requests.HTTPError(
+            f"Shiprocket order creation failed with HTTP "
+            f"{response.status_code}",
+            response=response,
+        )
+
+    try:
+        data = response.json()
+    except ValueError:
+        raise HTTPException(
+            status_code=502,
+            detail="Shiprocket returned invalid JSON"
+        )
+
+    # ---------------------------------------------------------
+    # SHIPROCKET RESPONSE
+    # ---------------------------------------------------------
+    print(
+        "[SHIPROCKET] create response="
+        f"{json.dumps(data, default=str)[:5000]}"
+    )
+
+    # Shiprocket normally returns these values at the top level.
+    # The recursive lookup is defensive so minor response nesting changes
+    # do not leave the admin screen with empty IDs.
+    def find_value(obj, keys):
+        if isinstance(obj, dict):
+            for key in keys:
+                value = obj.get(key)
+                if value not in (None, "", 0):
+                    return value
+            for value in obj.values():
+                found = find_value(value, keys)
+                if found not in (None, "", 0):
+                    return found
+        elif isinstance(obj, list):
+            for item in obj:
+                found = find_value(item, keys)
+                if found not in (None, "", 0):
+                    return found
+        return None
+
+    shiprocket_order_id = find_value(
+        data,
+        ["order_id", "shiprocket_order_id"],
+    )
+
+    shipment_id = find_value(
+        data,
+        ["shipment_id", "shiprocket_shipment_id"],
+    )
+
+    awb = find_value(
+        data,
+        ["awb_code", "awb", "awb_number"],
+    )
+
+    courier = find_value(
+        data,
+        ["courier_name", "courier", "shipping_courier_name"],
+    )
+
+    tracking_url = find_value(
+        data,
+        ["tracking_url"],
+    )
+
+    if not tracking_url and awb:
+        tracking_url = (
+            f"https://shiprocket.co/tracking/{awb}"
+        )
+
+    if not shiprocket_order_id:
+        print(
+            "[SHIPROCKET] create response did not contain "
+            "a Shiprocket order ID"
+        )
+
+    if not shipment_id:
+        print(
+            "[SHIPROCKET] create response did not contain "
+            "a shipment ID"
+        )
+
+    shiprocket_created_at = now()
+
+    # ---------------------------------------------------------
+    # DATABASE UPDATE
+    # ---------------------------------------------------------
+    update = {
+        "shiprocket": data,
+        "shiprocket_order_id": shiprocket_order_id,
+        "shipment_id": shipment_id,
+        "awb": awb,
+        "courier": courier,
+        "tracking_url": tracking_url,
+
+        "shiprocket_status": (
+            "ready_to_ship"
+            if shipment_id
+            else "created"
+        ),
+
+        "shiprocket_created_at": shiprocket_created_at,
+        "shiprocket_error": None,
+        "shiprocket_create_lock": False,
+        "updated_at": shiprocket_created_at,
+    }
+
+    # ---------------------------------------------------------
+    # CUSTOMER ORDER STATUS
+    # ---------------------------------------------------------
+    #
+    # Shiprocket failure is NEVER the customer's order status.
+    #
+    # If shipment creation succeeds and the order was already
+    # packed/processing/confirmed, move it to ready_to_ship.
+    #
+    if (
+        shipment_id
+        and o.get("status") in {
+            "packed",
+            "processing",
+            "confirmed",
+        }
+    ):
+        update["status"] = "ready_to_ship"
+
+        update["status_history"] = (
+            o.get("status_history", [])
+            + [
+                {
+                    "status": "ready_to_ship",
+                    "at": shiprocket_created_at,
+                    "source": "shiprocket_created",
+                }
+            ]
+        )
+
+    db.orders.update_one(
+        {"_id": o["_id"]},
+        {"$set": update}
+    )
+
+    latest = (
+        db.orders.find_one({"_id": o["_id"]})
+        or o
+    )
+
+    return {
+        "ok": True,
+        "message": "Shiprocket shipment created successfully",
+        "shiprocket_order_id": shiprocket_order_id,
+        "shipment_id": shipment_id,
+        "awb": awb,
+        "courier": courier,
+        "tracking_url": tracking_url,
+        "shiprocket_status": update["shiprocket_status"],
+        "order_status": latest.get("status"),
+        "order": clean_doc(latest),
+        "shiprocket_response": data,
+    }
+
+
+def mark_shiprocket_failure(
+    oid_obj,
+    error_text,
+):
+    """
+    Save Shiprocket failure separately from the customer's order status.
+    """
+    timestamp = now()
+
+    db.orders.update_one(
+        {"_id": oid_obj},
+        {
+            "$set": {
+                "shiprocket_status": "failed",
+                "shiprocket_error": str(error_text)[:4000],
+                "shiprocket_create_lock": False,
+                "shiprocket_last_attempt_at": timestamp,
+                "updated_at": timestamp,
+            }
+        },
+    )
+
+
+@app.post("/api/admin/orders/{oid}/shiprocket")
+def shiprocket_create(
+    oid: str,
+    u=Depends(admin_user),
+):
+    """
+    MANUAL ADMIN ACTION ONLY.
+
+    Customer checkout, Razorpay verification, and Razorpay webhook
+    do not create Shiprocket shipments automatically.
+    """
+    try:
+        oid_obj = __import__("bson").ObjectId(oid)
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid order ID"
+        )
+
+    order = db.orders.find_one(
+        {"_id": oid_obj}
+    )
+
+    if not order:
+        raise HTTPException(
+            status_code=404,
+            detail="Order not found"
+        )
+
+    # ---------------------------------------------------------
+    # DO NOT CREATE SHIPROCKET FOR FAILED/CANCELLED ORDERS
+    # ---------------------------------------------------------
+    order_status = str(
+        order.get("status", "")
+    ).lower()
+
+    if order_status in {
+        "cancelled",
+        "payment_failed",
+    }:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Cannot create Shiprocket shipment for an "
+                f"{order_status.replace('_', ' ')} order"
+            )
+        )
+
+    # ---------------------------------------------------------
+    # ALREADY CREATED
+    # ---------------------------------------------------------
+    if (
+        order.get("shiprocket_order_id")
+        or order.get("shipment_id")
+    ):
+        return {
+            "ok": True,
+            "already_created": True,
+            "message": "Shiprocket shipment already exists",
+            "shiprocket_order_id": order.get(
+                "shiprocket_order_id"
+            ),
+            "shipment_id": order.get(
+                "shipment_id"
+            ),
+            "awb": order.get("awb"),
+            "courier": order.get("courier"),
+            "tracking_url": order.get("tracking_url"),
+            "shiprocket_status": order.get(
+                "shiprocket_status"
+            ),
+            "order_status": order.get(
+                "status"
+            ),
+            "order": clean_doc(order),
+        }
+
+    # ---------------------------------------------------------
+    # ATOMIC ADMIN CREATION LOCK
+    # ---------------------------------------------------------
+    claimed = db.orders.find_one_and_update(
+        {
+            "_id": oid_obj,
+
+            # Still not created.
+            "shiprocket_order_id": {
+                "$exists": False
+            },
+
+            "shipment_id": {
+                "$exists": False
+            },
+
+            # Another Admin click is not already creating it.
+            "shiprocket_create_lock": {
+                "$ne": True
+            },
+        },
+        {
+            "$set": {
+                "shiprocket_create_lock": True,
+                "shiprocket_create_started_at": now(),
+            }
+        },
+        return_document=__import__(
+            "pymongo"
+        ).ReturnDocument.AFTER,
+    )
+
+    if not claimed:
+        latest = (
+            db.orders.find_one({"_id": oid_obj})
+            or order
+        )
+
+        if (
+            latest.get("shiprocket_order_id")
+            or latest.get("shipment_id")
+        ):
+            return {
+                "ok": True,
+                "already_created": True,
+                "message": "Shiprocket shipment already exists",
+                "shiprocket_order_id": latest.get(
+                    "shiprocket_order_id"
+                ),
+                "shipment_id": latest.get(
+                    "shipment_id"
+                ),
+                "awb": latest.get("awb"),
+                "courier": latest.get("courier"),
+                "tracking_url": latest.get(
+                    "tracking_url"
+                ),
+                "shiprocket_status": latest.get(
+                    "shiprocket_status"
+                ),
+                "order_status": latest.get(
+                    "status"
+                ),
+                "order": clean_doc(latest),
+            }
+
+        return {
+            "ok": False,
+            "in_progress": True,
+            "message": (
+                "Shiprocket shipment creation is already "
+                "in progress for this order."
+            ),
+        }
+
+    # ---------------------------------------------------------
+    # CREATE
+    # ---------------------------------------------------------
+    try:
+        latest = (
+            db.orders.find_one({"_id": oid_obj})
+            or claimed
+        )
+
+        result = shiprocket_create_for_order(
+            latest
+        )
+
+        return result
+
+    except HTTPException as exc:
+        detail = str(
+            getattr(exc, "detail", exc)
+        )
+
+        mark_shiprocket_failure(
+            oid_obj,
+            detail,
+        )
+
+        # Keep the real HTTP status for local validation/config
+        # errors, but convert external Shiprocket failures to 502.
+        raise HTTPException(
+            status_code=(
+                exc.status_code
+                if exc.status_code >= 500
+                else exc.status_code
+            ),
+            detail=detail,
+        )
+
+    except requests.HTTPError as exc:
+        response = getattr(
+            exc,
+            "response",
+            None,
+        )
+
+        upstream_status = (
+            response.status_code
+            if response is not None
+            else None
+        )
+
+        upstream_body = ""
+
+        if response is not None:
+            upstream_body = (
+                response.text[:2000]
+            )
+
+        detail = (
+            f"Shiprocket HTTP {upstream_status}: "
+            f"{upstream_body}"
+            if upstream_status
+            else str(exc)
+        )
+
+        mark_shiprocket_failure(
+            oid_obj,
+            detail,
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail=detail,
+        )
+
+    except Exception as exc:
+        detail = (
+            f"{type(exc).__name__}: {exc}"
+        )
+
+        print(
+            "[SHIPROCKET] unexpected create error: "
+            f"{detail}"
+        )
+
+        mark_shiprocket_failure(
+            oid_obj,
+            detail,
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Shiprocket shipment creation failed: "
+                + detail
+            ),
+        )
+
+
+# =========================================================
+# SHIPROCKET - ASSIGN COURIER / AWB
+# =========================================================
+
+class ShiprocketAssignIn(BaseModel):
+    courier_id: Optional[int] = None
+
+
+@app.post("/api/admin/orders/{oid}/shiprocket/assign")
+def shiprocket_assign(
+    oid: str,
+    x: ShiprocketAssignIn,
+    u=Depends(admin_user)
+):
+    try:
+        order_id = __import__("bson").ObjectId(oid)
+    except Exception:
+        raise HTTPException(400, "Invalid order ID")
+
+    o = db.orders.find_one({"_id": order_id})
+
+    if not o:
+        raise HTTPException(404, "Order not found")
+
+    shipment_id = o.get("shipment_id")
+
+    if not shipment_id:
+        raise HTTPException(
+            400,
+            "Shiprocket shipment has not been created yet"
+        )
+
+    try:
+        tok = shiprocket_token()
+
+        payload = {
+            "shipment_id": int(shipment_id)
+        }
+
+        # If admin selected a specific courier,
+        # send the courier ID to Shiprocket.
+        if x.courier_id is not None:
+            payload["courier_id"] = int(x.courier_id)
+
+        rr = requests.post(
+            "https://apiv2.shiprocket.in/v1/external/courier/assign/awb",
+            headers={
+                "Authorization": f"Bearer {tok}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=30,
+        )
+
+        rr.raise_for_status()
+
+        data = rr.json()
+
+        # Shiprocket may return the AWB in different places.
+        awb = (
+            data.get("awb_code")
+            or data.get("awb")
+            or data.get("response", {}).get("data", {}).get("awb_code")
+        )
+
+        courier = (
+            data.get("courier_name")
+            or data.get("courier")
+            or data.get("response", {}).get("data", {}).get("courier_name")
+        )
+
+        tracking_url = (
+            data.get("tracking_url")
+            or (
+                f"https://shiprocket.co/tracking/{awb}"
+                if awb
+                else None
+            )
+        )
+
+        update = {
+            "shiprocket_assign_response": data,
+            "updated_at": now(),
+        }
+
+        if awb:
+            update["awb"] = awb
+
+        if courier:
+            update["courier"] = courier
+
+        if tracking_url:
+            update["tracking_url"] = tracking_url
+
+        update["shiprocket_status"] = "awb_assigned"
+
+        db.orders.update_one(
+            {"_id": order_id},
+            {
+                "$set": update,
+                "$push": {
+                    "status_history": {
+                        "status": "awb_assigned",
+                        "at": now(),
+                        "source": "shiprocket_assign",
+                    }
+                },
+            },
+        )
+
+        latest = db.orders.find_one(
+            {"_id": order_id}
+        )
+
+        # Notify customer if AWB was actually assigned.
+        if awb:
+            send_email(
+                latest,
+                "shipment_awb_assigned"
+            )
+
+            send_order_status_whatsapp(
+                latest,
+                "shipped"
+            )
+
+        return {
+            "ok": True,
+            "awb": awb,
+            "courier": courier,
+            "tracking_url": tracking_url,
+            "shipment_id": shipment_id,
+            "shiprocket_status": "awb_assigned",
+            "order": clean_doc(latest),
+            "shiprocket_response": data,
+        }
+
+    except requests.HTTPError as e:
+        detail = ""
+
+        try:
+            detail = e.response.text
+        except Exception:
+            pass
+
+        raise HTTPException(
+            502,
+            f"Shiprocket AWB assignment failed: "
+            f"{detail or str(e)}"
+        )
+
+    except Exception as e:
+        raise HTTPException(
+            502,
+            f"Shiprocket AWB assignment error: {e}"
+        )
+
+
+@app.post("/api/admin/orders/{oid}/shiprocket/refresh")
+def shiprocket_refresh(
+    oid: str,
+    u=Depends(admin_user)
+):
+    try:
+        oid_obj = __import__("bson").ObjectId(oid)
+    except Exception:
+        raise HTTPException(
+            400,
+            "Invalid order ID"
+        )
+
+    o = db.orders.find_one(
+        {"_id": oid_obj}
+    )
+
+    if not o:
+        raise HTTPException(
+            404,
+            "Order not found"
+        )
+
+    awb = o.get("awb")
+
+    if not awb:
+        return {
+            "ok": True,
+            "message": "No AWB assigned yet",
+            "order": clean_doc(o),
+        }
+
+    try:
+        tok = shiprocket_token()
+
+        rr = requests.get(
+            f"https://apiv2.shiprocket.in/v1/external/courier/track/awb/{awb}",
+            headers={
+                "Authorization": f"Bearer {tok}"
+            },
+            timeout=20,
+        )
+
+        rr.raise_for_status()
+
+        data = rr.json()
+
+        db.orders.update_one(
+            {"_id": o["_id"]},
+            {
+                "$set": {
+                    "shiprocket_tracking": data,
+                    "updated_at": now(),
+                }
+            }
+        )
+
+        return data
+
+    except Exception as e:
+        raise HTTPException(
+            502,
+            f"Shiprocket tracking error: {e}"
+        )
+
+
+@app.post("/api/admin/orders/{oid}/shiprocket/cancel")
+def shiprocket_cancel(
+    oid: str,
+    u=Depends(admin_user)
+):
+    try:
+        oid_obj = __import__("bson").ObjectId(oid)
+    except Exception:
+        raise HTTPException(
+            400,
+            "Invalid order ID"
+        )
+
+    o = db.orders.find_one(
+        {"_id": oid_obj}
+    )
+
+    if not o:
+        raise HTTPException(
+            404,
+            "Order not found"
+        )
+
+    shipment_id = o.get("shipment_id")
+
+    if not shipment_id:
+        raise HTTPException(
+            400,
+            "No Shiprocket shipment"
+        )
+
+    try:
+        tok = shiprocket_token()
+
+        rr = requests.post(
+            "https://apiv2.shiprocket.in/v1/external/orders/cancel/shipment",
+            headers={
+                "Authorization": f"Bearer {tok}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "ids": [shipment_id]
+            },
+            timeout=20,
+        )
+
+        rr.raise_for_status()
+
+        data = rr.json()
+
+        db.orders.update_one(
+            {"_id": o["_id"]},
+            {
+                "$set": {
+                    "shiprocket_status": "cancelled",
+                    "status": "cancelled",
+                    "updated_at": now(),
+                },
+                "$push": {
+                    "status_history": {
+                        "status": "cancelled",
+                        "at": now(),
+                        "source": "shiprocket",
+                    }
+                },
+            }
+        )
+
+        return data
+
+    except Exception as e:
+        raise HTTPException(
+            502,
+            f"Shiprocket cancel error: {e}"
+        )
+
+
+# ---------- SHIPROCKET WEBHOOK ----------
+
+@app.post("/api/webhooks/shiprocket")
+@app.post("/api/webhooks/tracking")
+async def shiprocket_webhook(
+    request: Request,
+    x_shiprocket_token: Optional[str] = Header(None),
+    x_api_key: Optional[str] = Header(None),
+):
+    expected = os.getenv(
+        "SHIPROCKET_WEBHOOK_TOKEN",
+        ""
+    )
+
+    # Your existing .env token is used here.
+    if expected:
+        received = x_api_key or x_shiprocket_token or ""
+
+        if not hmac.compare_digest(
+            received,
+            expected
+        ):
+            raise HTTPException(
+                401,
+                "Invalid webhook token"
+            )
+
+    try:
+        data = await request.json()
+    except Exception:
+        raise HTTPException(
+            400,
+            "Invalid Shiprocket webhook JSON"
+        )
+
+    # Shiprocket payloads can expose identifiers
+    # under different fields, so try all useful ones.
+    order_no = (
+        data.get("order_id")
+        or data.get("order_number")
+        or data.get("channel_order_id")
+    )
+
+    shipment_id = (
+        data.get("shipment_id")
+        or data.get("shiprocket_shipment_id")
+    )
+
+    awb = (
+        data.get("awb")
+        or data.get("awb_code")
+        or data.get("awb_number")
+    )
+
+    status_raw = (
+        data.get("current_status")
+        or data.get("status")
+        or data.get("shipment_status")
+        or ""
+    )
+
+    status = str(
+        status_raw
+    ).strip().lower().replace(
+        " ",
+        "_"
+    )
+
+    # Normalize common Shiprocket statuses.
+    mapping = {
+        "new": "pending",
+        "invoiced": "ready_to_ship",
+        "ready_to_ship": "ready_to_ship",
+        "pickup_scheduled": "ready_to_ship",
+        "pickup_generated": "ready_to_ship",
+        "pickup_queued": "ready_to_ship",
+        "picked_up": "shipped",
+        "shipped": "shipped",
+        "in_transit": "in_transit",
+        "out_for_delivery": "out_for_delivery",
+        "delivered": "delivered",
+        "cancelled": "cancelled",
+        "canceled": "cancelled",
+        "rto_delivered": "returned",
+    }
+
+    status = mapping.get(
+        status,
+        status
+    )
+
+    # Find MongoDB order.
+    o = None
+
+    if order_no:
+        o = db.orders.find_one(
+            {
+                "$or": [
+                    {"order_number": order_no},
+                    {"shiprocket_order_id": order_no},
+                ]
+            }
+        )
+
+    if not o and shipment_id:
+        o = db.orders.find_one(
+            {
+                "shipment_id": shipment_id
+            }
+        )
+
+    if not o and awb:
+        o = db.orders.find_one(
+            {
+                "awb": awb
+            }
+        )
+
+    if not o:
+        # Do not fail Shiprocket webhook delivery
+        # just because an order could not be matched.
+        return {
+            "ok": True,
+            "matched": False,
+        }
+
+    courier = (
+        data.get("courier_name")
+        or data.get("courier")
+        or o.get("courier")
+    )
+
+    tracking_url = (
+        data.get("tracking_url")
+        or o.get("tracking_url")
+    )
+
+    if not tracking_url and awb:
+        tracking_url = (
+            f"https://shiprocket.co/tracking/{awb}"
+        )
+
+    set_data = {
+        "updated_at": now(),
+    }
+
+    if shipment_id:
+        set_data["shipment_id"] = shipment_id
+
+    if awb:
+        set_data["awb"] = awb
+
+    if courier:
+        set_data["courier"] = courier
+
+    if tracking_url:
+        set_data["tracking_url"] = tracking_url
+
+    if status:
+        set_data["shiprocket_status"] = status
+
+        if status in STATUS:
+            set_data["status"] = status
+
+    # Store the complete webhook payload.
+    set_data["shiprocket_last_webhook"] = data
+
+    history_entry = {
+        "status": status or "updated",
+        "at": now(),
+        "source": "shiprocket_webhook",
+    }
+
+    # Prevent duplicate status-history entries.
+    duplicate_history = False
+
+    if status:
+        last_history = (
+            o.get("status_history") or []
+        )
+
+        if last_history:
+            last = last_history[-1]
+
+            if (
+                last.get("status") == status
+                and last.get("source") == "shiprocket_webhook"
+            ):
+                duplicate_history = True
+
+    update_operation = {
+        "$set": set_data
+    }
+
+    if not duplicate_history:
+        update_operation["$push"] = {
+            "status_history": history_entry
+        }
+
+    db.orders.update_one(
+        {"_id": o["_id"]},
+        update_operation
+    )
+
+    # Reload the latest order.
+    o = db.orders.find_one(
+        {"_id": o["_id"]}
+    )
+
+    # Notify customer after a meaningful shipment update.
+    if status:
+        try:
+            send_email(
+                o,
+                f"shipment_{status}"
+            )
+        except Exception:
+            pass
+
+        try:
+            send_order_status_whatsapp(o, status)
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "matched": True,
+        "order_id": str(o["_id"]),
+        "order_number": o.get("order_number"),
+        "status": status,
+        "awb": o.get("awb"),
+        "courier": o.get("courier"),
+        "tracking_url": o.get("tracking_url"),
+    }
+# ---------- CONTACT / INVOICE ----------
+@app.post("/api/contact")
+def contact(x:ContactIn):
+    name = x.name.strip()
+    email = str(x.email).strip().lower()
+    phone = str(x.phone or "").strip()
+    message = x.message.strip()
+    if len(name) < 2:
+        raise HTTPException(400, "Please enter a valid name")
+    if not message:
+        raise HTTPException(400, "Please enter your message")
+    if phone and not re.fullmatch(r"[6-9]\d{9}", re.sub(r"\D", "", phone)):
+        raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
+    d = {"name": name, "email": email, "phone": phone, "message": message, "created_at": now()}
+    result = db.contacts.insert_one(d)
+    try:
+        admin_body = f"New website contact message received.\n\nName: {name}\nEmail: {email}\nPhone: {phone or 'Not provided'}\n\nMessage:\n{message}"
+        send_notification_email(BRAND_EMAIL, f"Amma Home Foods — New Contact Message from {name}", "New contact message", admin_body)
+        send_account_whatsapp(BRAND_PHONES.split("|")[0].strip(), f"AMMA HOME FOODS\n\nNEW CONTACT MESSAGE\n\nName: {name}\nEmail: {email}\nPhone: {phone or 'Not provided'}\n\nMessage:\n{message}")
+        send_notification_email(email, "Amma Home Foods — Message Received", "Message sent successfully", f"Hello {name},\n\nThank you for contacting Amma Home Foods. We have received your message successfully and our team will get back to you soon.")
+    except Exception as exc:
+        print("CONTACT NOTIFICATION ERROR:", str(exc))
+    return {"ok": True, "message": "Message sent successfully.", "id": str(result.inserted_id)}
+@app.get("/api/admin/contacts")
+def admin_contacts(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.contacts.find({}).sort("created_at",DESCENDING)]
+@app.get("/api/orders/{oid}/invoice")
+def invoice(oid:str,u=Depends(auth)):
+    try:o=db.orders.find_one({"_id":__import__("bson").ObjectId(oid),"user_id":u["_id"]})
+    except:o=None
+    if not o: raise HTTPException(404,"Order not found")
+    data=invoice_pdf(o); return StreamingResponse(io.BytesIO(data),media_type="application/pdf",headers={"Content-Disposition":f"attachment; filename={o['order_number']}.pdf"})
+@app.get("/api/admin/orders/{oid}/invoice")
+def admin_invoice(oid:str,u=Depends(admin_user)):
+    try:o=db.orders.find_one({"_id":__import__("bson").ObjectId(oid)})
+    except:o=None
+    if not o: raise HTTPException(404,"Order not found")
+    return StreamingResponse(io.BytesIO(invoice_pdf(o)),media_type="application/pdf",headers={"Content-Disposition":f"attachment; filename={o['order_number']}.pdf"})
+def razorpay_cleanup_loop():
+    while True:
+        try:
+            if db is not None:
+                expire_abandoned_razorpay_orders()
+        except Exception as e:
+            print("Razorpay cleanup error:", e)
+
+        time.sleep(300)  # 5 minutes
+@app.on_event("startup")
+def startup():
+    if db is None:
+        return
+    db.users.create_index([("email",ASCENDING)],unique=True)
+    db.products.create_index([("category",ASCENDING),("is_active",ASCENDING)])
+    db.orders.create_index([("order_number",ASCENDING)],unique=True)
+    db.orders.create_index([("user_id",ASCENDING),("created_at",DESCENDING)])
+    db.orders.create_index([("status",ASCENDING),("created_at",DESCENDING)])
+    db.orders.create_index([("payment_status",ASCENDING),("created_at",DESCENDING)])
+    db.orders.create_index([("awb",ASCENDING)])
+    db.notification_jobs.create_index([("status",ASCENDING),("next_attempt_at",ASCENDING)])
+    db.notification_jobs.create_index([("dedupe_key",ASCENDING)], unique=True, sparse=True)
+    db.security_events.create_index([("created_at",DESCENDING)])
+    db.security_alert_dedup.create_index([("sent_at",DESCENDING)])
+    db.rate_limits.create_index([("reset_at",ASCENDING)], expireAfterSeconds=3600)
+    campaign_seed()
+    ae=os.getenv("ADMIN_EMAIL","").lower(); ap=os.getenv("ADMIN_PASSWORD","")
+    if ae and ap and not db.users.find_one({"email":ae}):
+        db.users.insert_one({"name":"Amma Home Foods Admin","email":ae,"phone":"","password_hash":pwd.hash(ap),"role":"admin","created_at":now(),"last_login":None})
+    threading.Thread(target=razorpay_cleanup_loop, daemon=True).start()
+    threading.Thread(target=notification_worker_loop, daemon=True).start()
+app.mount("/uploads", __import__("fastapi").applications.FastAPI().router) if False else None
+# Static files are mounted below after app construction.
+from fastapi.staticfiles import StaticFiles
+# Legacy local uploads remain available for old files.
+# New product images are stored in Cloudinary.
+if UPLOAD_DIR.exists():
+    app.mount("/uploads",StaticFiles(directory=str(UPLOAD_DIR)),name="uploads")
+
+
+
+# ---------- ADVANCED MARKETING / CAMPAIGNS ----------
+class CampaignIn(BaseModel):
+    name:str
+    event:str=""
+    event_slug:str="festival"
+    start_at:Optional[str]=None
+    end_at:Optional[str]=None
+    priority:int=50
+    approval_status:str="draft"
+    announcement:str=""
+    eyebrow:str=""
+    hero_title:str=""
+    hero_subtitle:str=""
+    offer_text:str=""
+    hero_image:str=""
+    cta_text:str="Shop Festival Specials"
+    cta_link:str="/pickles"
+    featured_category:str=""
+    show_countdown:bool=True
+    show_announcement:bool=True
+    theme:str="festival"
+    sections:list[str]=["announcement","hero","countdown","offer","products","contact"]
+
+class CampaignEventIn(BaseModel):
+    type:str
+
+class CouponIn(BaseModel):
+    code:str
+    discount_type:str="percent"
+    discount_value:float
+    min_subtotal:float=0
+    max_discount:Optional[float]=None
+    max_uses:int=1
+    active:bool=True
+    starts_at:Optional[str]=None
+    ends_at:Optional[str]=None
+
+class AICampaignIn(BaseModel):
+    event:str
+    offer:str=""
+    products:str=""
+    tone:str="premium, warm, festive"
+
+class BroadcastIn(BaseModel):
+    campaign_id:str
+    channel:str
+
+FESTIVALS_2026=[
+ {"name":"Vinayaka Chavithi 2026","event":"Vinayaka Chavithi","event_slug":"ganesh","date":"2026-09-14","start":"2026-09-07T00:00:00+05:30","end":"2026-09-14T23:59:59+05:30","priority":80,"category":"Pindi Vantalu","theme":"ganesh"},
+ {"name":"Saddula Bathukamma 2026","event":"Saddula Bathukamma","event_slug":"bathukamma","date":"2026-10-18","start":"2026-10-11T00:00:00+05:30","end":"2026-10-18T23:59:59+05:30","priority":90,"category":"Pindi Vantalu","theme":"bathukamma"},
+ {"name":"Vijaya Dasami 2026","event":"Vijaya Dasami / Dasara","event_slug":"dasara","date":"2026-10-20","start":"2026-10-13T00:00:00+05:30","end":"2026-10-20T23:59:59+05:30","priority":100,"category":"Pickles","theme":"dasara"},
+ {"name":"Deepavali 2026","event":"Deepavali / Diwali","event_slug":"diwali","date":"2026-11-08","start":"2026-11-01T00:00:00+05:30","end":"2026-11-08T23:59:59+05:30","priority":100,"category":"Pindi Vantalu","theme":"diwali"},
+ {"name":"Kartika Purnima 2026","event":"Kartika Purnima","event_slug":"kartika","date":"2026-11-23","start":"2026-11-16T00:00:00+05:30","end":"2026-11-23T23:59:59+05:30","priority":80,"category":"Pickles","theme":"kartika"},
+ {"name":"Christmas 2026","event":"Christmas","event_slug":"christmas","date":"2026-12-25","start":"2026-12-17T00:00:00+05:30","end":"2026-12-25T23:59:59+05:30","priority":100,"category":"Pindi Vantalu","theme":"christmas"},
+]
+
+def campaign_seed():
+    for f in FESTIVALS_2026:
+        if not db.campaigns.find_one({"event_slug":f["event_slug"],"start_at":f["start"]}):
+            db.campaigns.insert_one({
+                **f,"start_at":f["start"],"end_at":f["end"],"approval_status":"approved",
+                "announcement":f"Celebrate {f['event']} with Amma Home Foods",
+                "eyebrow":f["event"].upper(),
+                "hero_title":f"{f['event']} Specials",
+                "hero_subtitle":"Authentic homemade flavours, made for your celebrations.",
+                "offer_text":"Festive specials available for a limited time",
+                "cta_text":"Shop Festival Specials","cta_link":"/"+("pindi-vantalu" if f["category"]=="Pindi Vantalu" else "pickles"),
+                "featured_category":f["category"],"show_countdown":True,"show_announcement":True,
+                "theme":f["theme"],"sections":["announcement","hero","countdown","offer","products","contact"],
+                "created_at":now(),"updated_at":now()
+            })
+    db.campaigns.create_index([("approval_status",ASCENDING),("start_at",ASCENDING),("end_at",ASCENDING),("priority",DESCENDING)])
+    db.campaign_events.create_index([("campaign_id",ASCENDING),("type",ASCENDING)])
+    db.coupons.create_index([("code",ASCENDING)],unique=True)
+
+@app.get("/api/campaigns/active")
+def active_campaign():
+    t=now().isoformat()
+    c=db.campaigns.find_one({"approval_status":"approved","start_at":{"$lte":t},"end_at":{"$gte":t}},sort=[("priority",DESCENDING),("start_at",DESCENDING)])
+    return clean_doc(c) if c else None
+
+@app.get("/api/admin/campaigns")
+def admin_campaigns(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.campaigns.find({}).sort([("start_at",ASCENDING),("priority",DESCENDING)])]
+
+@app.post("/api/admin/campaigns")
+def admin_campaign_create(x:CampaignIn,u=Depends(admin_user)):
+    d=x.model_dump(); d["created_at"]=now(); d["updated_at"]=now()
+    if d["approval_status"]=="approved": d["approved_at"]=now(); d["approved_by"]=u["_id"]
+    r=db.campaigns.insert_one(d); d["_id"]=r.inserted_id; return clean_doc(d)
+
+@app.put("/api/admin/campaigns/{cid}")
+def admin_campaign_update(cid:str,x:CampaignIn,u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oidv=ObjectId(cid)
+    except: raise HTTPException(400,"Invalid campaign")
+    d=x.model_dump(); d["updated_at"]=now()
+    if d["approval_status"]=="approved": d["approved_at"]=now(); d["approved_by"]=u["_id"]
+    r=db.campaigns.find_one_and_update({"_id":oidv},{"$set":d},return_document=__import__("pymongo").ReturnDocument.AFTER)
+    if not r: raise HTTPException(404,"Campaign not found")
+    return clean_doc(r)
+
+@app.post("/api/admin/campaigns/{cid}/approve")
+def admin_campaign_approve(cid:str,u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oidv=ObjectId(cid)
+    except: raise HTTPException(400,"Invalid campaign")
+    r=db.campaigns.find_one_and_update({"_id":oidv},{"$set":{"approval_status":"approved","approved_at":now(),"approved_by":u["_id"],"updated_at":now()}},return_document=__import__("pymongo").ReturnDocument.AFTER)
+    if not r: raise HTTPException(404,"Campaign not found")
+    return clean_doc(r)
+
+@app.delete("/api/admin/campaigns/{cid}")
+def admin_campaign_delete(cid:str,u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oidv=ObjectId(cid)
+    except: raise HTTPException(400,"Invalid campaign")
+    r=db.campaigns.delete_one({"_id":oidv})
+    if not r.deleted_count: raise HTTPException(404,"Campaign not found")
+    return {"ok":True}
+
+@app.post("/api/campaigns/{cid}/event")
+def campaign_event(cid:str,x:CampaignEventIn):
+    allowed={"view","cta_click","contact_click","product_click"}
+    if x.type not in allowed: raise HTTPException(400,"Invalid event")
+    db.campaign_events.insert_one({"campaign_id":cid,"type":x.type,"created_at":now()})
+    return {"ok":True}
+
+@app.get("/api/admin/campaign-analytics")
+def campaign_analytics(u=Depends(admin_user)):
+    pipeline=[{"$group":{"_id":{"campaign_id":"$campaign_id","type":"$type"},"count":{"$sum":1}}}]
+    out={}
+    for x in db.campaign_events.aggregate(pipeline):
+        cid=x["_id"]["campaign_id"]; typ=x["_id"]["type"]; out.setdefault(cid,{"_id":cid})[{"view":"views","cta_click":"cta_clicks","contact_click":"contact_clicks","product_click":"product_clicks"}.get(typ,typ)]=x["count"]
+    return list(out.values())
+
+@app.post("/api/admin/campaigns/media")
+async def campaign_media(file:UploadFile=File(...),u=Depends(admin_user)):
+    if not file.content_type or not file.content_type.startswith("image/"): raise HTTPException(400,"Image files only")
+    data=await file.read()
+    if len(data)>8*1024*1024: raise HTTPException(413,"Image must be 8MB or smaller")
+    try:
+        result=cloudinary.uploader.upload(data,folder="amma-home-foods/campaigns",resource_type="image")
+        return {"ok":True,"url":result.get("secure_url"),"public_id":result.get("public_id")}
+    except Exception as e:
+        raise HTTPException(503,f"Campaign media upload failed: {e}")
+
+@app.post("/api/admin/marketing/ai-generate")
+def ai_generate(x:AICampaignIn,u=Depends(admin_user)):
+    key=os.getenv("AI_API_KEY","").strip()
+    if not key: raise HTTPException(503,"AI is not configured. Add AI_API_KEY, AI_BASE_URL and AI_MODEL to backend/.env.")
+    base=os.getenv("AI_BASE_URL","https://api.openai.com/v1").rstrip("/")
+    model=os.getenv("AI_MODEL","gpt-4.1-mini")
+    prompt=f"""Create a premium ecommerce festival campaign for Amma Home Foods, a Telangana homemade pickles and Pindi Vantalu brand. Event: {x.event}. Offer: {x.offer}. Products: {x.products}. Tone: {x.tone}. Return ONLY valid JSON with keys event,event_slug,theme,eyebrow,hero_title,hero_subtitle,announcement,offer_text,cta_text,cta_link,featured_category,show_countdown,show_announcement,sections. Do not invent a discount beyond the supplied offer."""
+    try:
+        rr=requests.post(f"{base}/chat/completions",headers={"Authorization":f"Bearer {key}","Content-Type":"application/json"},json={"model":model,"messages":[{"role":"system","content":"You are a senior ecommerce campaign copywriter. Output strict JSON."},{"role":"user","content":prompt}],"temperature":0.7},timeout=45)
+        rr.raise_for_status(); content=rr.json()["choices"][0]["message"]["content"].strip()
+        content=re.sub(r"^```(?:json)?|```$","",content).strip()
+        data=json.loads(content)
+        data.update({"name":f"{x.event} Campaign","approval_status":"draft","priority":80})
+        return data
+    except Exception as e: raise HTTPException(502,f"AI generation failed: {e}")
+
+@app.post("/api/admin/coupons")
+def create_coupon(x:CouponIn,u=Depends(admin_user)):
+    code=x.code.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9_-]{3,32}",code): raise HTTPException(400,"Invalid coupon code")
+    if x.discount_type not in {"percent","fixed"}: raise HTTPException(400,"Invalid discount type")
+    if x.discount_type=="percent" and not 0<x.discount_value<=100: raise HTTPException(400,"Percent must be 1-100")
+    d=x.model_dump(); d["code"]=code; d["created_at"]=now(); d["updated_at"]=now()
+    try: r=db.coupons.insert_one(d)
+    except Exception: raise HTTPException(409,"Coupon code already exists")
+    return {"ok":True,"id":str(r.inserted_id),"code":code}
+
+@app.get("/api/coupons/validate")
+def validate_coupon(code:str,subtotal:float):
+    c=db.coupons.find_one({"code":code.strip().upper(),"active":True})
+    if not c: raise HTTPException(404,"Coupon not found or inactive")
+    t=now()
+    if c.get("starts_at") and str(c["starts_at"])>t.isoformat(): raise HTTPException(400,"Coupon is not active yet")
+    if c.get("ends_at") and str(c["ends_at"])<t.isoformat(): raise HTTPException(400,"Coupon has expired")
+    if subtotal<float(c.get("min_subtotal",0)): raise HTTPException(400,f"Minimum order value is ₹{c.get('min_subtotal',0):.0f}")
+    used=int(c.get("used_count",0))
+    if used>=int(c.get("max_uses",1)): raise HTTPException(400,"Coupon usage limit reached")
+    discount=subtotal*float(c["discount_value"])/100 if c["discount_type"]=="percent" else float(c["discount_value"])
+    if c.get("max_discount") is not None: discount=min(discount,float(c["max_discount"]))
+    discount=min(discount,subtotal)
+    return {"valid":True,"code":c["code"],"discount":round(discount,2),"subtotal":subtotal}
+
+@app.post("/api/admin/campaigns/broadcast")
+def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
+    c=db.campaigns.find_one({"_id":__import__("bson").ObjectId(x.campaign_id)})
+    if not c: raise HTTPException(404,"Campaign not found")
+    if x.channel not in {"whatsapp","email","instagram","push"}: raise HTTPException(400,"Unsupported channel")
+    if c.get("approval_status")!="approved": raise HTTPException(400,"Approve the campaign before broadcasting")
+    subject=f"{c.get('event') or c.get('name')} — Amma Home Foods"
+    text=f"{c.get('announcement') or c.get('hero_title')}\n\n{c.get('hero_subtitle','')}\n\n{c.get('offer_text','')}\n\n{c.get('cta_link','https://ammahomepickles.in/')}"
+    sent=0; failed=0
+    if x.channel=="email":
+        recipients=list(db.users.find({"role":"customer","marketing_opt_in":True},{"email":1}))
+        for r in recipients:
+            try:
+                send_resend_email(r.get("email",""),subject,f"<h2>{c.get('hero_title','Festival Specials')}</h2><p>{c.get('hero_subtitle','')}</p><p><strong>{c.get('offer_text','')}</strong></p><p><a href='{c.get('cta_link','https://ammahomepickles.in/')}'>{c.get('cta_text','Shop now')}</a></p>")
+                sent+=1
+            except Exception: failed+=1
+    elif x.channel=="whatsapp":
+        recipients=list(db.users.find({"role":"customer","marketing_opt_in":True,"phone":{"$exists":True}},{"phone":1}))
+        for r in recipients:
+            try:
+                if send_account_whatsapp(str(r.get("phone","")),text): sent+=1
+                else: failed+=1
+            except Exception: failed+=1
+    elif x.channel=="instagram":
+        token=os.getenv("INSTAGRAM_PAGE_ACCESS_TOKEN","").strip()
+        image=c.get("hero_image","").strip()
+        if not token or not image:
+            raise HTTPException(503,"Instagram publishing requires INSTAGRAM_PAGE_ACCESS_TOKEN and a public campaign hero_image")
+        account_id=os.getenv("INSTAGRAM_BUSINESS_ACCOUNT_ID","").strip()
+        if not account_id: raise HTTPException(503,"INSTAGRAM_BUSINESS_ACCOUNT_ID is missing")
+        try:
+            rr=requests.post(f"https://graph.facebook.com/v20.0/{account_id}/media",params={"image_url":image,"caption":text,"access_token":token},timeout=30)
+            rr.raise_for_status(); creation=rr.json()["id"]
+            rr=requests.post(f"https://graph.facebook.com/v20.0/{account_id}/media_publish",params={"creation_id":creation,"access_token":token},timeout=30)
+            rr.raise_for_status(); sent=1
+        except Exception as e: raise HTTPException(502,f"Instagram publish failed: {e}")
+    else:
+        # Push delivery is enabled when pywebpush/VAPID settings are installed.
+        try:
+            from pywebpush import webpush
+        except ImportError:
+            raise HTTPException(503,"Install pywebpush and configure VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT")
+        vapid_private=os.getenv("VAPID_PRIVATE_KEY","").strip(); subject_vapid=os.getenv("VAPID_SUBJECT","mailto:orders@ammahomepickles.in")
+        if not vapid_private: raise HTTPException(503,"VAPID_PRIVATE_KEY is missing")
+        for r in db.push_subscriptions.find({}):
+            try:
+                webpush(subscription_info=r["subscription"],data=json.dumps({"title":c.get("hero_title",c.get("name")),"body":c.get("offer_text","Festival specials are live"),"url":c.get("cta_link","/")}),vapid_private_key=vapid_private,vapid_claims={"sub":subject_vapid})
+                sent+=1
+            except Exception: failed+=1
+    db.marketing_broadcasts.insert_one({"campaign_id":c["_id"],"channel":x.channel,"status":"completed","sent":sent,"failed":failed,"created_at":now(),"created_by":u["_id"]})
+    return {"ok":True,"message":f"{x.channel.title()} campaign sent to {sent} opted-in recipient(s); {failed} failed."}
+
+# Optional external festival feed. It only creates drafts; it never auto-publishes.
+@app.post("/api/admin/marketing/sync-calendar")
+def sync_calendar(u=Depends(admin_user)):
+    url=os.getenv("FESTIVAL_CALENDAR_URL","").strip()
+    if not url: return {"ok":True,"created":0,"message":"No FESTIVAL_CALENDAR_URL configured; built-in 2026 Telangana calendar remains active."}
+    try:
+        data=requests.get(url,timeout=20).json()
+    except Exception as e: raise HTTPException(502,f"Festival calendar fetch failed: {e}")
+    created=0
+    for ev in data if isinstance(data,list) else data.get("events",[]):
+        if not ev.get("name") or not ev.get("date"): continue
+        if not db.festival_events.find_one({"name":ev["name"],"date":ev["date"]}):
+            db.festival_events.insert_one({**ev,"source":"external","created_at":now()}); created+=1
+    return {"ok":True,"created":created}
+
+@app.post("/api/admin/marketing/ai-image")
+def ai_image(prompt:str,u=Depends(admin_user)):
+    key=os.getenv("AI_API_KEY","").strip()
+    if not key: raise HTTPException(503,"AI is not configured")
+    base=os.getenv("AI_BASE_URL","https://api.openai.com/v1").rstrip("/")
+    try:
+        rr=requests.post(f"{base}/images/generations",headers={"Authorization":f"Bearer {key}","Content-Type":"application/json"},json={"model":os.getenv("AI_IMAGE_MODEL","gpt-image-1"),"prompt":prompt,"size":"1536x1024"},timeout=120)
+        rr.raise_for_status(); d=rr.json(); items=d.get("data",[])
+        if not items: raise ValueError("AI returned no image")
+        item=items[0]
+        if item.get("url"): return {"ok":True,"url":item["url"]}
+        b64=item.get("b64_json")
+        if b64:
+            result=cloudinary.uploader.upload("data:image/png;base64,"+b64,folder="amma-home-foods/campaigns/ai",resource_type="image")
+            return {"ok":True,"url":result.get("secure_url"),"public_id":result.get("public_id")}
+        raise ValueError("Unsupported image response")
+    except Exception as e: raise HTTPException(502,f"AI image generation failed: {e}")
+
+@app.post("/api/push/subscribe")
+def push_subscribe(subscription:dict,u=Depends(auth)):
+    db.push_subscriptions.update_one({"user_id":u["_id"],"endpoint":subscription.get("endpoint")},{"$set":{"user_id":u["_id"],"subscription":subscription,"updated_at":now()}},upsert=True)
+    return {"ok":True}
