@@ -66,6 +66,7 @@ app.add_middleware(CORSMiddleware, allow_origins=[
     "https://ammahomepickles-website.pages.dev",
     "https://app.ammahomepickles.in",
     "http://localhost:5173",
+    "https://localhost",
 ], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 @app.middleware("http")
