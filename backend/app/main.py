@@ -6,12 +6,14 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Optional, Any
+from urllib.parse import urlsplit
 import jwt, requests, razorpay
 from fastapi import FastAPI, APIRouter, Body, Depends, HTTPException, UploadFile, File, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse, HTMLResponse
 from pydantic import BaseModel, EmailStr, Field
-from pymongo import MongoClient, ASCENDING, DESCENDING
+from pymongo import MongoClient, ASCENDING, DESCENDING, ReturnDocument
+from pymongo.errors import DuplicateKeyError, PyMongoError
 from passlib.context import CryptContext
 from dotenv import load_dotenv
 from reportlab.lib.pagesizes import A4
@@ -55,8 +57,8 @@ client=MongoClient(
 db=client[DB_NAME] if client else None
 if not MONGO_URI:
     raise RuntimeError("MONGO_URI is missing. Check backend/.env")
-if not JWT_SECRET:
-    raise RuntimeError("JWT_SECRET is missing. Check backend/.env")
+if not JWT_SECRET or JWT_SECRET == "CHANGE_ME" or len(JWT_SECRET) < 32:
+    raise RuntimeError("Set a strong, unique JWT_SECRET of at least 32 characters in backend/.env or the deployment environment")
 
 app=FastAPI(title="Amma Home Foods API", version="5.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=[
@@ -221,6 +223,48 @@ def decode_temporary_token(token: str, purpose: str):
         return payload
     except Exception:
         raise HTTPException(401, "Invalid or expired security session")
+
+
+def marketing_unsubscribe_token_for(user) -> str:
+    """Issue a signed, time-limited token for one customer's marketing opt-out."""
+    # Preserve the stored address exactly so the unsubscribe token is bound to
+    # the current account email even if legacy records contain mixed case.
+    email = str(user.get("email") or "").strip()
+    if not email:
+        raise ValueError("Customer email is missing")
+    return jwt.encode({
+        "sub": str(user["_id"]),
+        "role": "customer",
+        "email": email,
+        "purpose": "marketing_unsubscribe",
+        "exp": now() + timedelta(days=30),
+    }, JWT_SECRET, algorithm="HS256")
+
+
+def validate_marketing_cta_url(value: str) -> Optional[str]:
+    """Return a canonical approved shop URL, or None for an unsafe destination."""
+    raw = str(value or "").strip()
+    if not raw or any(ord(ch) < 32 for ch in raw) or "\\" in raw:
+        return None
+    try:
+        # Only local absolute paths are accepted as relative links; reject //host/path.
+        if raw.startswith("/"):
+            if raw.startswith("//"):
+                return None
+            parsed = urlsplit(raw)
+            if parsed.scheme or parsed.netloc or not parsed.path.startswith("/"):
+                return None
+            return "https://www.ammahomepickles.in" + raw
+        parsed = urlsplit(raw)
+        if parsed.scheme.lower() != "https" or parsed.hostname not in {
+            "ammahomepickles.in", "www.ammahomepickles.in"
+        }:
+            return None
+        if parsed.username or parsed.password or parsed.port not in (None, 443):
+            return None
+        return raw
+    except ValueError:
+        return None
 
 def auth(authorization: Optional[str]=Header(None)):
     if not authorization or not authorization.startswith("Bearer "): raise HTTPException(401,"Login required")
@@ -1174,8 +1218,285 @@ def send_resend_email(to_email: str, subject: str, html: str):
             pass
 
         return False
+def run_due_marketing_email_campaigns():
+    if db is None:
+        return
+
+    current = now()
+    schedules = list(db.campaign_email_schedules.find({
+    "enabled": True,
+    "status": "scheduled",
+    "scheduled_at": {"$lte": current.replace(tzinfo=None)},
+}))
+
+    for schedule in schedules:
+        campaign_id = schedule["campaign_id"]
+        campaign = db.campaigns.find_one({
+            "_id": campaign_id,
+            "approval_status": "approved",
+        })
+        if not campaign:
+            db.campaign_email_schedules.update_one(
+                {"_id": schedule["_id"], "status": "scheduled"},
+                {"$set": {
+                    "status": "blocked",
+                    "last_error": "Campaign is missing or not approved",
+                    "updated_at": now(),
+                }},
+            )
+            continue
+
+        dry_run = os.getenv("MARKETING_EMAIL_DRY_RUN", "true").strip().lower() == "true"
+        if not dry_run:
+            # Terminalize exhausted records even when the recipient has since opted out
+            # or no longer has a valid email; otherwise the schedule could stay pending forever.
+            terminal_at = now()
+            stale_before = current - timedelta(hours=2)
+            db.campaign_email_deliveries.update_many(
+                {"campaign_id": campaign_id, "status": "failed", "attempts": {"$gte": 3}},
+                {"$set": {"status": "failed_permanent", "last_error": "Maximum email attempts reached; admin review required", "updated_at": terminal_at}},
+            )
+            db.campaign_email_deliveries.update_many(
+                {"campaign_id": campaign_id, "status": "sending", "attempts": {"$gte": 3}, "updated_at": {"$lte": stale_before}},
+                {"$set": {"status": "failed_permanent", "last_error": "Maximum email attempts reached; stale send requires admin review", "updated_at": terminal_at}},
+            )
+
+        subject = f"{campaign.get('event') or campaign.get('name') or 'Festival Specials'} — Amma Home Foods"
+        event_name = html.escape(str(campaign.get("event") or campaign.get("name") or "Festival Specials"))
+        title = html.escape(str(campaign.get("hero_title") or f"{event_name} Specials"))
+        subtitle = html.escape(str(campaign.get("hero_subtitle") or "Authentic homemade flavours from Amma Home Foods."))
+        offer_text = html.escape(str(campaign.get("offer_text") or "Explore our homemade pickles and Pindi Vantalu."))
+        cta_text = html.escape(str(campaign.get("cta_text") or "Shop Festival Specials"))
+        cta_link_raw = str(campaign.get("cta_link") or "https://www.ammahomepickles.in/")
+        validated_cta_link = validate_marketing_cta_url(cta_link_raw)
+        if not validated_cta_link:
+            print("MARKETING EMAIL BLOCKED: invalid CTA URL", {"campaign_id": str(campaign_id)})
+            # Do not send a campaign with an untrusted CTA destination.
+            if os.getenv("MARKETING_EMAIL_DRY_RUN", "true").strip().lower() != "true":
+                db.campaign_email_schedules.update_one(
+                    {"_id": schedule["_id"], "status": "scheduled"},
+                    {"$set": {"status": "blocked", "last_error": "Invalid CTA URL; use the official website only", "updated_at": now()}},
+                )
+            continue
+        cta_link = html.escape(validated_cta_link, quote=True)
+        hero_image = str(campaign.get("hero_image") or "").strip()
+        poster_html = (
+            f'<img src="{html.escape(hero_image, quote=True)}" alt="{title}" '
+            'style="display:block;width:100%;max-width:620px;height:auto;border:0;border-radius:14px;margin:0 auto 24px;" />'
+            if hero_image.startswith("https://") else ""
+        )
+
+        recipients = db.users.find(
+            {
+                "role": "customer",
+                "marketing_opt_in": True,
+                "email": {"$type": "string", "$regex": r"\S"},
+            },
+            {"email": 1, "name": 1},
+        )
+        sent = 0
+        failed = 0
+        skipped = 0
+
+        if dry_run:
+            eligible_count = sum(
+                1 for recipient in recipients
+                if str(recipient.get("email") or "").strip()
+            )
+            print(
+                "MARKETING EMAIL DRY RUN:",
+                {
+                    "campaign_id": str(campaign_id),
+                    "eligible_recipients": eligible_count,
+                    "emails_sent": 0,
+                },
+            )
+            continue
+
+        for recipient in recipients:
+
+            email_address = str(recipient.get("email") or "").strip().lower()
+            if not email_address:
+                skipped += 1
+                continue
+
+            delivery_key = {
+                "campaign_id": campaign_id,
+                "recipient_email": email_address,
+            }
+
+            max_attempts = 3
+            existing = db.campaign_email_deliveries.find_one(delivery_key)
+            if existing and existing.get("status") in {"sent", "skipped_opt_out", "failed_permanent"}:
+                skipped += 1
+                continue
+
+            # Convert exhausted legacy/retry records to a terminal review state.
+            if existing and int(existing.get("attempts", 0) or 0) >= max_attempts and existing.get("status") in {"failed", "sending"}:
+                lease_time = existing.get("updated_at")
+                if lease_time and lease_time.tzinfo is None:
+                    lease_time = lease_time.replace(tzinfo=timezone.utc)
+                is_stale_sending = existing.get("status") == "sending" and (not lease_time or lease_time <= current - timedelta(hours=2))
+                if existing.get("status") == "failed" or is_stale_sending:
+                    db.campaign_email_deliveries.update_one(
+                        {**delivery_key, "status": existing.get("status"), "attempts": existing.get("attempts")},
+                        {"$set": {"status": "failed_permanent", "last_error": "Maximum email attempts reached; admin review required", "updated_at": now()}},
+                    )
+                    skipped += 1
+                    continue
+
+            if existing and existing.get("status") == "sending":
+                lease_time = existing.get("updated_at")
+                if lease_time and lease_time.tzinfo is None:
+                    lease_time = lease_time.replace(tzinfo=timezone.utc)
+                if lease_time and lease_time > current - timedelta(hours=2):
+                    skipped += 1
+                    continue
+
+            attempt_number = 1
+            try:
+                db.campaign_email_deliveries.insert_one({
+                    **delivery_key,
+                    "status": "sending",
+                    "attempts": attempt_number,
+                    "created_at": now(),
+                    "updated_at": now(),
+                })
+            except DuplicateKeyError:
+                # Retry only failed or expired claims below the attempt limit.
+                stale_before = current - timedelta(hours=2)
+                claimed = db.campaign_email_deliveries.find_one_and_update(
+                    {
+                        **delivery_key,
+                        "$or": [
+                            {"status": "failed", "attempts": {"$lt": max_attempts}},
+                            {"status": "failed", "attempts": {"$exists": False}},
+                            {"status": "sending", "updated_at": {"$lte": stale_before}, "attempts": {"$lt": max_attempts}},
+                            {"status": "sending", "updated_at": {"$lte": stale_before}, "attempts": {"$exists": False}},
+                        ],
+                    },
+                    {
+                        "$set": {"status": "sending", "updated_at": now(), "last_error": None},
+                        "$inc": {"attempts": 1},
+                    },
+                    return_document=ReturnDocument.AFTER,
+                )
+                if not claimed:
+                    skipped += 1
+                    continue
+                attempt_number = int(claimed.get("attempts", 1) or 1)
+            except PyMongoError as exc:
+                print("MARKETING EMAIL DELIVERY CLAIM FAILED:", {"campaign_id": str(campaign_id), "error_type": type(exc).__name__})
+                failed += 1
+                continue
 
 
+            try:
+                # Re-check consent immediately before the send.
+                still_opted_in = db.users.find_one({
+                    "_id": recipient["_id"],
+                    "role": "customer",
+                    "marketing_opt_in": True,
+                    "email": {"$type": "string", "$regex": r"\S"},
+                })
+                if not still_opted_in:
+                    db.campaign_email_deliveries.update_one(
+                        delivery_key,
+                        {"$set": {"status": "skipped_opt_out", "updated_at": now()}},
+                    )
+                    skipped += 1
+                    continue
+
+                customer_name = html.escape(str(still_opted_in.get("name") or "there"))
+                unsubscribe_token = marketing_unsubscribe_token_for(still_opted_in)
+                unsubscribe_base = os.getenv("MARKETING_UNSUBSCRIBE_BASE_URL", "https://api.ammahomepickles.in").strip().rstrip("/")
+                unsubscribe_parts = urlsplit(unsubscribe_base)
+                if (unsubscribe_parts.scheme.lower() != "https"
+                        or unsubscribe_parts.hostname != "api.ammahomepickles.in"
+                        or unsubscribe_parts.username or unsubscribe_parts.password
+                        or unsubscribe_parts.port not in (None, 443)
+                        or unsubscribe_parts.path or unsubscribe_parts.query or unsubscribe_parts.fragment):
+                    raise ValueError("MARKETING_UNSUBSCRIBE_BASE_URL must be https://api.ammahomepickles.in")
+                unsubscribe_url = html.escape(f"{unsubscribe_base}/api/auth/marketing-unsubscribe?token={unsubscribe_token}", quote=True)
+                email_html = f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;background:#f5f1e7;font-family:Arial,Helvetica,sans-serif;color:#24372b;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f1e7;padding:24px 10px;"><tr><td align="center">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;background:#fffdf6;border-radius:18px;overflow:hidden;">
+<tr><td style="padding:26px 26px 10px;text-align:center;border-bottom:1px solid #eee5d4;">
+<div style="font-size:25px;font-weight:700;color:#24553b;">Amma Home Foods</div>
+<div style="font-size:11px;letter-spacing:2px;color:#9b7431;margin-top:7px;">AUTHENTIC TASTE · PURE LOVE</div></td></tr>
+<tr><td style="padding:24px;">{poster_html}
+<p>Dear {customer_name},</p><h1 style="font-family:Georgia,serif;color:#9d2528;">{title}</h1>
+<p style="line-height:1.65;">{subtitle}</p>
+<div style="background:#f7f0df;border-left:4px solid #c79b42;padding:16px;border-radius:8px;"><strong>{offer_text}</strong></div>
+<p style="text-align:center;margin:26px 0;"><a href="{cta_link}" style="display:inline-block;background:#245b3d;color:#fff;text-decoration:none;font-weight:bold;padding:15px 26px;border-radius:9px;">{cta_text} →</a></p>
+<p>Thank you for being part of the Amma Home Foods family.</p><p>With love,<br><strong>Team Amma Home Foods</strong></p></td></tr>
+<tr><td style="background:#f0eadc;padding:16px 22px;text-align:center;font-size:11px;line-height:1.6;color:#6d766e;">You are receiving this email because you opted in to marketing updates from Amma Home Foods. <a href="{unsubscribe_url}" style="color:#245b3d;text-decoration:underline;">Unsubscribe from promotional emails</a>.</td></tr>
+</table></td></tr></table></body></html>'''
+
+                ok = bool(send_resend_email(email_address, subject, email_html))
+                db.campaign_email_deliveries.update_one(
+                    delivery_key,
+                    {"$set": {
+                        "status": "sent" if ok else ("failed_permanent" if attempt_number >= max_attempts else "failed"),
+                        "sent_at": now() if ok else None,
+                        "updated_at": now(),
+                        "last_error": None if ok else ("Maximum email attempts reached; admin review required" if attempt_number >= max_attempts else "Email provider did not confirm success"),
+                    }},
+                )
+                if ok:
+                    sent += 1
+                else:
+                    failed += 1
+            except Exception as exc:
+                db.campaign_email_deliveries.update_one(
+                    delivery_key,
+                    {"$set": {
+                        "status": "failed_permanent" if attempt_number >= max_attempts else "failed",
+                        "last_error": ("Maximum email attempts reached; admin review required" if attempt_number >= max_attempts else str(exc)[:500]),
+                        "updated_at": now(),
+                    }},
+                )
+                failed += 1
+
+        db.marketing_broadcasts.insert_one({
+            "campaign_id": campaign_id,
+            "channel": "email",
+            "source": "hourly_scheduler",
+            "status": "completed" if failed == 0 else "partial",
+            "sent": sent,
+            "failed": failed,
+            "skipped_duplicates_or_opt_out": skipped,
+            "created_at": now(),
+        })
+
+        # Failed sends remain retryable on the next hourly check.
+        remaining = db.campaign_email_deliveries.count_documents({
+            "campaign_id": campaign_id,
+            "status": {"$in": ["failed", "sending"]},
+        })
+        if remaining == 0:
+            permanent_failures = db.campaign_email_deliveries.count_documents({
+                "campaign_id": campaign_id,
+                "status": "failed_permanent",
+            })
+            final_status = "completed_with_failures" if permanent_failures else "completed"
+            db.campaign_email_schedules.update_one(
+                {"_id": schedule["_id"], "status": "scheduled"},
+                {"$set": {"status": final_status, "completed_at": now(), "updated_at": now(), "permanent_failures": permanent_failures}},
+            )
+
+
+def marketing_email_scheduler_loop():
+    while True:
+        try:
+            enabled = os.getenv("MARKETING_EMAIL_SCHEDULER_ENABLED", "false").strip().lower() == "true"
+            if enabled and db is not None:
+                run_due_marketing_email_campaigns()
+        except Exception as exc:
+            print("MARKETING EMAIL SCHEDULER ERROR:", str(exc))
+        time.sleep(3600)
 # =========================================================
 # SIGNUP OTP
 # =========================================================
@@ -2011,6 +2332,55 @@ def update_marketing_consent(
             "Marketing preferences updated successfully."
         ),
     }
+
+
+def _decode_marketing_unsubscribe_token(token: str):
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        if payload.get("purpose") != "marketing_unsubscribe" or payload.get("role") != "customer":
+            raise ValueError("wrong token purpose")
+        from bson import ObjectId
+        user_id = ObjectId(payload.get("sub", ""))
+        email = str(payload.get("email") or "").strip()
+        if not email:
+            raise ValueError("email claim missing")
+        return user_id, email
+    except Exception:
+        raise HTTPException(status_code=400, detail="This unsubscribe link is invalid or expired. Please update marketing preferences in your account.")
+
+
+@app.get("/api/auth/marketing-unsubscribe", response_class=HTMLResponse)
+def marketing_unsubscribe_page(token: str):
+    # GET only displays confirmation; email security scanners must not opt users out automatically.
+    _decode_marketing_unsubscribe_token(token)
+    safe_token = html.escape(token, quote=True)
+    return HTMLResponse(
+        "<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Marketing preferences</title><body style='font-family:Arial,sans-serif;max-width:560px;margin:48px auto;padding:24px;color:#24372b'>"
+        "<h1>Unsubscribe from promotional emails</h1><p>Confirm below to stop marketing emails from Amma Home Foods. This will not affect order or account messages.</p>"
+        f"<form method='post' action='/api/auth/marketing-unsubscribe?token={safe_token}'><button type='submit' style='padding:12px 20px;background:#245b3d;color:white;border:0;border-radius:8px'>Confirm unsubscribe</button></form>"
+        "</body></html>",
+        status_code=200,
+    )
+
+
+@app.post("/api/auth/marketing-unsubscribe", response_class=HTMLResponse)
+def marketing_unsubscribe_confirm(token: str):
+    user_id, email = _decode_marketing_unsubscribe_token(token)
+    result = db.users.update_one(
+        {"_id": user_id, "role": "customer", "email": email},
+        {"$set": {"marketing_opt_in": False, "marketing_consent_updated_at": now()}},
+    )
+    if result.matched_count != 1:
+        raise HTTPException(status_code=400, detail="This unsubscribe link is no longer valid. Please update marketing preferences in your account.")
+    return HTMLResponse(
+        "<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Unsubscribed</title><body style='font-family:Arial,sans-serif;max-width:560px;margin:48px auto;padding:24px;color:#24372b'>"
+        "<h1>You are unsubscribed</h1><p>Marketing emails from Amma Home Foods have been turned off for this account. Order and account-related messages may still be sent.</p>"
+        "</body></html>",
+        status_code=200,
+    )
+
 @app.put("/api/auth/phone")
 def update_account_phone(x: PhoneUpdateIn, u=Depends(auth)):
     """
@@ -6867,6 +7237,12 @@ def startup():
     db.security_events.create_index([("created_at",DESCENDING)])
     db.security_alert_dedup.create_index([("sent_at",DESCENDING)])
     db.rate_limits.create_index([("reset_at",ASCENDING)], expireAfterSeconds=3600)
+    db.campaign_email_schedules.create_index([("campaign_id", ASCENDING)], unique=True)
+    db.campaign_email_schedules.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])
+    db.campaign_email_deliveries.create_index(
+    [("campaign_id", ASCENDING), ("recipient_email", ASCENDING)], unique=True,)
+    db.campaign_email_deliveries.create_index([("status", ASCENDING), ("updated_at", ASCENDING)])
+    threading.Thread(target=marketing_email_scheduler_loop, daemon=True).start()
     campaign_seed()
     ae=os.getenv("ADMIN_EMAIL","").lower(); ap=os.getenv("ADMIN_PASSWORD","")
     if ae and ap and not db.users.find_one({"email":ae}):
@@ -6925,6 +7301,9 @@ class AICampaignIn(BaseModel):
     offer:str=""
     products:str=""
     tone:str="premium, warm, festive"
+
+class CampaignEmailScheduleIn(BaseModel):
+    scheduled_at: str
 
 class BroadcastIn(BaseModel):
     campaign_id:str
@@ -7044,6 +7423,55 @@ def ai_generate(x:AICampaignIn,u=Depends(admin_user)):
         data.update({"name":f"{x.event} Campaign","approval_status":"draft","priority":80})
         return data
     except Exception as e: raise HTTPException(502,f"AI generation failed: {e}")
+@app.put("/api/admin/campaigns/{cid}/email-schedule")
+def schedule_campaign_email(cid: str, x: CampaignEmailScheduleIn, u=Depends(admin_user)):
+    from bson import ObjectId
+
+    try:
+        campaign_oid = ObjectId(cid)
+    except Exception:
+        raise HTTPException(400, "Invalid campaign ID")
+
+    campaign = db.campaigns.find_one({"_id": campaign_oid})
+    if not campaign:
+        raise HTTPException(404, "Campaign not found")
+    if campaign.get("approval_status") != "approved":
+        raise HTTPException(400, "Approve the campaign before scheduling email")
+
+    try:
+        scheduled_at = datetime.fromisoformat(x.scheduled_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "scheduled_at must be an ISO-8601 date/time")
+
+    # Treat timezone-naive times as India Standard Time.
+    if scheduled_at.tzinfo is None:
+        scheduled_at = scheduled_at.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+    scheduled_at = scheduled_at.astimezone(timezone.utc)
+
+    if scheduled_at <= now():
+        raise HTTPException(400, "Choose a future email send time")
+
+    db.campaign_email_schedules.update_one(
+        {"campaign_id": campaign_oid},
+        {
+            "$set": {
+                "campaign_id": campaign_oid,
+                "scheduled_at": scheduled_at,
+                "status": "scheduled",
+                "enabled": True,
+                "updated_at": now(),
+                "updated_by": u["_id"],
+            },
+            "$setOnInsert": {"created_at": now(), "created_by": u["_id"]},
+        },
+        upsert=True,
+    )
+    return {
+        "ok": True,
+        "message": "Campaign email scheduled. No email was sent by this request.",
+        "scheduled_at": scheduled_at.isoformat(),
+        "status": "scheduled",
+    }
 
 @app.post("/api/admin/coupons")
 def create_coupon(x:CouponIn,u=Depends(admin_user)):
