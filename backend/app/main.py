@@ -7032,90 +7032,6 @@ def validate_coupon(code:str,subtotal:float):
     discount=min(discount,subtotal)
     return {"valid":True,"code":c["code"],"discount":round(discount,2),"subtotal":subtotal}
 
-# ---------- COUPON ADMIN CONTROLS ----------
-@app.get("/api/admin/coupons")
-def admin_list_coupons(u=Depends(admin_user)):
-    return [clean_doc(c) for c in db.coupons.find({}).sort([("created_at", DESCENDING)])]
-
-@app.patch("/api/admin/coupons/{coupon_id}")
-def admin_update_coupon(coupon_id: str, payload: dict, u=Depends(admin_user)):
-    from bson import ObjectId
-    try: oid = ObjectId(coupon_id)
-    except Exception: raise HTTPException(400, "Invalid coupon id")
-    allowed = {"active", "discount_type", "discount_value", "min_subtotal", "max_discount", "max_uses", "starts_at", "ends_at"}
-    changes = {k:v for k,v in payload.items() if k in allowed}
-    if not changes: raise HTTPException(400, "No supported coupon fields supplied")
-    if "discount_type" in changes and changes["discount_type"] not in {"percent", "fixed"}: raise HTTPException(400, "Invalid discount type")
-    if "discount_value" in changes and float(changes["discount_value"]) <= 0: raise HTTPException(400, "Discount must be positive")
-    changes["updated_at"] = now()
-    result = db.coupons.find_one_and_update({"_id":oid}, {"$set":changes}, return_document=__import__("pymongo").ReturnDocument.AFTER)
-    if not result: raise HTTPException(404, "Coupon not found")
-    return clean_doc(result)
-
-@app.delete("/api/admin/coupons/{coupon_id}")
-def admin_delete_coupon(coupon_id: str, u=Depends(admin_user)):
-    from bson import ObjectId
-    try: oid = ObjectId(coupon_id)
-    except Exception: raise HTTPException(400, "Invalid coupon id")
-    result = db.coupons.update_one({"_id":oid}, {"$set":{"active":False,"updated_at":now()}})
-    if not result.matched_count: raise HTTPException(404, "Coupon not found")
-    return {"ok":True,"active":False}
-
-# ---------- BULK ORDER ENQUIRIES ----------
-class BulkOrderEnquiryIn(BaseModel):
-    name: str = Field(min_length=2, max_length=100)
-    phone: str = Field(min_length=10, max_length=15)
-    email: Optional[EmailStr] = None
-    city: str = Field(min_length=2, max_length=100)
-    products: list[dict] = Field(min_length=1, max_length=30)
-    requested_date: Optional[str] = None
-    notes: str = Field(default="", max_length=1500)
-
-@app.get("/api/bulk-orders/settings")
-def bulk_order_settings():
-    row = db.settings.find_one({"key":"bulk_orders"}) or {"enabled":True,"minimum_quantity":10}
-    return {"enabled":bool(row.get("enabled",True)),"minimum_quantity":int(row.get("minimum_quantity",10) or 10)}
-
-@app.put("/api/admin/bulk-orders/settings")
-def update_bulk_order_settings(payload: dict, u=Depends(admin_user)):
-    enabled = bool(payload.get("enabled", True))
-    try: minimum = max(1, min(100000, int(payload.get("minimum_quantity",10))))
-    except Exception: raise HTTPException(400,"Minimum quantity must be a number")
-    db.settings.update_one({"key":"bulk_orders"},{"$set":{"key":"bulk_orders","enabled":enabled,"minimum_quantity":minimum,"updated_at":now()}},upsert=True)
-    return {"ok":True,"enabled":enabled,"minimum_quantity":minimum}
-
-@app.post("/api/bulk-orders")
-def submit_bulk_order(x: BulkOrderEnquiryIn):
-    cfg = db.settings.find_one({"key":"bulk_orders"}) or {"enabled":True,"minimum_quantity":10}
-    if not cfg.get("enabled",True): raise HTTPException(403,"Bulk-order enquiries are temporarily closed")
-    clean_items=[]; total_qty=0
-    for item in x.products:
-        name=str(item.get("name","")).strip()[:120]
-        weight=str(item.get("weight","")).strip()[:40]
-        try: qty=int(item.get("quantity",0))
-        except Exception: qty=0
-        if not name or not weight or qty<1 or qty>100000: raise HTTPException(400,"Each product needs a name, pack size and valid quantity")
-        total_qty += qty; clean_items.append({"name":name,"weight":weight,"quantity":qty})
-    if total_qty < int(cfg.get("minimum_quantity",10) or 10): raise HTTPException(400,f"Minimum bulk quantity is {int(cfg.get('minimum_quantity',10) or 10)} packs")
-    doc={"name":x.name.strip(),"phone":x.phone.strip(),"email":str(x.email) if x.email else "","city":x.city.strip(),"products":clean_items,"total_quantity":total_qty,"requested_date":x.requested_date,"notes":x.notes.strip(),"status":"new","created_at":now(),"updated_at":now()}
-    result=db.bulk_orders.insert_one(doc)
-    return {"ok":True,"id":str(result.inserted_id),"message":"Bulk enquiry received. Our team will contact you with a quote."}
-
-@app.get("/api/admin/bulk-orders")
-def admin_bulk_orders(u=Depends(admin_user)):
-    return [clean_doc(x) for x in db.bulk_orders.find({}).sort([("created_at",DESCENDING)]).limit(500)]
-
-@app.patch("/api/admin/bulk-orders/{enquiry_id}")
-def admin_update_bulk_order(enquiry_id: str, payload: dict, u=Depends(admin_user)):
-    from bson import ObjectId
-    try: oid=ObjectId(enquiry_id)
-    except Exception: raise HTTPException(400,"Invalid enquiry id")
-    status=str(payload.get("status","")).lower()
-    if status not in {"new","contacted","quoted","confirmed","completed","cancelled"}: raise HTTPException(400,"Invalid enquiry status")
-    result=db.bulk_orders.find_one_and_update({"_id":oid},{"$set":{"status":status,"updated_at":now()}},return_document=__import__("pymongo").ReturnDocument.AFTER)
-    if not result: raise HTTPException(404,"Bulk enquiry not found")
-    return clean_doc(result)
-
 @app.post("/api/admin/campaigns/broadcast")
 def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
     c=db.campaigns.find_one({"_id":__import__("bson").ObjectId(x.campaign_id)})
@@ -7126,12 +7042,55 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
     text=f"{c.get('announcement') or c.get('hero_title')}\n\n{c.get('hero_subtitle','')}\n\n{c.get('offer_text','')}\n\n{c.get('cta_link','https://ammahomepickles.in/')}"
     sent=0; failed=0
     if x.channel=="email":
-        recipients=list(db.users.find({"role":"customer","marketing_opt_in":True},{"email":1}))
+        # Marketing mail is sent only to customers who explicitly opted in.
+        # Never send a bulk marketing campaign to every account by default.
+        recipients=list(db.users.find(
+            {"role":"customer", "marketing_opt_in":True, "email":{"$type":"string", "$ne":""}},
+            {"email":1, "name":1}
+        ))
+        event_name = html.escape(str(c.get("event") or c.get("name") or "Dasara"))
+        title = html.escape(str(c.get("hero_title") or f"Happy {event_name}!"))
+        subtitle = html.escape(str(c.get("hero_subtitle") or "Wishing you and your family joy, prosperity and happiness."))
+        offer_text = html.escape(str(c.get("offer_text") or "Celebrate with Amma Home Foods festive specials."))
+        cta_text = html.escape(str(c.get("cta_text") or "Shop festive offers"))
+        cta_link = html.escape(str(c.get("cta_link") or "https://www.ammahomepickles.in/"), quote=True)
+        hero_image = str(c.get("hero_image") or "").strip()
+        # Only render a remote image when the campaign supplies an HTTPS image URL.
+        poster_html = (
+            f'<img src="{html.escape(hero_image, quote=True)}" alt="{title}" '
+            'style="display:block;width:100%;max-width:620px;height:auto;border:0;border-radius:14px;margin:0 auto 24px;" />'
+            if hero_image.startswith("https://") else ""
+        )
         for r in recipients:
+            recipient_email = str(r.get("email", "")).strip()
+            if not recipient_email:
+                failed += 1
+                continue
+            customer_name = html.escape(str(r.get("name") or "there"))
+            email_html = f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;background:#f5f1e7;font-family:Arial,Helvetica,sans-serif;color:#24372b;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f1e7;padding:24px 10px;"><tr><td align="center">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;background:#fffdf6;border-radius:18px;overflow:hidden;">
+<tr><td style="padding:26px 26px 10px;text-align:center;border-bottom:1px solid #eee5d4;">
+<div style="font-size:25px;font-weight:700;letter-spacing:.2px;color:#24553b;">Amma Home Foods</div>
+<div style="font-size:11px;letter-spacing:2px;color:#9b7431;margin-top:7px;">AUTHENTIC TASTE · PURE LOVE</div></td></tr>
+<tr><td style="padding:24px 24px 8px;">{poster_html}
+<p style="font-size:15px;margin:0 0 12px;">Dear {customer_name},</p>
+<h1 style="font-family:Georgia,serif;font-size:30px;line-height:1.2;color:#9d2528;margin:0 0 14px;">{title}</h1>
+<p style="font-size:16px;line-height:1.65;margin:0 0 14px;">{subtitle}</p>
+<div style="background:#f7f0df;border-left:4px solid #c79b42;padding:16px;border-radius:8px;font-size:16px;line-height:1.6;"><strong>{offer_text}</strong></div>
+<p style="font-size:14px;line-height:1.6;color:#526357;">Explore our homemade traditional pickles and Pindi Vantalu for your festive table. Available offers and prices are shown on our website.</p>
+<p style="text-align:center;margin:26px 0;"><a href="{cta_link}" style="display:inline-block;background:#245b3d;color:#ffffff;text-decoration:none;font-weight:bold;padding:15px 26px;border-radius:9px;">{cta_text} &rarr;</a></p>
+<p style="font-size:14px;line-height:1.6;">Thank you for being part of the Amma Home Foods family.</p>
+<p style="font-size:15px;line-height:1.6;">With love,<br><strong>Team Amma Home Foods</strong></p></td></tr>
+<tr><td style="background:#f0eadc;padding:16px 22px;text-align:center;font-size:11px;line-height:1.6;color:#6d766e;">You are receiving this festival email because you opted in to marketing updates from Amma Home Foods.<br>To stop receiving promotional emails, update your marketing preferences or contact our support team.</td></tr>
+</table></td></tr></table></body></html>'''
             try:
-                send_resend_email(r.get("email",""),subject,f"<h2>{c.get('hero_title','Festival Specials')}</h2><p>{c.get('hero_subtitle','')}</p><p><strong>{c.get('offer_text','')}</strong></p><p><a href='{c.get('cta_link','https://ammahomepickles.in/')}'>{c.get('cta_text','Shop now')}</a></p>")
-                sent+=1
-            except Exception: failed+=1
+                send_resend_email(recipient_email, subject, email_html)
+                sent += 1
+            except Exception:
+                failed += 1
     elif x.channel=="whatsapp":
         recipients=list(db.users.find({"role":"customer","marketing_opt_in":True,"phone":{"$exists":True}},{"phone":1}))
         for r in recipients:
