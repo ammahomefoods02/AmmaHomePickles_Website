@@ -7092,7 +7092,7 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
             except Exception:
                 failed += 1
     elif x.channel=="whatsapp":
-        recipients=list(db.users.find({"role":"customer","marketing_opt_in":True,"phone":{"$exists":True}},{"phone":1}))
+        recipients=list(db.users.find({"role":"customer","marketing_opt_in":True,"phone":{"$type":"string","$ne":""}},{"phone":1}))
         for r in recipients:
             try:
                 if send_account_whatsapp(str(r.get("phone","")),text): sent+=1

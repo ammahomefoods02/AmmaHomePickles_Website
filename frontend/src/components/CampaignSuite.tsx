@@ -1292,45 +1292,66 @@ function Analytics({ campaigns }: { campaigns: any[] }) {
 function ChannelManager({ campaigns }: { campaigns: any[] }) {
   const [campaign, setCampaign] = useState("");
   const [message, setMessage] = useState("");
+  const [busyChannel, setBusyChannel] = useState("");
+  const selectedCampaign = campaigns.find((c) => c._id === campaign);
 
   const send = async (channel: string) => {
     if (!campaign) {
       setMessage("Select a campaign first.");
       return;
     }
+    if (!selectedCampaign) {
+      setMessage("Campaign details could not be loaded. Refresh and try again.");
+      return;
+    }
+    if (selectedCampaign.approval_status !== "approved") {
+      setMessage("Approve this campaign before sending.");
+      return;
+    }
+    const channelName = channel === "whatsapp" ? "WhatsApp" : channel === "email" ? "email" : channel;
+    const confirmed = window.confirm(
+      `Send “${selectedCampaign.name}” through ${channelName}? This may contact every eligible opted-in recipient. This action cannot be undone. Send a test first if you are unsure.`
+    );
+    if (!confirmed) return;
+    setBusyChannel(channel);
+    setMessage(`Sending ${channelName} campaign…`);
     try {
       const d = await req("/admin/campaigns/broadcast", {
         method: "POST",
         body: JSON.stringify({ campaign_id: campaign, channel }),
       });
-      setMessage(d.message || "Broadcast queued.");
+      setMessage(d.message || `${channelName} broadcast finished. Check campaign logs for results.`);
     } catch (e: any) {
-      setMessage(e.message);
+      setMessage(e.message || `Could not send ${channelName} campaign.`);
+    } finally {
+      setBusyChannel("");
     }
   };
 
   return (
     <div className="mk-page">
-      <SectionTitle eyebrow="OMNICHANNEL" title="Campaign distribution" description="Send approved campaigns through configured channels. Sending remains explicit and admin-triggered." />
+      <SectionTitle eyebrow="OMNICHANNEL" title="Campaign distribution" description="Manually send an approved festival campaign. Email and WhatsApp broadcasts are limited to customers who opted in; confirm carefully before sending." />
       <section className="mk-panel">
         <div className="mk-channel-select">
-          <label><span>CAMPAIGN</span><select value={campaign} onChange={(e) => setCampaign(e.target.value)}><option value="">Select campaign</option>{campaigns.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}</select></label>
+          <label><span>CAMPAIGN</span><select value={campaign} onChange={(e) => { setCampaign(e.target.value); setMessage(""); }}><option value="">Select campaign</option>{campaigns.map((c) => <option key={c._id} value={c._id}>{c.name}{c.approval_status === "approved" ? " · Approved" : " · Needs approval"}</option>)}</select></label>
         </div>
+        {selectedCampaign && <p className="mk-channel-notice">Selected: <strong>{selectedCampaign.name}</strong> · Status: <strong>{selectedCampaign.approval_status || "unknown"}</strong>. Sending is immediate, not scheduled.</p>}
         <div className="mk-channel-grid">
           {[
-            ["whatsapp", Send, "WhatsApp", "Customer opt-ins · provider configured"],
-            ["email", FileText, "Email", "Marketing opt-ins · transactional provider"],
+            ["whatsapp", Send, "WhatsApp", "Marketing opt-ins · configured WhatsApp provider"],
+            ["email", FileText, "Email", "Marketing opt-ins · configured email provider"],
             ["instagram", ImageIcon, "Instagram", "Professional account integration"],
             ["push", Zap, "Web Push", "Browser notification subscribers"],
           ].map(([channel, Icon, name, text]: any) => (
-            <button key={channel} className="mk-channel-card" onClick={() => send(channel)}>
+            <button key={channel} className="mk-channel-card" disabled={!!busyChannel || !campaign} onClick={() => send(channel)}>
               <div className={`mk-channel-icon ${channel}`}><Icon size={19} /></div>
-              <div><strong>{name}</strong><small>{text}</small></div>
+              <div><strong>{busyChannel === channel ? `Sending ${name}…` : name}</strong><small>{text}</small></div>
               <ChevronRight size={16} />
             </button>
           ))}
         </div>
-        {message && <div className="mk-inline-message"><CheckCircle2 size={15} /> {message}</div>}
+        {message && <div className="mk-inline-message" role="status"><CheckCircle2 size={15} /> {message}</div>}
+        <p className="mk-channel-notice">This screen does not schedule future delivery. Email and WhatsApp sending requires the respective provider credentials to be configured on the backend. Send only to customers who opted in; check provider logs after sending.</p>
       </section>
     </div>
   );
