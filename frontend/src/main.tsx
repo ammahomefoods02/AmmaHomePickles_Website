@@ -131,6 +131,7 @@ type UserT = {
   email: string;
   phone?: string;
   role: string;
+  marketing_opt_in?: boolean;
 };
 type Product = {
   _id: string;
@@ -1747,11 +1748,12 @@ function Login() {
   >("details");
 
   const [f, setF] = useState({
-    name: "",
-    email: "",
-    phone: "",
-    password: "",
-  });
+  name: "",
+  email: "",
+  phone: "",
+  password: "",
+  marketing_opt_in: false,
+});
 
   const [signupOtp, setSignupOtp] = useState("");
 
@@ -2170,6 +2172,41 @@ function Login() {
                       })
                     }
                   />
+
+                                    <label
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: "10px",
+                      textAlign: "left",
+                      fontSize: "14px",
+                      lineHeight: 1.5,
+                      margin: "8px 0 16px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={f.marketing_opt_in}
+                      onChange={(e) =>
+                        setF({
+                          ...f,
+                          marketing_opt_in: e.target.checked,
+                        })
+                      }
+                      style={{
+                        width: "17px",
+                        height: "17px",
+                        marginTop: "3px",
+                        flexShrink: 0,
+                      }}
+                    />
+                    <span>
+                      I would like to receive festival offers,
+                      product updates, and promotions from Amma Home Foods
+                      by email and WhatsApp. I can opt out at any time.
+                    </span>
+                  </label>
 
                   <button
                     type="submit"
@@ -3483,6 +3520,11 @@ const grandTotal = Math.max(0, total - Number(coupon?.discount || 0) + deliveryC
 function Account() {
   const { user, setUser, logout } = useApp();
 
+  
+  const [savingMarketingConsent, setSavingMarketingConsent] =
+    useState(false);
+
+
   const [orders, setOrders] = useState<any[]>([]);
   const [addresses, setAddresses] = useState<any[]>([]);
   const [showAddressForm, setShowAddressForm] = useState(false);
@@ -3646,6 +3688,39 @@ function Account() {
     }
   };
 
+const updateMarketingConsent = async (enabled: boolean) => {
+  try {
+    setSavingMarketingConsent(true);
+
+    const result = await api("/auth/marketing-consent", {
+      method: "PUT",
+      body: JSON.stringify({ marketing_opt_in: enabled }),
+    });
+
+    setUser((previous: UserT | null) =>
+  previous
+    ? {
+        ...previous,
+        marketing_opt_in: result.marketing_opt_in,
+      }
+    : previous
+);
+
+    showToast(
+      enabled
+        ? "Marketing preferences enabled."
+        : "You have opted out of marketing emails and WhatsApp promotions."
+    );
+  } catch (error: any) {
+    showToast(
+      error?.message || "Could not update marketing preferences.",
+      "error"
+    );
+  } finally {
+    setSavingMarketingConsent(false);
+  }
+};
+
   const updatePhone = async () => {
     const digits = newPhone.replace(/\D/g, "");
     if (!/^[6-9]\d{9}$/.test(digits)) { showToast("Please enter a valid 10-digit mobile number.", "error"); return; }
@@ -3744,6 +3819,44 @@ function Account() {
             <div><span className="account-eyebrow">ACCOUNT MOBILE NUMBER</span><h3 style={{ margin: "5px 0 3px" }}>{user.phone ? `+91 ${user.phone}` : "No mobile number added"}</h3><p style={{ margin: 0 }}>Used for account notifications and WhatsApp alerts.</p></div>
           </div>
           <button type="button" className="account-add-address-btn" onClick={() => { setNewPhone(user.phone || ""); setShowPhoneForm(true); }}>Change number</button>
+        </section>
+
+                <section
+          className="accountcard"
+          style={{ marginBottom: 22, padding: 22 }}
+        >
+          <h3>Marketing preferences</h3>
+          <p>
+            Choose whether you receive festival offers, promotions,
+            and product updates by email and WhatsApp.
+          </p>
+
+          <label
+            style={{
+              display: "flex",
+              alignItems: "flex-start",
+              gap: 10,
+              cursor: savingMarketingConsent ? "wait" : "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(user.marketing_opt_in)}
+              disabled={savingMarketingConsent}
+              onChange={(e) =>
+                updateMarketingConsent(e.target.checked)
+              }
+            />
+            <span>
+              Receive marketing emails and WhatsApp promotions from
+              Amma Home Foods.
+            </span>
+          </label>
+
+          <small>
+            You can change this preference at any time.
+            Order and delivery notifications are separate.
+          </small>
         </section>
 
         {/* ================================
