@@ -12560,3 +12560,18 @@ body,
 .admin-2fa-secret { word-break:break-all; font-size:12px; }
 .admin-recovery-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:15px 0 18px; }
 .admin-recovery-grid code { padding:10px; background:#f1f6ef; border-radius:9px; font-weight:800; letter-spacing:.08em; }
+
+
+/* Festive product-price presentation */
+.festive-savings,.catalog-saving-line,.checkout-offer-saved{display:block;color:#147a43;font-size:12px;font-weight:700;margin-top:4px;}
+.catalog-festive-offer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:linear-gradient(90deg,#effaf1,#fff8e5);border:1px solid #d7e9d9;border-radius:10px;padding:7px 9px;margin:8px 0;color:#17653d;font-size:11px;}
+.catalog-festive-offer span{font-weight:800;letter-spacing:.04em;text-transform:uppercase;}
+.catalog-festive-offer b{background:#17653d;color:white;padding:3px 6px;border-radius:5px;}
+.catalog-festive-offer small{color:#536b5a;}
+.pack-buttons .catalog-offer-save{display:block;color:#148344;font-size:10px;font-weight:800;}
+.product-buy .row-price del{display:block;color:#7b847e;font-size:12px;font-weight:500;}
+.product-buy .row-price .catalog-saving-line{font-size:11px;}
+.checkout-product-discount{color:#147a43;font-weight:800;}
+.checkout-offer-saved{font-size:10px;max-width:190px;}
+
+.checkout-regular-line{display:block;color:#7b847e;font-size:11px;text-align:right}.checkout-coupon-box{border:1px solid #dfe8e1;border-radius:12px;padding:12px;margin:14px 0;background:#f8fbf8}.checkout-coupon-box>strong{display:block;font-size:13px;margin-bottom:8px}.checkout-coupon-row{display:flex;gap:8px}.checkout-coupon-row input{min-width:0;flex:1}.checkout-coupon-row button{white-space:nowrap}

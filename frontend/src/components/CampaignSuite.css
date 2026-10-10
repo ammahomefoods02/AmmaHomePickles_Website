@@ -1415,3 +1415,5 @@
   .mk-marquee-track { animation: none; }
   .mk-product-image img, .mk-btn, .mk-create-btn { transition: none; }
 }
+
+.mk-sale-label{display:block!important;color:#147a43!important;font-weight:800!important;font-size:10px!important;letter-spacing:.04em}.mk-product-price del{display:block;color:#7c887f;font-size:12px;font-weight:500}.mk-saved-line{display:block;color:#147a43;font-weight:800;font-size:11px}

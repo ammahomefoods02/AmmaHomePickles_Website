@@ -83,6 +83,78 @@ async def security_rate_limit_middleware(request: Request, call_next):
 
 def now(): return datetime.now(timezone.utc)
 
+
+def parse_offer_datetime(value):
+    """Parse an offer timestamp; naive admin dates are interpreted as India local time."""
+    if not value:
+        return None
+    try:
+        raw = str(value).strip().replace("Z", "+00:00")
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def product_offer_is_live(product, at=None):
+    if not product or not bool(product.get("offer_active")):
+        return False
+    at = at or now()
+    starts = parse_offer_datetime(product.get("offer_start_at"))
+    ends = parse_offer_datetime(product.get("offer_end_at"))
+    if starts and at < starts:
+        return False
+    if ends and at > ends:
+        return False
+    return True
+
+
+def product_catalog_variants(product):
+    """Prefer the product's canonical `prices` list, while preserving offer metadata."""
+    existing = {str(v.get("weight")): v for v in (product or {}).get("variants", []) if v.get("weight")}
+    source = (product or {}).get("prices") or []
+    if isinstance(source, dict):
+        source = [{"weight": k, "price": v} for k, v in source.items()]
+    if isinstance(source, list) and source:
+        result = []
+        seen = set()
+        for row in source:
+            weight = str(row.get("weight") or "").strip()
+            if not weight or weight in seen:
+                continue
+            seen.add(weight)
+            old = existing.get(weight, {})
+            result.append({**old, "weight": weight, "price": float(row.get("price", old.get("price", 0)) or 0), "regular_price": float(old.get("regular_price", 0) or 0)})
+        return result
+    return list((product or {}).get("variants", []))
+
+
+def variant_price_snapshot(product, variant, at=None):
+    """Return server-authoritative regular/sale pricing for one product weight."""
+    base = max(0.0, float(variant.get("price", 0) or 0))
+    reference = max(0.0, float(variant.get("regular_price", 0) or 0))
+    live = product_offer_is_live(product, at)
+    # Only advertise/apply a discount when the configured reference price is higher.
+    valid_offer = live and reference > base
+    if product.get("offer_active") and reference > 0 and not live:
+        effective = reference
+    elif valid_offer:
+        effective = base
+    else:
+        effective = base
+        reference = base
+    return {
+        "price": round(effective, 2),
+        "regular_price": round(reference if valid_offer or (product.get("offer_active") and reference > base) else effective, 2),
+        "offer_applied": bool(valid_offer),
+        "discount": round(max(0.0, reference - effective), 2) if valid_offer else 0.0,
+        "discount_percent": round((reference - effective) * 100 / reference) if valid_offer and reference else 0,
+        "offer_label": str(product.get("offer_label") or "Festival Offer") if valid_offer else "",
+    }
+
+
 IST = ZoneInfo("Asia/Kolkata")
 
 def now_ist_text(value=None):
@@ -250,6 +322,11 @@ class ProductIn(BaseModel):
     category: str
     images: list[str] = []
     variants: list[dict] = []
+    prices: list[dict] = []
+    offer_active: bool = False
+    offer_start_at: Optional[str] = None
+    offer_end_at: Optional[str] = None
+    offer_label: str = "Dasara Offer"
     tags: list[str] = []
     isVeg: bool = True
     rating: float = 0
@@ -275,6 +352,29 @@ class OrderIn(BaseModel):
     payment_method: str = "cod"
     notes: str = ""
     coupon_code: Optional[str] = None
+
+
+class PricingQuoteItem(BaseModel):
+    product_id: str
+    weight: str
+    quantity: int = Field(ge=1)
+
+
+class PricingQuoteIn(BaseModel):
+    items: list[PricingQuoteItem]
+
+
+class BulkOfferProductIn(BaseModel):
+    product_id: str
+    offer_active: bool = False
+    offer_start_at: Optional[str] = None
+    offer_end_at: Optional[str] = None
+    offer_label: str = "Dasara Offer"
+    variants: list[dict] = Field(default_factory=list)
+
+
+class BulkOfferIn(BaseModel):
+    products: list[BulkOfferProductIn]
 
 
 class StatusIn(BaseModel):
@@ -2322,6 +2422,59 @@ def product(pid:str):
     if not x: raise HTTPException(404,"Product not found")
     return clean_doc(x)
 
+@app.put("/api/admin/products/bulk-offers")
+def bulk_update_product_offers(x: BulkOfferIn, u=Depends(admin_user)):
+    updated = 0
+    for row in x.products:
+        try:
+            oid = __import__("bson").ObjectId(row.product_id)
+        except Exception:
+            continue
+        product = db.products.find_one({"_id": oid})
+        if not product:
+            continue
+        submitted = {str(v.get("weight")): v for v in row.variants if v.get("weight")}
+        existing_by_weight = {str(v.get("weight")): v for v in product.get("variants", []) if v.get("weight")}
+        # The legacy `prices` list is the canonical catalogue price list in this
+        # project. Merge it into variants so every listed pack size is orderable.
+        catalogue_prices = product.get("prices") or []
+        if isinstance(catalogue_prices, dict):
+            catalogue_prices = [{"weight": k, "price": v} for k, v in catalogue_prices.items()]
+        source_rows = catalogue_prices if isinstance(catalogue_prices, list) and catalogue_prices else product.get("variants", [])
+        variants = []
+        seen = set()
+        for source in source_rows:
+            weight = str(source.get("weight") or "").strip()
+            if not weight or weight in seen:
+                continue
+            seen.add(weight)
+            old_variant = existing_by_weight.get(weight, {})
+            change = submitted.get(weight, {})
+            item = dict(old_variant)
+            item["weight"] = weight
+            try:
+                item["price"] = float(source.get("price", old_variant.get("price", 0)) or 0)
+            except (TypeError, ValueError):
+                item["price"] = float(old_variant.get("price", 0) or 0)
+            try:
+                regular = float(change.get("regular_price", old_variant.get("regular_price", 0)) or 0)
+            except (TypeError, ValueError):
+                regular = 0.0
+            item["regular_price"] = max(0.0, regular)
+            variants.append(item)
+        result = db.products.update_one({"_id": oid}, {"$set": {
+            "variants": variants,
+            "offer_active": bool(row.offer_active),
+            "offer_start_at": row.offer_start_at,
+            "offer_end_at": row.offer_end_at,
+            "offer_label": (row.offer_label or "Festival Offer").strip()[:80],
+            "updated_at": now(),
+        }})
+        if result.matched_count:
+            updated += 1
+    return {"ok": True, "updated": updated}
+
+
 @app.post("/api/admin/products")
 def create_product(x:ProductIn, u=Depends(admin_user)):
     d=x.model_dump(); d["created_at"]=now(); d["updated_at"]=now()
@@ -4344,21 +4497,70 @@ def expire_abandoned_razorpay_orders():
             pass
 
     return len(expired)
+@app.post("/api/pricing/quote")
+def pricing_quote(x: PricingQuoteIn):
+    if not x.items:
+        raise HTTPException(400, "Cart is empty")
+    lines = []
+    subtotal = 0.0
+    regular_subtotal = 0.0
+    product_discount = 0.0
+    for it in x.items:
+        try:
+            product = db.products.find_one({"_id": __import__("bson").ObjectId(it.product_id), "is_active": True})
+        except Exception:
+            product = None
+        if not product:
+            raise HTTPException(400, "Product unavailable")
+        variant = next((v for v in product_catalog_variants(product) if str(v.get("weight")) == str(it.weight)), None)
+        if not variant:
+            raise HTTPException(400, f"Variant unavailable: {product.get('name', 'Product')} {it.weight}")
+        pricing = variant_price_snapshot(product, variant)
+        unit = float(pricing["price"])
+        regular = float(pricing["regular_price"])
+        line_total = unit * it.quantity
+        line_regular = regular * it.quantity
+        saved = max(0.0, line_regular - line_total) if pricing["offer_applied"] else 0.0
+        subtotal += line_total
+        regular_subtotal += line_regular
+        product_discount += saved
+        lines.append({
+            "product_id": str(product["_id"]), "name": product.get("name", "Product"),
+            "weight": it.weight, "quantity": it.quantity, "unit_price": round(unit, 2),
+            "regular_price": round(regular, 2), "line_total": round(line_total, 2),
+            "discount": round(saved, 2), "discount_percent": pricing["discount_percent"],
+            "offer_applied": pricing["offer_applied"], "offer_label": pricing["offer_label"],
+        })
+    delivery_settings = db.settings.find_one({"key": "delivery"}) or {"enabled": False, "charge": 0}
+    delivery = float(delivery_settings.get("charge", 0) or 0) if delivery_settings.get("enabled", False) else 0.0
+    return {
+        "items": lines, "subtotal": round(subtotal, 2),
+        "regular_subtotal": round(regular_subtotal, 2),
+        "product_discount": round(product_discount, 2),
+        "delivery": round(delivery, 2), "total": round(subtotal + delivery, 2),
+    }
+
+
 @app.post("/api/orders")
 def create_order(x:OrderIn,u=Depends(auth)):
     expire_abandoned_razorpay_orders()
 
     if not x.items: raise HTTPException(400,"Cart is empty")
-    items=[]; subtotal=0
+    items=[]; subtotal=0.0; regular_subtotal=0.0; product_discount=0.0
     for it in x.items:
         try: p=db.products.find_one({"_id":__import__("bson").ObjectId(it.product_id),"is_active":True})
         except: p=None
         if not p: raise HTTPException(400,"Product unavailable")
-        variant=next((v for v in p.get("variants",[]) if v.get("weight")==it.weight),None)
+        variant=next((v for v in product_catalog_variants(p) if str(v.get("weight"))==str(it.weight)),None)
         if not variant: raise HTTPException(400,f"Variant unavailable: {p['name']} {it.weight}")
-        price=float(variant["price"])
-        items.append({"product_id":p["_id"],"name":p["name"],"weight":it.weight,"quantity":it.quantity,"price":price})
+        pricing=variant_price_snapshot(p,variant)
+        price=float(pricing["price"])
+        regular=float(pricing["regular_price"])
+        line_discount=float(pricing["discount"])*it.quantity if pricing["offer_applied"] else 0.0
+        items.append({"product_id":p["_id"],"name":p["name"],"weight":it.weight,"quantity":it.quantity,"price":price,"regular_price":regular,"product_discount":round(line_discount,2),"offer_applied":pricing["offer_applied"],"offer_label":pricing["offer_label"]})
         subtotal+=price*it.quantity
+        regular_subtotal+=regular*it.quantity
+        product_discount+=line_discount
             # DELIVERY CHARGE
     delivery_settings = db.settings.find_one(
         {"key": "delivery"}
@@ -4457,7 +4659,9 @@ def create_order(x:OrderIn,u=Depends(auth)):
         "phone": customer_phone,
         "shipping": shipping,
         "items": items,
-        "subtotal": subtotal,
+        "subtotal": round(subtotal, 2),
+        "regular_subtotal": round(regular_subtotal, 2),
+        "product_discount": round(product_discount, 2),
         "delivery_charge": delivery,
         "discount": discount,
         "coupon": coupon_snapshot,

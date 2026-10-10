@@ -138,7 +138,12 @@ type Product = {
   description?: string;
   category: string;
   images: string[];
-  variants: { weight: string; price: number }[];
+  variants: { weight: string; price: number; regular_price?: number }[];
+  prices?: { weight: string; price: number }[];
+  offer_active?: boolean;
+  offer_start_at?: string;
+  offer_end_at?: string;
+  offer_label?: string;
   is_active: boolean;
   featured: boolean;
   show_home: boolean;
@@ -154,6 +159,20 @@ type CartItem = {
   price: number;
   quantity: number;
 };
+
+function offerIsLive(product: any, at = new Date()) {
+  if (!product?.offer_active) return false;
+  const start = product.offer_start_at ? new Date(product.offer_start_at).getTime() : 0;
+  const end = product.offer_end_at ? new Date(product.offer_end_at).getTime() : Number.POSITIVE_INFINITY;
+  return (!start || at.getTime() >= start) && at.getTime() <= end;
+}
+function variantPricing(product: any, variant: any, at = new Date()) {
+  const sale = Math.max(0, Number(variant?.price || 0));
+  const regular = Math.max(0, Number(variant?.regular_price || 0));
+  const live = offerIsLive(product, at) && regular > sale;
+  if (product?.offer_active && regular > sale && !live) return { price: regular, regularPrice: regular, saved: 0, percent: 0, live: false };
+  return { price: sale, regularPrice: live ? regular : sale, saved: live ? regular - sale : 0, percent: live && regular ? Math.round((regular - sale) * 100 / regular) : 0, live };
+}
 
 async function api(path: string, opts: any = {}) {
   const token = localStorage.getItem("token");
@@ -196,18 +215,18 @@ async function api(path: string, opts: any = {}) {
         ? [p.image]
         : [],
 
-    variants: p.variants?.length
-      ? p.variants
-      : Object.entries(p.prices || {}).map(
-          ([weight, price]) => ({
-            weight,
-            price: Number(price),
-          })
-        ),
+    variants: Array.isArray(p.prices) && p.prices.length
+      ? p.prices.map((priceEntry: any) => {
+          const old = (p.variants || []).find((v: any) => String(v.weight) === String(priceEntry.weight));
+          return { weight: priceEntry.weight, price: Number(priceEntry.price || 0), regular_price: Number(old?.regular_price || 0) };
+        })
+      : p.variants?.length
+        ? p.variants
+        : Object.entries(p.prices || {}).map(([weight, price]) => ({ weight, price: Number(price) })),
   });
 
   if (
-    path === "/products" &&
+    path.startsWith("/products") &&
     Array.isArray(data)
   ) {
     return data.map(normalizeProduct);
@@ -280,16 +299,24 @@ function Provider({ children }: { children: React.ReactNode }) {
   }, []);
   useEffect(() => localStorage.setItem("cart", JSON.stringify(cart)), [cart]);
   const add = (p: Product, w: string) => {
-    const v = p.variants.find((x) => x.weight === w) || p.variants[0];
+    const canonicalVariants = Array.isArray(p.prices) && p.prices.length
+      ? p.prices.map((priceEntry: any) => {
+          const old = (p.variants || []).find((x) => String(x.weight) === String(priceEntry.weight));
+          return { weight: priceEntry.weight, price: Number(priceEntry.price || 0), regular_price: Number(old?.regular_price || 0) };
+        })
+      : (p.variants || []);
+    const normalizedProduct = { ...p, variants: canonicalVariants } as Product;
+    const v = canonicalVariants.find((x: any) => x.weight === w) || canonicalVariants[0];
     if (!v) return;
+    const currentPricing = variantPricing(normalizedProduct, v);
     setCart((c) => {
       const i = c.findIndex((x) => x.product._id === p._id && x.weight === w);
       if (i >= 0) {
         const n = [...c];
-        n[i] = { ...n[i], quantity: n[i].quantity + 1 };
+        n[i] = { ...n[i], product: normalizedProduct, price: currentPricing.price, quantity: n[i].quantity + 1 };
         return n;
       }
-      return [...c, { product: p, weight: w, price: v.price, quantity: 1 }];
+      return [...c, { product: normalizedProduct, weight: w, price: currentPricing.price, quantity: 1 }];
     });
   };
   const remove = (id: string, w: string) =>
@@ -310,7 +337,10 @@ function Provider({ children }: { children: React.ReactNode }) {
     showToast("Logged out successfully.");
     window.setTimeout(() => window.location.assign("/"), 350);
   };
-  const total = cart.reduce((s, x) => s + x.price * x.quantity, 0);
+  const total = cart.reduce((s, x) => {
+    const variant = x.product.variants.find((v) => v.weight === x.weight);
+    return s + variantPricing(x.product, variant).price * x.quantity;
+  }, 0);
   return (
     <AppCtx.Provider
       value={{ user, setUser, cart, add, remove, qty, total, logout }}
@@ -1030,7 +1060,7 @@ function Home() {
                       <p>{p.subtitle}</p>
                       {p.variants[0] && (
                         <strong>
-                          {formatINR(p.variants[0].price)} / {p.variants[0].weight}
+                          {formatINR(variantPricing(p, p.variants[0]).price)} / {p.variants[0].weight}
                         </strong>
                       )}
                     </div>
@@ -1628,7 +1658,7 @@ const v = variants.find((x) => x.weight === w) || variants[0];
             ))}
           </div>
           <div className="price">
-            {formatINR(v?.price || 0)}
+            {v && variantPricing(p, v).live ? <><del>{formatINR(variantPricing(p, v).regularPrice)}</del> <strong>{formatINR(variantPricing(p, v).price)}</strong><small className="festive-savings">{variantPricing(p, v).percent}% OFF · Save {formatINR(variantPricing(p, v).saved)}</small></> : formatINR(v ? variantPricing(p, v).price : 0)}
             <small> / {w}</small>
           </div>
         </div>
@@ -1679,11 +1709,11 @@ function ProductDetail() {
                 onClick={() => setW(x.weight)}
               >
                 {x.weight}
-                <small>{formatINR(x.price)}</small>
+                <small>{formatINR(variantPricing(p, x).price)}{variantPricing(p, x).live ? ` · ${variantPricing(p, x).percent}% OFF` : ""}</small>
               </button>
             ))}
           </div>
-          <div className="bigprice">{formatINR(v.price)}</div>
+          <div className="bigprice">{variantPricing(p, v).live && <del>{formatINR(variantPricing(p, v).regularPrice)}</del>} {formatINR(variantPricing(p, v).price)}{variantPricing(p, v).live && <small className="festive-savings">{p.offer_label || "FESTIVE OFFER"} · Save {formatINR(variantPricing(p, v).saved)}</small>}</div>
           <button className="btn primary wide" onClick={() => add(p, w)}>
             Add to Cart
           </button>
@@ -1907,7 +1937,7 @@ function Login() {
         "/auth/signup/resend-otp",
         {
           method: "POST",
-          body: JSON.stringify(f),
+          body: JSON.stringify({ ...f }),
         }
       );
 
@@ -2412,7 +2442,7 @@ const grandTotal = total + deliveryCharge;
                       </button>
                     </div>
                   </div>
-                  <strong>{formatINR(x.price * x.quantity)}</strong>
+                  <strong>{formatINR((variantPricing(x.product, x.product.variants.find((v) => v.weight === x.weight)).price) * x.quantity)}{variantPricing(x.product, x.product.variants.find((v) => v.weight === x.weight)).live && <small className="festive-savings">Saved {formatINR(variantPricing(x.product, x.product.variants.find((v) => v.weight === x.weight)).saved * x.quantity)}</small>}</strong>
                   <button
                     className="remove"
                     onClick={() => remove(x.product._id, x.weight)}
@@ -6944,6 +6974,77 @@ function CustomerDrawer({
   );
 }
 
+function BulkOfferPricing({ products, reload }: any) {
+  const [rows, setRows] = useState<any[]>([]);
+  const [startAt, setStartAt] = useState("2026-10-13T00:00");
+  const [endAt, setEndAt] = useState("2026-10-20T23:59");
+  const [label, setLabel] = useState("Dasara Offer");
+  const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState("");
+
+  useEffect(() => {
+    setRows((products || []).map((p: any) => {
+      const source = Array.isArray(p.prices) && p.prices.length ? p.prices : (p.variants || []);
+      return {
+        product_id: p._id,
+        name: p.name,
+        category: p.category,
+        offer_active: !!p.offer_active,
+        variants: source.map((v: any) => {
+          const existing = (p.variants || []).find((x: any) => String(x.weight) === String(v.weight));
+          return { weight: v.weight, price: Number(v.price || 0), regular_price: Number(existing?.regular_price || 0) };
+        }),
+      };
+    }));
+    const first = (products || []).find((p: any) => p.offer_start_at || p.offer_end_at);
+    if (first?.offer_start_at) setStartAt(String(first.offer_start_at).slice(0, 16));
+    if (first?.offer_end_at) setEndAt(String(first.offer_end_at).slice(0, 16));
+    if (first?.offer_label) setLabel(first.offer_label);
+  }, [products]);
+
+  const updateRow = (productId: string, patch: any) => setRows((current) => current.map((row) => row.product_id === productId ? { ...row, ...patch } : row));
+  const updateVariant = (productId: string, weight: string, value: number) => setRows((current) => current.map((row) => row.product_id !== productId ? row : { ...row, variants: row.variants.map((v: any) => v.weight === weight ? { ...v, regular_price: value } : v) }));
+  const visible = rows.filter((r) => `${r.name} ${r.category}`.toLowerCase().includes(search.toLowerCase()));
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const result = await api("/admin/products/bulk-offers", {
+        method: "PUT",
+        body: JSON.stringify({ products: rows.map((r) => ({
+          product_id: r.product_id,
+          offer_active: r.offer_active,
+          offer_start_at: startAt || null,
+          offer_end_at: endAt || null,
+          offer_label: label,
+          variants: r.variants.map((v: any) => ({ weight: v.weight, regular_price: Number(v.regular_price || 0) })),
+        })) }),
+      });
+      showToast(`Saved festive pricing for ${result.updated} products.`);
+      await reload();
+    } catch (e: any) {
+      showToast(e?.message || "Could not save festive prices.", "error");
+    } finally { setSaving(false); }
+  };
+
+  return <section className="accountcard" style={{ marginBottom: 22 }}>
+    <div className="sectionbar"><div><h2>Festival Product Offers <small>Bulk pricing control</small></h2><small>Set regular prices per pack size, schedule the offer, and enable products in one save.</small></div><button className="btn primary" type="button" onClick={save} disabled={saving}>{saving ? "Saving…" : "Save all offer settings"}</button></div>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 12, padding: "12px 0 18px" }}>
+      <label>Offer label<input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Dasara Offer" /></label>
+      <label>Starts at<input type="datetime-local" value={startAt} onChange={(e) => setStartAt(e.target.value)} /></label>
+      <label>Ends at<input type="datetime-local" value={endAt} onChange={(e) => setEndAt(e.target.value)} /></label>
+      <label>Find product<input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search all products" /></label>
+    </div>
+    <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 720 }}><thead><tr><th style={{ textAlign: "left", padding: 10 }}>Product</th><th style={{ textAlign: "left", padding: 10 }}>Pack size</th><th style={{ textAlign: "right", padding: 10 }}>Current offer price</th><th style={{ textAlign: "right", padding: 10 }}>Regular price</th><th style={{ textAlign: "center", padding: 10 }}>Enable</th></tr></thead><tbody>{visible.flatMap((row) => row.variants.map((v: any, i: number) => <tr key={`${row.product_id}-${v.weight}`} style={{ borderTop: "1px solid #e7ece8" }}>
+      {i === 0 && <td rowSpan={row.variants.length} style={{ padding: 10, verticalAlign: "top", minWidth: 180 }}><strong>{row.name}</strong><small style={{ display: "block", color: "#718078" }}>{row.category}</small></td>}
+      <td style={{ padding: 10 }}>{v.weight}</td><td style={{ padding: 10, textAlign: "right", fontWeight: 700 }}>₹{Number(v.price).toLocaleString("en-IN")}</td>
+      <td style={{ padding: 8, textAlign: "right" }}><input aria-label={`${row.name} ${v.weight} regular price`} type="number" min={0} value={v.regular_price || ""} placeholder="Enter verified price" style={{ width: 150, textAlign: "right" }} onChange={(e) => updateVariant(row.product_id, v.weight, Number(e.target.value || 0))} /></td>
+      {i === 0 && <td rowSpan={row.variants.length} style={{ padding: 10, textAlign: "center", verticalAlign: "top" }}><input aria-label={`Enable offer for ${row.name}`} type="checkbox" checked={row.offer_active} onChange={(e) => updateRow(row.product_id, { offer_active: e.target.checked })} /></td>}
+    </tr>))}</tbody></table></div>
+    <p style={{ color: "#65736a", fontSize: 12, lineHeight: 1.5, marginTop: 12 }}>Safety check: only a verified normal selling price higher than the current offer price produces a discount badge. Leave a regular price blank until verified; no invented discounts are published. The backend recalculates order totals from the saved product and weight.</p>
+  </section>;
+}
+
 function ProductAdmin({ products, reload }: any) {
   const emptyForm = {
     name: "",
@@ -6951,7 +7052,12 @@ function ProductAdmin({ products, reload }: any) {
     description: "",
     category: "Pickles",
     images: [],
-    variants: [{ weight: "1kg", price: 0 }],
+    variants: [{ weight: "1kg", price: 0, regular_price: 0 }],
+    prices: [],
+    offer_active: false,
+    offer_start_at: "2026-10-13T00:00",
+    offer_end_at: "2026-10-20T23:59",
+    offer_label: "Dasara Offer",
     tags: [],
     isVeg: true,
     rating: 0,
@@ -7005,7 +7111,8 @@ function ProductAdmin({ products, reload }: any) {
     setEditingId(null);
     setF({
       ...emptyForm,
-      variants: [{ weight: "1kg", price: 0 }],
+      variants: [{ weight: "1kg", price: 0, regular_price: 0 }],
+      offer_active: false,
     });
     setFile(null);
   };
@@ -7032,12 +7139,19 @@ function ProductAdmin({ products, reload }: any) {
           : [],
 
       variants:
-        Array.isArray(p.variants) && p.variants.length
-          ? p.variants.map((v: any) => ({
-              weight: v.weight || "",
-              price: Number(v.price || 0),
-            }))
-          : [{ weight: "1kg", price: 0 }],
+        Array.isArray(p.prices) && p.prices.length
+          ? p.prices.map((v: any) => {
+              const existing = (p.variants || []).find((x: any) => String(x.weight) === String(v.weight));
+              return { weight: v.weight || "", price: Number(v.price || 0), regular_price: Number(existing?.regular_price || 0) };
+            })
+          : Array.isArray(p.variants) && p.variants.length
+            ? p.variants.map((v: any) => ({ weight: v.weight || "", price: Number(v.price || 0), regular_price: Number(v.regular_price || 0) }))
+            : [{ weight: "1kg", price: 0, regular_price: 0 }],
+      prices: Array.isArray(p.prices) ? [...p.prices] : [],
+      offer_active: !!p.offer_active,
+      offer_start_at: String(p.offer_start_at || "2026-10-13T00:00").slice(0, 16),
+      offer_end_at: String(p.offer_end_at || "2026-10-20T23:59").slice(0, 16),
+      offer_label: p.offer_label || "Dasara Offer",
 
       tags: Array.isArray(p.tags) ? [...p.tags] : [],
 
@@ -7079,6 +7193,7 @@ function ProductAdmin({ products, reload }: any) {
           method: "PUT",
           body: JSON.stringify({
             ...f,
+            prices: f.variants.map((v: any) => ({ weight: v.weight, price: Number(v.price || 0) })),
             name: f.name.trim(),
           }),
         });
@@ -7346,6 +7461,19 @@ function ProductAdmin({ products, reload }: any) {
         {/* VARIANTS */}
         <div>
           <strong>Pack Sizes / Prices</strong>
+          <small style={{ display: "block", color: "#66736b", marginTop: 4 }}>Sale price is the current catalogue price. Regular price is the genuine normal selling price used to calculate the festival saving.</small>
+        </div>
+        <div className="offer-admin-panel" style={{ border: "1px solid #d9e6dc", borderRadius: 14, padding: 16, margin: "12px 0", background: "#f5faf6" }}>
+          <strong>Festive offer controls</strong>
+          <label style={{ display: "flex", gap: 8, alignItems: "center", margin: "12px 0" }}>
+            <input type="checkbox" checked={!!f.offer_active} onChange={(e) => setF({ ...f, offer_active: e.target.checked })} /> Enable scheduled offer for this product
+          </label>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 12 }}>
+            <label>Offer label<input value={f.offer_label || "Dasara Offer"} onChange={(e) => setF({ ...f, offer_label: e.target.value })} placeholder="Dasara Offer" /></label>
+            <label>Offer starts<input type="datetime-local" value={f.offer_start_at || ""} onChange={(e) => setF({ ...f, offer_start_at: e.target.value })} /></label>
+            <label>Offer ends<input type="datetime-local" value={f.offer_end_at || ""} onChange={(e) => setF({ ...f, offer_end_at: e.target.value })} /></label>
+          </div>
+          <small style={{ display: "block", marginTop: 8, color: "#66736b" }}>Offers only activate when the regular price is higher than the sale price and the current time is inside this schedule. Verify the regular price before enabling.</small>
         </div>
 
         {f.variants.map(
@@ -7392,6 +7520,17 @@ function ProductAdmin({ products, reload }: any) {
                   });
                 }}
               />
+              <input
+                type="number"
+                min="0"
+                placeholder="Regular price (optional)"
+                value={v.regular_price || ""}
+                onChange={(e) => {
+                  const a = [...f.variants];
+                  a[i] = { ...v, regular_price: Number(e.target.value || 0) };
+                  setF({ ...f, variants: a });
+                }}
+              />
 
               {f.variants.length > 1 && (
                 <button
@@ -7426,6 +7565,7 @@ function ProductAdmin({ products, reload }: any) {
                 {
                   weight: "",
                   price: 0,
+                  regular_price: 0,
                 },
               ],
             })
@@ -7570,6 +7710,8 @@ function ProductAdmin({ products, reload }: any) {
           )}
         </div>
       </div>
+
+      <BulkOfferPricing products={products} reload={reload} />
 
       {/* MONGODB PRODUCTS */}
       <div className="adminproductlist">

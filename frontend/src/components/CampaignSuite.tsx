@@ -237,7 +237,20 @@ export function CampaignExperience({
   const orderMessage = `Hi Amma Home Foods! I would like to order your ${eventName} festival specials. Please share the available products and prices.`;
 
   const getImage = (p: any) => p?.images?.[0] || p?.image || p?.image_url || "/placeholder.jpg";
-  const getVariant = (p: any) => (Array.isArray(p?.variants) && p.variants.length ? p.variants[0] : null);
+  const getVariant = (p: any) => {
+    if (Array.isArray(p?.prices) && p.prices.length) return p.prices[0];
+    return Array.isArray(p?.variants) && p.variants.length ? p.variants[0] : null;
+  };
+  const getOfferPricing = (p: any, v: any) => {
+    const sale = Number(v?.price || 0);
+    const regular = Number(v?.regular_price || 0);
+    const now = Date.now();
+    const start = p?.offer_start_at ? new Date(p.offer_start_at).getTime() : 0;
+    const end = p?.offer_end_at ? new Date(p.offer_end_at).getTime() : Number.POSITIVE_INFINITY;
+    const live = Boolean(p?.offer_active) && now >= start && now <= end && regular > sale;
+    if (p?.offer_active && regular > sale && !live) return { price: regular, regular, saved: 0, percent: 0, live: false };
+    return { price: sale, regular: live ? regular : sale, saved: live ? regular - sale : 0, percent: live && regular ? Math.round((regular-sale)*100/regular) : 0, live };
+  };
 
   return (
     <section className={`premium-campaign premium-campaign-v2 campaign-${theme}`}>
@@ -313,7 +326,7 @@ export function CampaignExperience({
               <div className="mk-countdown-card">
                 <div>
                   <Clock3 size={16} />
-                  <span>OFFER ENDS IN</span>
+                  <span>OFFER STARTS IN</span>
                 </div>
                 <strong>{remaining}</strong>
                 <small>Days&nbsp;&nbsp; Hours&nbsp;&nbsp; Minutes&nbsp;&nbsp; Seconds</small>
@@ -374,7 +387,8 @@ export function CampaignExperience({
           <div className="mk-product-grid">
             {products.map((product: any, index: number) => {
               const variant = getVariant(product);
-              const price = variant?.price ?? product?.price ?? 0;
+              const pricing = getOfferPricing(product, variant);
+              const price = pricing.price ?? product?.price ?? 0;
               const weight = variant?.weight || "";
               return (
                 <motion.article
@@ -401,8 +415,10 @@ export function CampaignExperience({
                     <p>{product.subtitle || product.description || "Traditional homemade favourite"}</p>
                     <div className="mk-product-bottom">
                       <div className="mk-product-price">
+                        {pricing.live && <><small className="mk-sale-label">{product.offer_label || "FESTIVE OFFER"} · {pricing.percent}% OFF</small><del>₹{Number(pricing.regular).toLocaleString("en-IN")}</del></>}
                         <strong>₹{Number(price).toLocaleString("en-IN")}</strong>
                         {weight && <small>/ {weight}</small>}
+                        {pricing.live && <small className="mk-saved-line">You save ₹{Number(pricing.saved).toLocaleString("en-IN")}</small>}
                       </div>
                       <button
                         type="button"

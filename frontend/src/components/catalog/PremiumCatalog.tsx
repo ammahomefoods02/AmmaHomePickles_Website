@@ -25,6 +25,7 @@ import { api } from "../../lib/api";
 type Variant = {
   weight: string;
   price: number;
+  regular_price?: number;
 };
 
 type Product = {
@@ -44,6 +45,10 @@ type Product = {
 
   // Some existing products may use prices
   prices?: Variant[];
+  offer_active?: boolean;
+  offer_start_at?: string;
+  offer_end_at?: string;
+  offer_label?: string;
 
   tags?: string[];
   rating?: number;
@@ -60,6 +65,19 @@ type CatalogProps = {
 
 function formatPrice(value: number) {
   return `₹${Number(value || 0).toLocaleString("en-IN")}`;
+}
+function offerIsLive(product: Product, at = new Date()) {
+  if (!product.offer_active) return false;
+  const start = product.offer_start_at ? new Date(product.offer_start_at).getTime() : 0;
+  const end = product.offer_end_at ? new Date(product.offer_end_at).getTime() : Number.POSITIVE_INFINITY;
+  return (!start || at.getTime() >= start) && at.getTime() <= end;
+}
+function getVariantPricing(product: Product, variant?: Variant) {
+  const sale = Number(variant?.price || 0);
+  const regular = Number(variant?.regular_price || 0);
+  const live = offerIsLive(product) && regular > sale;
+  if (product.offer_active && regular > sale && !live) return { price: regular, regular, saved: 0, percent: 0, live: false };
+  return { price: sale, regular: live ? regular : sale, saved: live ? regular - sale : 0, percent: live && regular ? Math.round((regular - sale) * 100 / regular) : 0, live };
 }
 
 export default function PremiumCatalog({
@@ -83,7 +101,14 @@ export default function PremiumCatalog({
     api(`/products?category=${encodeURIComponent(category)}`)
       .then((data) => {
         if (!cancelled) {
-          setProducts(Array.isArray(data) ? data : []);
+          const rows = Array.isArray(data) ? data : [];
+          setProducts(rows.map((p: Product) => Array.isArray(p.prices) && p.prices.length ? {
+            ...p,
+            variants: p.prices.map((priceEntry) => {
+              const existing = (p.variants || []).find((v) => String(v.weight) === String(priceEntry.weight));
+              return { weight: priceEntry.weight, price: Number(priceEntry.price || 0), regular_price: Number(existing?.regular_price || 0) };
+            }),
+          } : p));
         }
       })
       .catch(() => {
@@ -661,6 +686,13 @@ function PremiumProductRow({
           </div>
         </div>
 
+        {variant && getVariantPricing(product, variant).live && (
+          <div className="catalog-festive-offer">
+            <span>{product.offer_label || "FESTIVE OFFER"}</span>
+            <b>{getVariantPricing(product, variant).percent}% OFF</b>
+            <small>Save {formatPrice(getVariantPricing(product, variant).saved)} per pack</small>
+          </div>
+        )}
         <h3 onClick={onOpen}>
           {product.name}
         </h3>
@@ -697,7 +729,8 @@ function PremiumProductRow({
                     setWeight(v.weight)
                   }
                 >
-                  <b>{formatPrice(v.price)}</b>
+                  <b>{formatPrice(getVariantPricing(product, v).price)}</b>
+                  {getVariantPricing(product, v).live && <small className="catalog-offer-save">{getVariantPricing(product, v).percent}% OFF</small>}
                   <small>{v.weight}</small>
                 </button>
               ))}
@@ -731,11 +764,9 @@ function PremiumProductRow({
 
             <div className="row-price">
               <strong>
-                {formatPrice(
-                  (variant?.price || 0) *
-                    quantity
-                )}
+                {formatPrice(getVariantPricing(product, variant).price * quantity)}
               </strong>
+              {getVariantPricing(product, variant).live && <><del>{formatPrice(getVariantPricing(product, variant).regular * quantity)}</del><small className="catalog-saving-line">You save {formatPrice(getVariantPricing(product, variant).saved * quantity)}</small></>}
             </div>
 
             <button
@@ -952,7 +983,8 @@ function ProductDrawer({
                 >
                   <b>{v.weight}</b>
                   <span>
-                    {formatPrice(v.price)}
+                    {formatPrice(getVariantPricing(product, v).price)}
+                    {getVariantPricing(product, v).live && <small className="catalog-saving-line"> {getVariantPricing(product, v).percent}% OFF</small>}
                   </span>
 
                   {v.weight === weight && (
@@ -1004,10 +1036,8 @@ function ProductDrawer({
             </div>
 
             <strong>
-              {formatPrice(
-                (variant?.price || 0) *
-                  quantity
-              )}
+              {formatPrice(getVariantPricing(product, variant).price * quantity)}
+              {getVariantPricing(product, variant).live && <small className="catalog-saving-line">You save {formatPrice(getVariantPricing(product, variant).saved * quantity)}</small>}
             </strong>
           </div>
 
