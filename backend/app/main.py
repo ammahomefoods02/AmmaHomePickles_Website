@@ -7032,6 +7032,90 @@ def validate_coupon(code:str,subtotal:float):
     discount=min(discount,subtotal)
     return {"valid":True,"code":c["code"],"discount":round(discount,2),"subtotal":subtotal}
 
+# ---------- COUPON ADMIN CONTROLS ----------
+@app.get("/api/admin/coupons")
+def admin_list_coupons(u=Depends(admin_user)):
+    return [clean_doc(c) for c in db.coupons.find({}).sort([("created_at", DESCENDING)])]
+
+@app.patch("/api/admin/coupons/{coupon_id}")
+def admin_update_coupon(coupon_id: str, payload: dict, u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oid = ObjectId(coupon_id)
+    except Exception: raise HTTPException(400, "Invalid coupon id")
+    allowed = {"active", "discount_type", "discount_value", "min_subtotal", "max_discount", "max_uses", "starts_at", "ends_at"}
+    changes = {k:v for k,v in payload.items() if k in allowed}
+    if not changes: raise HTTPException(400, "No supported coupon fields supplied")
+    if "discount_type" in changes and changes["discount_type"] not in {"percent", "fixed"}: raise HTTPException(400, "Invalid discount type")
+    if "discount_value" in changes and float(changes["discount_value"]) <= 0: raise HTTPException(400, "Discount must be positive")
+    changes["updated_at"] = now()
+    result = db.coupons.find_one_and_update({"_id":oid}, {"$set":changes}, return_document=__import__("pymongo").ReturnDocument.AFTER)
+    if not result: raise HTTPException(404, "Coupon not found")
+    return clean_doc(result)
+
+@app.delete("/api/admin/coupons/{coupon_id}")
+def admin_delete_coupon(coupon_id: str, u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oid = ObjectId(coupon_id)
+    except Exception: raise HTTPException(400, "Invalid coupon id")
+    result = db.coupons.update_one({"_id":oid}, {"$set":{"active":False,"updated_at":now()}})
+    if not result.matched_count: raise HTTPException(404, "Coupon not found")
+    return {"ok":True,"active":False}
+
+# ---------- BULK ORDER ENQUIRIES ----------
+class BulkOrderEnquiryIn(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    phone: str = Field(min_length=10, max_length=15)
+    email: Optional[EmailStr] = None
+    city: str = Field(min_length=2, max_length=100)
+    products: list[dict] = Field(min_length=1, max_length=30)
+    requested_date: Optional[str] = None
+    notes: str = Field(default="", max_length=1500)
+
+@app.get("/api/bulk-orders/settings")
+def bulk_order_settings():
+    row = db.settings.find_one({"key":"bulk_orders"}) or {"enabled":True,"minimum_quantity":10}
+    return {"enabled":bool(row.get("enabled",True)),"minimum_quantity":int(row.get("minimum_quantity",10) or 10)}
+
+@app.put("/api/admin/bulk-orders/settings")
+def update_bulk_order_settings(payload: dict, u=Depends(admin_user)):
+    enabled = bool(payload.get("enabled", True))
+    try: minimum = max(1, min(100000, int(payload.get("minimum_quantity",10))))
+    except Exception: raise HTTPException(400,"Minimum quantity must be a number")
+    db.settings.update_one({"key":"bulk_orders"},{"$set":{"key":"bulk_orders","enabled":enabled,"minimum_quantity":minimum,"updated_at":now()}},upsert=True)
+    return {"ok":True,"enabled":enabled,"minimum_quantity":minimum}
+
+@app.post("/api/bulk-orders")
+def submit_bulk_order(x: BulkOrderEnquiryIn):
+    cfg = db.settings.find_one({"key":"bulk_orders"}) or {"enabled":True,"minimum_quantity":10}
+    if not cfg.get("enabled",True): raise HTTPException(403,"Bulk-order enquiries are temporarily closed")
+    clean_items=[]; total_qty=0
+    for item in x.products:
+        name=str(item.get("name","")).strip()[:120]
+        weight=str(item.get("weight","")).strip()[:40]
+        try: qty=int(item.get("quantity",0))
+        except Exception: qty=0
+        if not name or not weight or qty<1 or qty>100000: raise HTTPException(400,"Each product needs a name, pack size and valid quantity")
+        total_qty += qty; clean_items.append({"name":name,"weight":weight,"quantity":qty})
+    if total_qty < int(cfg.get("minimum_quantity",10) or 10): raise HTTPException(400,f"Minimum bulk quantity is {int(cfg.get('minimum_quantity',10) or 10)} packs")
+    doc={"name":x.name.strip(),"phone":x.phone.strip(),"email":str(x.email) if x.email else "","city":x.city.strip(),"products":clean_items,"total_quantity":total_qty,"requested_date":x.requested_date,"notes":x.notes.strip(),"status":"new","created_at":now(),"updated_at":now()}
+    result=db.bulk_orders.insert_one(doc)
+    return {"ok":True,"id":str(result.inserted_id),"message":"Bulk enquiry received. Our team will contact you with a quote."}
+
+@app.get("/api/admin/bulk-orders")
+def admin_bulk_orders(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.bulk_orders.find({}).sort([("created_at",DESCENDING)]).limit(500)]
+
+@app.patch("/api/admin/bulk-orders/{enquiry_id}")
+def admin_update_bulk_order(enquiry_id: str, payload: dict, u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oid=ObjectId(enquiry_id)
+    except Exception: raise HTTPException(400,"Invalid enquiry id")
+    status=str(payload.get("status","")).lower()
+    if status not in {"new","contacted","quoted","confirmed","completed","cancelled"}: raise HTTPException(400,"Invalid enquiry status")
+    result=db.bulk_orders.find_one_and_update({"_id":oid},{"$set":{"status":status,"updated_at":now()}},return_document=__import__("pymongo").ReturnDocument.AFTER)
+    if not result: raise HTTPException(404,"Bulk enquiry not found")
+    return clean_doc(result)
+
 @app.post("/api/admin/campaigns/broadcast")
 def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
     c=db.campaigns.find_one({"_id":__import__("bson").ObjectId(x.campaign_id)})

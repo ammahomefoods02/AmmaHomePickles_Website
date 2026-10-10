@@ -70,6 +70,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import "./style.css";
 import { formatINR } from "./lib/currency";
 import PremiumCheckout from "./pages/Checkout";
+import BulkOrder from "./pages/BulkOrder";
 import PremiumSuccess from "./pages/OrderSuccess";
 import PremiumTrackOrder from "./pages/TrackOrder";
 import PremiumOrderDetails from "./pages/OrderDetails";
@@ -7801,6 +7802,7 @@ function App() {
         <Route path="/cart" element={<Cart />} />
         <Route path="/delivery" element={<DeliveryDetails />} />
         <Route path="/checkout" element={<PremiumCheckout />} />
+        <Route path="/bulk-order" element={<BulkOrder />} />
         <Route path="/account" element={<Account />} />
         <Route path="/success/:id" element={<PremiumSuccess />} />
         <Route path="/orders/:id" element={<PremiumOrderDetails />} />

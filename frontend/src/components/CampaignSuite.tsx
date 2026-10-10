@@ -1167,6 +1167,23 @@ function OfferManager() {
   const [min, setMin] = useState(0);
   const [max, setMax] = useState(100);
   const [message, setMessage] = useState("");
+  const [coupons, setCoupons] = useState<any[]>([]);
+  const [bulkEnabled, setBulkEnabled] = useState(true);
+  const [minimumQuantity, setMinimumQuantity] = useState(10);
+  const [bulkMessage, setBulkMessage] = useState("");
+  const [bulkOrders, setBulkOrders] = useState<any[]>([]);
+  const refresh = async () => {
+    try { setCoupons(await req("/admin/coupons")); } catch {}
+    try { setBulkOrders(await req("/admin/bulk-orders")); } catch {}
+    try { const cfg = await req("/bulk-orders/settings"); setBulkEnabled(Boolean(cfg.enabled)); setMinimumQuantity(Number(cfg.minimum_quantity || 10)); } catch {}
+  };
+  useEffect(() => { refresh(); }, []);
+  const toggleCoupon = async (coupon:any) => {
+    try { await req(`/admin/coupons/${coupon._id}`, { method: "PATCH", body: JSON.stringify({ active: !coupon.active }) }); await refresh(); } catch (e:any) { setMessage(e.message); }
+  };
+  const saveBulkSettings = async () => {
+    try { await req("/admin/bulk-orders/settings", { method: "PUT", body: JSON.stringify({ enabled: bulkEnabled, minimum_quantity: minimumQuantity }) }); setBulkMessage("Bulk-order settings saved."); } catch (e:any) { setBulkMessage(e.message); }
+  };
 
   const create = async () => {
     try {
@@ -1183,6 +1200,7 @@ function OfferManager() {
       });
       setMessage("Coupon created successfully.");
       setCode("");
+      await refresh();
     } catch (e: any) {
       setMessage(e.message);
     }
@@ -1208,6 +1226,19 @@ function OfferManager() {
           <div className="mk-coupon-card"><small>AMMA HOME FOODS</small><strong>{code || "FESTIVE10"}</strong><b>{percent}% OFF</b><p>Use at checkout on eligible festival orders.</p></div>
         </section>
       </div>
+      <section className="mk-panel" style={{marginTop:18}}>
+        <div className="mk-panel-head"><div><span>COUPON CONTROL</span><h3>Existing coupons</h3></div><button className="mk-create-btn" onClick={refresh}><RefreshCw size={15}/> Refresh</button></div>
+        {coupons.length ? coupons.map((c:any) => <div key={c._id} style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,padding:"12px 0",borderBottom:"1px solid #e8eee9"}}><div><strong>{c.code}</strong><div style={{fontSize:12,color:"#647268"}}>{c.discount_type === "percent" ? `${c.discount_value}% off` : `₹${c.discount_value} off`} · Minimum ₹{c.min_subtotal || 0} · Used {c.used_count || 0}/{c.max_uses || "—"}</div></div><button className="mk-create-btn" onClick={() => toggleCoupon(c)}>{c.active ? "Disable" : "Enable"}</button></div>) : <p>No coupons found yet.</p>}
+      </section>
+      <section className="mk-panel" style={{marginTop:18}}>
+        <div className="mk-panel-head"><div><span>BULK ORDER COLLECTION</span><h3>Enquiry controls</h3></div></div>
+        <div className="mk-form-grid"><label><span>Collection status</span><select value={bulkEnabled ? "on" : "off"} onChange={e=>setBulkEnabled(e.target.value === "on")}><option value="on">Enabled</option><option value="off">Disabled</option></select></label><label><span>Minimum total packs</span><input type="number" min="1" value={minimumQuantity} onChange={e=>setMinimumQuantity(Math.max(1,Number(e.target.value)||1))}/></label></div>
+        <button className="mk-create-btn" onClick={saveBulkSettings}><Save size={15}/> Save bulk settings</button>{bulkMessage && <p>{bulkMessage}</p>}
+      </section>
+      <section className="mk-panel" style={{marginTop:18}}>
+        <div className="mk-panel-head"><div><span>WHOLESALE PIPELINE</span><h3>Bulk enquiries</h3></div><button className="mk-create-btn" onClick={refresh}><RefreshCw size={15}/> Refresh</button></div>
+        {bulkOrders.length ? bulkOrders.map((o:any)=><div key={o._id} style={{padding:"14px 0",borderBottom:"1px solid #e8eee9",display:"grid",gap:8}}><div style={{display:"flex",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}><strong>{o.name} · {o.phone}</strong><span>{o.total_quantity} packs · {o.city}</span></div><div style={{fontSize:12,color:"#657268"}}>{(o.products||[]).map((p:any)=>`${p.name} (${p.weight}) × ${p.quantity}`).join(" · ")}</div><div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><span style={{fontSize:12}}>Status: {o.status}</span><select aria-label={`Status for ${o.name}`} value={o.status} onChange={async e=>{try{await req(`/admin/bulk-orders/${o._id}`,{method:"PATCH",body:JSON.stringify({status:e.target.value})});await refresh();}catch(err:any){setBulkMessage(err.message);}}}><option value="new">New</option><option value="contacted">Contacted</option><option value="quoted">Quoted</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></div></div>) : <p>No bulk enquiries received yet.</p>}
+      </section>
     </div>
   );
 }

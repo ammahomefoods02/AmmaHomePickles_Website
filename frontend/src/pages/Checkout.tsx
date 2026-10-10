@@ -8,6 +8,9 @@ import {
   ShieldCheck,
   ShoppingBag,
   Truck,
+  TicketPercent,
+  Tag,
+  X,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { formatINR } from "../lib/currency";
@@ -37,6 +40,10 @@ export default function Checkout() {
   const [loading, setLoading] = useState(true);
   const [placing, setPlacing] = useState(false);
   const [error, setError] = useState("");
+  const [couponCode, setCouponCode] = useState("");
+  const [appliedCoupon, setAppliedCoupon] = useState<{code:string; discount:number} | null>(null);
+  const [couponMessage, setCouponMessage] = useState("");
+  const [couponBusy, setCouponBusy] = useState(false);
 
   const cart: CartItem[] = JSON.parse(
     localStorage.getItem("cart") || "[]",
@@ -72,7 +79,22 @@ const delivery = deliverySettings.enabled
   ? deliverySettings.charge
   : 0;
 
-const total = subtotal + delivery;
+const couponDiscount = Math.min(subtotal, Number(appliedCoupon?.discount || 0));
+const total = Math.max(0, subtotal - couponDiscount + delivery);
+
+const applyCoupon = async () => {
+  const code = couponCode.trim().toUpperCase();
+  if (!code) { setCouponMessage("Enter a coupon code."); return; }
+  setCouponBusy(true); setCouponMessage("");
+  try {
+    const result = await api(`/coupons/validate?code=${encodeURIComponent(code)}&subtotal=${encodeURIComponent(String(subtotal))}`);
+    if (!result?.valid) throw new Error("This coupon is not valid for your order.");
+    setAppliedCoupon({ code: String(result.code || code), discount: Number(result.discount || 0) });
+    setCouponCode(String(result.code || code));
+    setCouponMessage(`Coupon ${String(result.code || code)} applied successfully.`);
+  } catch (e:any) { setAppliedCoupon(null); setCouponMessage(e.message || "Unable to apply coupon."); }
+  finally { setCouponBusy(false); }
+};
 
   useEffect(() => {
     const token = localStorage.getItem("token");
@@ -128,6 +150,7 @@ const total = subtotal + delivery;
           })),
           address_id: selected,
           payment_method: method,
+          coupon_code: appliedCoupon?.code || null,
         }),
       });
 
@@ -393,15 +416,23 @@ const total = subtotal + delivery;
                 ))}
               </div>
 
+              <div className="checkout-coupon-panel">
+                <div className="checkout-coupon-title"><TicketPercent size={20} /><div><strong>Have a coupon?</strong><small>Apply a valid code for extra savings.</small></div></div>
+                <div className="checkout-coupon-row"><input aria-label="Coupon code" value={couponCode} onChange={(e) => setCouponCode(e.target.value.toUpperCase())} placeholder="Enter coupon code" disabled={couponBusy || Boolean(appliedCoupon)} /><button type="button" onClick={appliedCoupon ? () => { setAppliedCoupon(null); setCouponMessage("Coupon removed."); } : applyCoupon} disabled={couponBusy}>{couponBusy ? "Checking…" : appliedCoupon ? "Remove" : "Apply"}</button></div>
+                {couponMessage && <p className={appliedCoupon ? "checkout-coupon-message success" : "checkout-coupon-message"}>{couponMessage}</p>}
+              </div>
+
               <div className="summary-lines">
                 <div>
                   <span>Subtotal</span>
                   <b>{formatINR(subtotal)}</b>
                 </div>
+                {appliedCoupon && <div className="checkout-discount-line"><span><Tag size={15} /> Coupon ({appliedCoupon.code})</span><b>−{formatINR(couponDiscount)}</b></div>}
                 <div>
                   <span>Delivery</span>
                   <b>{delivery ? formatINR(delivery) : "FREE"}</b>
                 </div>
+                {appliedCoupon && <div className="checkout-saved-banner"><TicketPercent size={17} /> You saved {formatINR(couponDiscount)} with {appliedCoupon.code}</div>}
                 <div className="summary-total">
                   <span>Total</span>
                   <strong>{formatINR(total)}</strong>
