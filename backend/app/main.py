@@ -7086,9 +7086,17 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
 <p style="font-size:15px;line-height:1.6;">With love,<br><strong>Team Amma Home Foods</strong></p></td></tr>
 <tr><td style="background:#f0eadc;padding:16px 22px;text-align:center;font-size:11px;line-height:1.6;color:#6d766e;">You are receiving this festival email because you opted in to marketing updates from Amma Home Foods.<br>To stop receiving promotional emails, update your marketing preferences or contact our support team.</td></tr>
 </table></td></tr></table></body></html>'''
+
             try:
-                send_resend_email(recipient_email, subject, email_html)
-                sent += 1
+                email_sent = send_resend_email(
+                    recipient_email,
+                    subject,
+                    email_html,
+                )
+                if email_sent:
+                    sent += 1
+                else:
+                    failed += 1
             except Exception:
                 failed += 1
     elif x.channel=="whatsapp":
