@@ -240,11 +240,6 @@ def admin_user(request: Request, u=Depends(auth)):
         raise HTTPException(403,"Admin access denied")
     return u
 
-class Signup(BaseModel):
-    name:str=Field(min_length=2,max_length=100)
-    email:EmailStr
-    phone:str=Field(min_length=10,max_length=15)
-    password:str=Field(min_length=6,max_length=100)
 class Login(BaseModel):
     email:str
     password:str
@@ -271,11 +266,14 @@ def health():
 
 # ---------- AUTH ----------
 
+
 class Signup(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     email: EmailStr
     phone: str = Field(min_length=10, max_length=15)
     password: str = Field(min_length=6, max_length=100)
+    marketing_opt_in: bool = False
+
 
 
 class Login(BaseModel):
@@ -1216,6 +1214,7 @@ def signup_request_otp(x: Signup):
         "name": name,
         "phone": phone,
         "otp": otp,
+        "marketing_opt_in": x.marketing_opt_in,
         "expires_at": expires_at,
         "created_at": now(),
         "used": False,
@@ -1430,6 +1429,7 @@ def signup_verify_otp(x: SignupOTPVerify):
         "email_verified_at": now(),
         "created_at": now(),
         "last_login": now(),
+        "marketing_opt_in": bool(record.get("marketing_opt_in", False)),
     }
 
     try:
@@ -1846,6 +1846,7 @@ def google(x: GoogleLogin, request: Request):
             ),
             "role": "customer",
             "provider": "google",
+            "marketing_opt_in": False,
             "created_at": now(),
             "last_login": now(),
         }
@@ -1970,8 +1971,46 @@ def me(u=Depends(auth)):
 
 class PhoneUpdateIn(BaseModel):
     phone: str = Field(min_length=10, max_length=15)
+class MarketingConsentIn(BaseModel):
+    marketing_opt_in: bool
 
+@app.put("/api/auth/marketing-consent")
+def update_marketing_consent(
+    x: MarketingConsentIn,
+    u=Depends(auth),
+):
+    """Update the signed-in customer's marketing consent."""
+    if u.get("role") != "customer":
+        raise HTTPException(
+            status_code=403,
+            detail="Customer account required",
+        )
 
+    updated_at = now()
+
+    result = db.users.update_one(
+        {"_id": u["_id"], "role": "customer"},
+        {
+            "$set": {
+                "marketing_opt_in": x.marketing_opt_in,
+                "marketing_consent_updated_at": updated_at,
+            }
+        },
+    )
+
+    if result.matched_count != 1:
+        raise HTTPException(
+            status_code=404,
+            detail="Customer account not found",
+        )
+
+    return {
+        "ok": True,
+        "marketing_opt_in": x.marketing_opt_in,
+        "message": (
+            "Marketing preferences updated successfully."
+        ),
+    }
 @app.put("/api/auth/phone")
 def update_account_phone(x: PhoneUpdateIn, u=Depends(auth)):
     """
