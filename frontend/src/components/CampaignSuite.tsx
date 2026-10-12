@@ -326,7 +326,7 @@ export function CampaignExperience({
               <div className="mk-countdown-card">
                 <div>
                   <Clock3 size={16} />
-                  <span>OFFER STARTS IN</span>
+                  <span>OFFER ENDS IN</span>
                 </div>
                 <strong>{remaining}</strong>
                 <small>Days&nbsp;&nbsp; Hours&nbsp;&nbsp; Minutes&nbsp;&nbsp; Seconds</small>
