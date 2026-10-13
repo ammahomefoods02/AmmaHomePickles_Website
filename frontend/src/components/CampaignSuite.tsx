@@ -160,6 +160,7 @@ export function CampaignExperience({
   const [campaign, setCampaign] = useState<any>(null);
   const [products, setProducts] = useState<any[]>([]);
   const [remaining, setRemaining] = useState("");
+  const [countdownLabel, setCountdownLabel] = useState("OFFER ENDS IN");
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -199,27 +200,36 @@ export function CampaignExperience({
   }, []);
 
   useEffect(() => {
-    if (!campaign?.end_at) return;
-
+    if (!campaign) {
+      setRemaining("");
+      return;
+    }
     const update = () => {
-      const difference = new Date(campaign.end_at).getTime() - Date.now();
+      const now = Date.now();
+      const start = campaign.start_at ? new Date(campaign.start_at).getTime() : 0;
+      const end = campaign.end_at ? new Date(campaign.end_at).getTime() : Number.POSITIVE_INFINITY;
+      const upcoming = Number.isFinite(start) && start > now;
+      if (!upcoming && !Number.isFinite(end)) {
+        setCountdownLabel("OFFER LIVE");
+        setRemaining("");
+        return;
+      }
+      setCountdownLabel(upcoming ? "OFFER STARTS IN" : "OFFER ENDS IN");
+      const difference = (upcoming ? start : end) - now;
       if (difference <= 0) {
-        setRemaining("Campaign ended");
+        setRemaining(upcoming ? "Offer is starting" : "Campaign ended");
         return;
       }
       const d = Math.floor(difference / 86400000);
       const h = Math.floor((difference % 86400000) / 3600000);
       const m = Math.floor((difference % 3600000) / 60000);
-      const s = Math.floor((difference % 60000) / 1000);
-      setRemaining(
-        `${String(d).padStart(2, "0")} : ${String(h).padStart(2, "0")} : ${String(m).padStart(2, "0")} : ${String(s).padStart(2, "0")}`
-      );
+      const sec = Math.floor((difference % 60000) / 1000);
+      setRemaining(`${String(d).padStart(2, "0")} : ${String(h).padStart(2, "0")} : ${String(m).padStart(2, "0")} : ${String(sec).padStart(2, "0")}`);
     };
-
     update();
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
-  }, [campaign?.end_at]);
+  }, [campaign?.start_at, campaign?.end_at, campaign?._id]);
 
   if (!loaded || !campaign) return null;
 
@@ -326,7 +336,7 @@ export function CampaignExperience({
               <div className="mk-countdown-card">
                 <div>
                   <Clock3 size={16} />
-                  <span>OFFER ENDS IN</span>
+                  <span>{countdownLabel}</span>
                 </div>
                 <strong>{remaining}</strong>
                 <small>Days&nbsp;&nbsp; Hours&nbsp;&nbsp; Minutes&nbsp;&nbsp; Seconds</small>
@@ -341,8 +351,8 @@ export function CampaignExperience({
             transition={{ duration: 0.7, delay: 0.1 }}
           >
             <div className="mk-offer-top">
-              <span>AMMA HOME FOODS</span>
-              <b>FESTIVE EDITION</b>
+              <span>FESTIVE COLLECTION</span>
+              <b>LIMITED-TIME OFFERS</b>
             </div>
             <div className="mk-offer-seal">✦</div>
             <small>CELEBRATE • SHARE • ENJOY</small>
@@ -877,6 +887,18 @@ function OverviewTab({ campaigns, active, drafts, approvals, onOpen, onCreate, o
   );
 }
 
+function campaignLifecycle(c: any) {
+  if (c?.approval_status !== "approved") return statusMeta[c?.approval_status] || statusMeta.draft;
+  const now = Date.now();
+  const start = c?.start_at ? new Date(c.start_at).getTime() : 0;
+  const end = c?.end_at ? new Date(c.end_at).getTime() : 0;
+  if (end && end < now) return { label: "Ended", tone: "neutral" };
+  if (start && start > now) return { label: "Offer starts soon", tone: "warning" };
+  if (end && end - now <= 48 * 60 * 60 * 1000) return { label: "Offer ends soon", tone: "warning" };
+  if (start && start <= now && (!end || end >= now)) return { label: "Offer live", tone: "success" };
+  return statusMeta.approved;
+}
+
 function CampaignsTab({ campaigns, query, setQuery, onCreate, onEdit, onApprove, onDelete }: any) {
   return (
     <div className="mk-page">
@@ -897,7 +919,7 @@ function CampaignsTab({ campaigns, query, setQuery, onCreate, onEdit, onApprove,
           <span>CAMPAIGN</span><span>SCHEDULE</span><span>COLLECTION</span><span>STATUS</span><span />
         </div>
         {campaigns.length ? campaigns.map((c: any) => {
-          const status = statusMeta[c.approval_status] || statusMeta.draft;
+          const status = campaignLifecycle(c);
           return (
             <div className="mk-campaign-row" key={c._id}>
               <div className="mk-campaign-name">
@@ -1030,17 +1052,20 @@ function CampaignEditor({ value, setValue, save, busy, onBack }: any) {
     setValue({ ...value, sections: a });
   };
 
-  const field = (key: string, label: string, type = "text", placeholder = "") => (
-    <label>
-      <span>{label}</span>
-      <input
-        type={type}
-        value={value[key] ?? ""}
-        placeholder={placeholder}
-        onChange={(e) => setValue({ ...value, [key]: e.target.value })}
-      />
-    </label>
-  );
+  const field = (key: string, label: string, type = "text", placeholder = "") => {
+    const raw = value[key] ?? "";
+    let inputValue = raw;
+    if (type === "datetime-local" && raw) {
+      const date = new Date(raw);
+      if (!Number.isNaN(date.getTime())) inputValue = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    }
+    return (
+      <label>
+        <span>{label}</span>
+        <input type={type} value={inputValue} placeholder={placeholder} onChange={(e) => setValue({ ...value, [key]: e.target.value })} />
+      </label>
+    );
+  };
 
   return (
     <div className="mk-page">
@@ -1072,7 +1097,8 @@ function CampaignEditor({ value, setValue, save, busy, onBack }: any) {
             <label className="full"><span>Hero subtitle</span><textarea rows={3} value={value.hero_subtitle ?? ""} onChange={(e) => setValue({ ...value, hero_subtitle: e.target.value })} /></label>
             {field("offer_text", "Offer / promotion", "text", "10% OFF festival favourites")}
             <label className="full"><span>Scrolling announcement</span><input value={value.announcement ?? ""} onChange={(e) => setValue({ ...value, announcement: e.target.value })} /></label>
-            {field("hero_image", "Hero image URL")}
+            {field("hero_image", "Cloudinary hero image URL")}
+            {value.hero_image && <div className="mk-campaign-image-preview full"><img src={value.hero_image} alt="Campaign hero preview" style={{display:"block",width:"100%",maxHeight:260,objectFit:"cover",borderRadius:12,border:"1px solid #e4e7df"}} /><small>Preview of the image used by this campaign. Upload from Media first, then paste its Cloudinary URL here.</small></div>}
             {field("cta_text", "Shop CTA label", "text", "Shop Festival Specials")}
             {field("cta_link", "Shop CTA link", "text", "/pindi-vantalu")}
           </div>
@@ -1293,7 +1319,13 @@ function ChannelManager({ campaigns }: { campaigns: any[] }) {
   const [campaign, setCampaign] = useState("");
   const [message, setMessage] = useState("");
   const [busyChannel, setBusyChannel] = useState("");
+  const [scheduledAt, setScheduledAt] = useState("");
+  const [scheduledJobs, setScheduledJobs] = useState<any[]>([]);
   const selectedCampaign = campaigns.find((c) => c._id === campaign);
+  const loadSchedules = async () => {
+    try { setScheduledJobs((await req("/admin/campaigns/broadcast/schedules")) || []); } catch { /* keep the channel screen usable if schedule history is unavailable */ }
+  };
+  useEffect(() => { loadSchedules(); }, []);
 
   const send = async (channel: string) => {
     if (!campaign) {
@@ -1328,6 +1360,21 @@ function ChannelManager({ campaigns }: { campaigns: any[] }) {
     }
   };
 
+  const schedule = async (channel: string) => {
+    if (!campaign) { setMessage("Select a campaign first."); return; }
+    if (!selectedCampaign || selectedCampaign.approval_status !== "approved") { setMessage("Approve the campaign before scheduling."); return; }
+    if (!scheduledAt) { setMessage("Choose the date and time to send."); return; }
+    if (!window.confirm(`Schedule “${selectedCampaign.name}” for ${channel} at ${new Date(scheduledAt).toLocaleString()}?`)) return;
+    setBusyChannel(`schedule-${channel}`); setMessage(`Scheduling ${channel}…`);
+    try {
+      const d = await req("/admin/campaigns/broadcast/schedule", { method: "POST", body: JSON.stringify({ campaign_id: campaign, channel, scheduled_at: new Date(scheduledAt).toISOString() }) });
+      setMessage(d.message || `${channel} campaign scheduled.`);
+      setScheduledAt("");
+      await loadSchedules();
+    } catch (e: any) { setMessage(e.message || `Could not schedule ${channel}.`); }
+    finally { setBusyChannel(""); }
+  };
+
   return (
     <div className="mk-page">
       <SectionTitle eyebrow="OMNICHANNEL" title="Campaign distribution" description="Manually send an approved festival campaign. Email and WhatsApp broadcasts are limited to customers who opted in; confirm carefully before sending." />
@@ -1336,6 +1383,10 @@ function ChannelManager({ campaigns }: { campaigns: any[] }) {
           <label><span>CAMPAIGN</span><select value={campaign} onChange={(e) => { setCampaign(e.target.value); setMessage(""); }}><option value="">Select campaign</option>{campaigns.map((c) => <option key={c._id} value={c._id}>{c.name}{c.approval_status === "approved" ? " · Approved" : " · Needs approval"}</option>)}</select></label>
         </div>
         {selectedCampaign && <p className="mk-channel-notice">Selected: <strong>{selectedCampaign.name}</strong> · Status: <strong>{selectedCampaign.approval_status || "unknown"}</strong>. Sending is immediate, not scheduled.</p>}
+        <div className="mk-channel-schedule" style={{display:"flex",gap:12,alignItems:"end",flexWrap:"wrap",padding:"16px",margin:"16px 0",border:"1px solid var(--mk-line, #e5e7eb)",borderRadius:14,background:"var(--mk-soft, #faf9f5)"}}>
+          <label style={{display:"grid",gap:7,flex:"1 1 240px"}}><span>Schedule send time (India local time)</span><input type="datetime-local" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0,16)} /></label>
+          <span style={{fontSize:12,color:"#657166",flex:"2 1 260px"}}>Use the cards below to send immediately, or schedule WhatsApp, email, and browser push for a future time. Approved campaigns only.</span>
+        </div>
         <div className="mk-channel-grid">
           {[
             ["whatsapp", Send, "WhatsApp", "Marketing opt-ins · configured WhatsApp provider"],
@@ -1343,15 +1394,19 @@ function ChannelManager({ campaigns }: { campaigns: any[] }) {
             ["instagram", ImageIcon, "Instagram", "Professional account integration"],
             ["push", Zap, "Web Push", "Browser notification subscribers"],
           ].map(([channel, Icon, name, text]: any) => (
-            <button key={channel} className="mk-channel-card" disabled={!!busyChannel || !campaign} onClick={() => send(channel)}>
-              <div className={`mk-channel-icon ${channel}`}><Icon size={19} /></div>
-              <div><strong>{busyChannel === channel ? `Sending ${name}…` : name}</strong><small>{text}</small></div>
-              <ChevronRight size={16} />
-            </button>
+            <div key={channel} className="mk-channel-card-wrap" style={{display:"grid",gap:8}}>
+              <button className="mk-channel-card" disabled={!!busyChannel || !campaign} onClick={() => send(channel)}>
+                <div className={`mk-channel-icon ${channel}`}><Icon size={19} /></div>
+                <div><strong>{busyChannel === channel ? `Sending ${name}…` : name}</strong><small>{text}</small></div>
+                <ChevronRight size={16} />
+              </button>
+              {(["whatsapp","email","push"].includes(channel)) && <button type="button" className="mk-secondary-btn" style={{justifySelf:"stretch",justifyContent:"center"}} disabled={!!busyChannel || !campaign || !scheduledAt} onClick={() => schedule(channel)}>{busyChannel === `schedule-${channel}` ? "Scheduling…" : `Schedule ${name}`}</button>}
+            </div>
           ))}
         </div>
         {message && <div className="mk-inline-message" role="status"><CheckCircle2 size={15} /> {message}</div>}
-        <p className="mk-channel-notice">This screen does not schedule future delivery. Email and WhatsApp sending requires the respective provider credentials to be configured on the backend. Send only to customers who opted in; check provider logs after sending.</p>
+        {scheduledJobs.length > 0 && <section className="mk-scheduled-jobs"><div className="mk-panel-head"><div><span>UPCOMING & RECENT</span><h3>Scheduled broadcasts</h3></div></div>{scheduledJobs.slice(0,6).map((job:any) => <div className="mk-scheduled-job" key={job._id}><div><strong>{job.channel?.toUpperCase()} · {campaigns.find((c:any) => c._id === job.campaign_id)?.name || "Campaign"}</strong><small>{formatDateTime(job.scheduled_at)}</small></div><span className={`mk-status ${job.status === "completed" ? "success" : job.status === "failed" ? "danger" : "warning"}`}><i />{job.status}</span></div>)}</section>}
+        <p className="mk-channel-notice">Email and WhatsApp send only to customers who opted in. WhatsApp sends the campaign's Cloudinary hero image with the campaign copy as its caption when an image is configured; failed media sends are reported rather than retried automatically, to avoid duplicate messages. Scheduled broadcasts are processed by the backend scheduler; free hosting may delay them while the service is asleep.</p>
       </section>
     </div>
   );
@@ -1360,14 +1415,16 @@ function ChannelManager({ campaigns }: { campaigns: any[] }) {
 /* Optional account component retained for the existing route. */
 export function PushOptIn() {
   const [state, setState] = useState("");
+  const [dismissed, setDismissed] = useState(() => localStorage.getItem("ahf-push-prompt-dismissed") === "1");
+  const [enabled, setEnabled] = useState(() => typeof Notification !== "undefined" && Notification.permission === "granted");
 
   const subscribe = async () => {
     try {
       if (!("Notification" in window) || !("serviceWorker" in navigator)) {
-        throw new Error("Push notifications are not supported by this browser.");
+        throw new Error("Browser notifications are not supported in this browser.");
       }
       const key = import.meta.env.VITE_VAPID_PUBLIC_KEY;
-      if (!key) throw new Error("Push notifications are not configured yet.");
+      if (!key) throw new Error("Notifications are not configured yet. Add VAPID keys to the deployment settings.");
       const permission = await Notification.requestPermission();
       if (permission !== "granted") throw new Error("Notification permission was not granted.");
       const reg = await navigator.serviceWorker.register("/sw.js");
@@ -1378,19 +1435,23 @@ export function PushOptIn() {
         applicationServerKey: Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)),
       });
       await req("/push/subscribe", { method: "POST", body: JSON.stringify(sub.toJSON()) });
-      setState("Notifications enabled.");
+      setEnabled(true);
+      setState("Notifications enabled. You can change this in browser settings.");
+      localStorage.setItem("ahf-push-prompt-dismissed", "1");
+      setDismissed(true);
     } catch (e: any) {
-      setState(e.message);
+      setState(e.message || "Could not enable notifications.");
     }
   };
 
+  const publicKeyConfigured = Boolean(import.meta.env.VITE_VAPID_PUBLIC_KEY);
+  if (enabled || dismissed || !publicKeyConfigured || (typeof Notification !== "undefined" && Notification.permission === "denied")) return null;
   return (
-    <section className="accountcard mk-push-card">
-      <span className="account-eyebrow">AMMA HOME FOODS UPDATES</span>
-      <h3>Get festival offers & order updates</h3>
-      <p>Enable browser notifications. You can turn them off anytime in browser settings.</p>
-      <button className="mk-create-btn" onClick={subscribe}><Send size={15} /> Enable notifications</button>
-      {state && <small>{state}</small>}
-    </section>
+    <aside className="mk-push-prompt" role="region" aria-label="Festival offers and order updates">
+      <button type="button" className="mk-push-dismiss" aria-label="Dismiss notifications prompt" onClick={() => { localStorage.setItem("ahf-push-prompt-dismissed", "1"); setDismissed(true); }}>×</button>
+      <span className="mk-push-prompt-icon"><Send size={17} /></span>
+      <div className="mk-push-prompt-copy"><strong>Get festival offers & order updates</strong><small>Enable browser notifications. You can turn them off anytime in browser settings.</small>{state && <small role="status">{state}</small>}</div>
+      <button className="mk-create-btn" onClick={subscribe}><Send size={14} /> Enable notifications</button>
+    </aside>
   );
 }

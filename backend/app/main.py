@@ -537,6 +537,103 @@ def send_evolution_document(
     )
 
 
+def send_evolution_image_url(phone: str, image_url: str, caption: str = "") -> bool:
+    """Fetch a Cloudinary image safely and send it as a WhatsApp image caption."""
+    url = str(image_url or "").strip()
+    allowed_hosts = {"res.cloudinary.com", "cloudinary.com"}
+    if not url or len(url) > 2048:
+        return False
+
+    # Validate each URL, including every redirect target. Never let requests follow
+    # redirects automatically to an untrusted host.
+    def trusted_url(candidate: str) -> bool:
+        try:
+            parsed = urlsplit(candidate)
+            return (
+                parsed.scheme == "https"
+                and parsed.hostname in allowed_hosts
+                and not parsed.username
+                and not parsed.password
+                and not parsed.port
+            )
+        except (TypeError, ValueError):
+            return False
+
+    if not trusted_url(url):
+        return False
+
+    response = None
+    try:
+        for _ in range(4):
+            response = requests.get(
+                url, timeout=(5, 15), stream=True, allow_redirects=False
+            )
+            if response.is_redirect or response.is_permanent_redirect:
+                location = response.headers.get("location")
+                response.close()
+                response = None
+                if not location:
+                    return False
+                from urllib.parse import urljoin
+                url = urljoin(url, location)
+                if not trusted_url(url):
+                    return False
+                continue
+            response.raise_for_status()
+            break
+        else:
+            return False
+
+        content_type = str(response.headers.get("content-type", "")).split(";", 1)[0].strip().lower()
+        if content_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+            return False
+
+        content_length = response.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > 8 * 1024 * 1024:
+                    return False
+            except ValueError:
+                return False
+
+        chunks = []
+        size = 0
+        for chunk in response.iter_content(65536):
+            if not chunk:
+                continue
+            size += len(chunk)
+            if size > 8 * 1024 * 1024:
+                print("EVOLUTION GO image rejected: larger than 8 MB")
+                return False
+            chunks.append(chunk)
+
+        image_bytes = b"".join(chunks)
+        if not image_bytes:
+            return False
+
+        # Verify that the payload is actually a decodable image, not just a spoofed
+        # Content-Type header. Pillow is already a project dependency.
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as image:
+                image.verify()
+        except Exception:
+            return False
+
+        payload = {"type": "image", "url": base64.b64encode(image_bytes).decode("ascii")}
+        if caption:
+            payload["caption"] = str(caption)[:1024]
+        return _evolution_go_request("/send/media", phone, payload)
+    except requests.RequestException as exc:
+        print("EVOLUTION GO image download error:", type(exc).__name__)
+        return False
+    except Exception as exc:
+        print("EVOLUTION GO image send error:", type(exc).__name__)
+        return False
+    finally:
+        if response is not None:
+            response.close()
+
+
 def whatsapp_track_url(order) -> str:
     order_number = str(order.get("order_number", "")).strip()
     return (
@@ -1491,12 +1588,18 @@ def run_due_marketing_email_campaigns():
 def marketing_email_scheduler_loop():
     while True:
         try:
-            enabled = os.getenv("MARKETING_EMAIL_SCHEDULER_ENABLED", "false").strip().lower() == "true"
-            if enabled and db is not None:
-                run_due_marketing_email_campaigns()
+            if db is not None:
+                enabled = os.getenv("MARKETING_EMAIL_SCHEDULER_ENABLED", "false").strip().lower() == "true"
+                if enabled:
+                    run_due_marketing_email_campaigns()
+                broadcast_enabled = os.getenv("MARKETING_BROADCAST_SCHEDULER_ENABLED", "true").strip().lower() == "true"
+                if broadcast_enabled:
+                    run_due_campaign_broadcasts()
         except Exception as exc:
-            print("MARKETING EMAIL SCHEDULER ERROR:", str(exc))
-        time.sleep(3600)
+            print("MARKETING SCHEDULER ERROR:", str(exc))
+        # Short polling interval for one-off scheduled broadcasts. Render free services
+        # may sleep; due jobs are picked up on the next scheduler run after wake-up.
+        time.sleep(60)
 # =========================================================
 # SIGNUP OTP
 # =========================================================
@@ -7239,6 +7342,7 @@ def startup():
     db.rate_limits.create_index([("reset_at",ASCENDING)], expireAfterSeconds=3600)
     db.campaign_email_schedules.create_index([("campaign_id", ASCENDING)], unique=True)
     db.campaign_email_schedules.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])
+    db.campaign_broadcast_schedules.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])
     db.campaign_email_deliveries.create_index(
     [("campaign_id", ASCENDING), ("recipient_email", ASCENDING)], unique=True,)
     db.campaign_email_deliveries.create_index([("status", ASCENDING), ("updated_at", ASCENDING)])
@@ -7309,6 +7413,11 @@ class BroadcastIn(BaseModel):
     campaign_id:str
     channel:str
 
+class BroadcastScheduleIn(BaseModel):
+    campaign_id: str
+    channel: str
+    scheduled_at: str
+
 FESTIVALS_2026=[
  {"name":"Vinayaka Chavithi 2026","event":"Vinayaka Chavithi","event_slug":"ganesh","date":"2026-09-14","start":"2026-09-07T00:00:00+05:30","end":"2026-09-14T23:59:59+05:30","priority":80,"category":"Pindi Vantalu","theme":"ganesh"},
  {"name":"Saddula Bathukamma 2026","event":"Saddula Bathukamma","event_slug":"bathukamma","date":"2026-10-18","start":"2026-10-11T00:00:00+05:30","end":"2026-10-18T23:59:59+05:30","priority":90,"category":"Pindi Vantalu","theme":"bathukamma"},
@@ -7339,9 +7448,28 @@ def campaign_seed():
 
 @app.get("/api/campaigns/active")
 def active_campaign():
-    t=now().isoformat()
-    c=db.campaigns.find_one({"approval_status":"approved","start_at":{"$lte":t},"end_at":{"$gte":t}},sort=[("priority",DESCENDING),("start_at",DESCENDING)])
-    return clean_doc(c) if c else None
+    current = now()
+    candidates = list(db.campaigns.find({"approval_status": "approved"}))
+    eligible = []
+    upcoming = []
+    for campaign in candidates:
+        start = parse_offer_datetime(campaign.get("start_at"))
+        end = parse_offer_datetime(campaign.get("end_at"))
+        if end and end < current:
+            continue
+        if start and start > current:
+            upcoming.append((start, -int(campaign.get("priority", 0) or 0), campaign))
+        else:
+            eligible.append(campaign)
+    # Prefer a live campaign by priority; otherwise show the next scheduled campaign
+    # so customers see its countdown before the offer starts.
+    if eligible:
+        eligible.sort(key=lambda c: (-int(c.get("priority", 0) or 0), parse_offer_datetime(c.get("start_at")) or datetime.min.replace(tzinfo=timezone.utc)))
+        return clean_doc(eligible[0])
+    if upcoming:
+        upcoming.sort(key=lambda row: (row[0], row[1]))
+        return clean_doc(upcoming[0][2])
+    return None
 
 @app.get("/api/admin/campaigns")
 def admin_campaigns(u=Depends(admin_user)):
@@ -7506,7 +7634,16 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
     if x.channel not in {"whatsapp","email","instagram","push"}: raise HTTPException(400,"Unsupported channel")
     if c.get("approval_status")!="approved": raise HTTPException(400,"Approve the campaign before broadcasting")
     subject=f"{c.get('event') or c.get('name')} — Amma Home Foods"
-    text=f"{c.get('announcement') or c.get('hero_title')}\n\n{c.get('hero_subtitle','')}\n\n{c.get('offer_text','')}\n\n{c.get('cta_link','https://ammahomepickles.in/')}"
+    cta_link_raw = str(c.get("cta_link") or "https://www.ammahomepickles.in/").strip()
+    cta_link = validate_marketing_cta_url(cta_link_raw) or "https://www.ammahomepickles.in/"
+    text = "\n\n".join(part for part in [
+        str(c.get("announcement") or c.get("hero_title") or c.get("event") or c.get("name") or "Festival Specials").strip(),
+        str(c.get("hero_title") or "").strip(),
+        str(c.get("hero_subtitle") or "").strip(),
+        str(c.get("offer_text") or "").strip(),
+        f"Shop here: {cta_link}",
+        "Amma Home Foods | Authentic Taste · Pure Love",
+    ] if part)
     sent=0; failed=0
     if x.channel=="email":
         # Marketing mail is sent only to customers who explicitly opted in.
@@ -7520,7 +7657,7 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
         subtitle = html.escape(str(c.get("hero_subtitle") or "Wishing you and your family joy, prosperity and happiness."))
         offer_text = html.escape(str(c.get("offer_text") or "Celebrate with Amma Home Foods festive specials."))
         cta_text = html.escape(str(c.get("cta_text") or "Shop festive offers"))
-        cta_link = html.escape(str(c.get("cta_link") or "https://www.ammahomepickles.in/"), quote=True)
+        cta_link = html.escape(validate_marketing_cta_url(str(c.get("cta_link") or "/")) or "https://www.ammahomepickles.in/", quote=True)
         hero_image = str(c.get("hero_image") or "").strip()
         # Only render a remote image when the campaign supplies an HTTPS image URL.
         poster_html = (
@@ -7568,10 +7705,22 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
                 failed += 1
     elif x.channel=="whatsapp":
         recipients=list(db.users.find({"role":"customer","marketing_opt_in":True,"phone":{"$type":"string","$ne":""}},{"phone":1}))
+        hero_image = str(c.get("hero_image") or "").strip()
         for r in recipients:
             try:
-                if send_account_whatsapp(str(r.get("phone","")),text): sent+=1
-                else: failed+=1
+                phone = str(r.get("phone", "")).strip()
+                # Do not automatically retry as text after an image-send failure:
+                # a timeout can occur after WhatsApp accepted the media, and a fallback
+                # could deliver the same campaign twice. Text-only delivery is used only
+                # when the campaign has no image configured.
+                if hero_image:
+                    delivered = send_evolution_image_url(phone, hero_image, text)
+                else:
+                    delivered = send_account_whatsapp(phone, text)
+                if delivered:
+                    sent += 1
+                else:
+                    failed += 1
             except Exception: failed+=1
     elif x.channel=="instagram":
         token=os.getenv("INSTAGRAM_PAGE_ACCESS_TOKEN","").strip()
@@ -7594,13 +7743,147 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
             raise HTTPException(503,"Install pywebpush and configure VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT")
         vapid_private=os.getenv("VAPID_PRIVATE_KEY","").strip(); subject_vapid=os.getenv("VAPID_SUBJECT","mailto:orders@ammahomepickles.in")
         if not vapid_private: raise HTTPException(503,"VAPID_PRIVATE_KEY is missing")
-        for r in db.push_subscriptions.find({}):
+        from pywebpush import WebPushException
+
+        for r in db.push_subscriptions.find({"consent": True}):
+            subscription = r.get("subscription")
+            if not isinstance(subscription, dict):
+                failed += 1
+                continue
+
             try:
-                webpush(subscription_info=r["subscription"],data=json.dumps({"title":c.get("hero_title",c.get("name")),"body":c.get("offer_text","Festival specials are live"),"url":c.get("cta_link","/")}),vapid_private_key=vapid_private,vapid_claims={"sub":subject_vapid})
-                sent+=1
-            except Exception: failed+=1
-    db.marketing_broadcasts.insert_one({"campaign_id":c["_id"],"channel":x.channel,"status":"completed","sent":sent,"failed":failed,"created_at":now(),"created_by":u["_id"]})
-    return {"ok":True,"message":f"{x.channel.title()} campaign sent to {sent} opted-in recipient(s); {failed} failed."}
+                webpush(
+                    subscription_info=subscription,
+                    data=json.dumps({
+                        "title": c.get("hero_title", c.get("name")),
+                        "body": c.get("offer_text", "Festival specials are live"),
+                        "url": validate_marketing_cta_url(
+                            str(c.get("cta_link") or "/")
+                        ) or "https://www.ammahomepickles.in/",
+                        "image": str(c.get("hero_image") or ""),
+                    }),
+                    vapid_private_key=vapid_private,
+                    vapid_claims={"sub": subject_vapid},
+                )
+                sent += 1
+
+            except WebPushException as exc:
+                failed += 1
+                response = getattr(exc, "response", None)
+                status_code = getattr(response, "status_code", None)
+
+                if status_code in (404, 410):
+                    db.push_subscriptions.delete_one({"_id": r["_id"]})
+
+            except Exception:
+                failed += 1
+    # Persist a truthful aggregate result; partial delivery must not look fully successful.
+    status = "completed" if failed == 0 else ("failed" if sent == 0 else "completed_with_failures")
+    db.marketing_broadcasts.insert_one({
+        "campaign_id": c["_id"], "channel": x.channel, "status": status,
+        "sent": sent, "failed": failed, "created_at": now(), "created_by": u["_id"],
+    })
+    return {
+        "ok": status != "failed", "status": status, "sent": sent, "failed": failed,
+        "message": f"{x.channel.title()} campaign finished: {sent} sent, {failed} failed.",
+    }
+
+def run_due_campaign_broadcasts():
+    """Dispatch due broadcasts with an atomic claim; never retry an ambiguous send automatically."""
+    if db is None:
+        return
+    current = now()
+
+    # A process may die after a provider accepts a message. Do not resend these jobs:
+    # move old leases to manual review because delivery may already have happened.
+    stale_before = current - timedelta(hours=2)
+    db.campaign_broadcast_schedules.update_many(
+        {"status": "sending", "started_at": {"$lte": stale_before}},
+        {"$set": {
+            "status": "needs_review",
+            "last_error": "Worker lease is older than 2 hours. Delivery is ambiguous; verify provider logs before any manual retry.",
+            "updated_at": current,
+        }},
+    )
+
+    due = list(db.campaign_broadcast_schedules.find({
+        "status": "scheduled",
+        "scheduled_at": {"$lte": current},
+    }).sort("scheduled_at", ASCENDING).limit(10))
+    for job in due:
+        claimed_at = now()
+        lease = db.campaign_broadcast_schedules.update_one(
+            {"_id": job["_id"], "status": "scheduled"},
+            {"$set": {"status": "sending", "started_at": claimed_at, "updated_at": claimed_at}},
+        )
+        if not lease.modified_count:
+            continue
+        try:
+            # campaign_broadcast re-fetches the campaign and rechecks approval at send time.
+            admin_id = job.get("created_by")
+            result = campaign_broadcast(
+                BroadcastIn(campaign_id=str(job["campaign_id"]), channel=job["channel"]),
+                {"_id": admin_id},
+            )
+            result_status = result.get("status") if isinstance(result, dict) else None
+            if result_status not in {"completed", "completed_with_failures", "failed"}:
+                result_status = "failed"
+                result = {
+                    "ok": False, "status": "failed",
+                    "message": "Broadcast handler returned an invalid result; inspect marketing_broadcasts before retrying.",
+                }
+            db.campaign_broadcast_schedules.update_one(
+                {"_id": job["_id"], "status": "sending"},
+                {"$set": {
+                    "status": result_status, "result": result,
+                    "completed_at": now(), "updated_at": now(),
+                }},
+            )
+        except Exception as exc:
+            db.campaign_broadcast_schedules.update_one(
+                {"_id": job["_id"], "status": "sending"},
+                {"$set": {"status": "failed", "last_error": str(exc)[:500], "updated_at": now()}},
+            )
+            print("CAMPAIGN BROADCAST SCHEDULER ERROR:", str(exc))
+
+
+@app.post("/api/admin/campaigns/broadcast/schedule")
+def schedule_campaign_broadcast(x: BroadcastScheduleIn, u=Depends(admin_user)):
+    from bson import ObjectId
+    try:
+        campaign_oid = ObjectId(x.campaign_id)
+    except Exception:
+        raise HTTPException(400, "Invalid campaign ID")
+    if x.channel not in {"whatsapp", "email", "push"}:
+        raise HTTPException(400, "Scheduling is supported for WhatsApp, email and browser push")
+    campaign = db.campaigns.find_one({"_id": campaign_oid})
+    if not campaign:
+        raise HTTPException(404, "Campaign not found")
+    if campaign.get("approval_status") != "approved":
+        raise HTTPException(400, "Approve the campaign before scheduling")
+    try:
+        scheduled_at = datetime.fromisoformat(x.scheduled_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "scheduled_at must be an ISO-8601 date/time")
+    if scheduled_at.tzinfo is None:
+        scheduled_at = scheduled_at.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+    scheduled_at = scheduled_at.astimezone(timezone.utc)
+    if scheduled_at <= now():
+        raise HTTPException(400, "Choose a future send time")
+    job = {
+        "campaign_id": campaign_oid, "channel": x.channel,
+        "scheduled_at": scheduled_at, "status": "scheduled",
+        "created_by": u["_id"], "created_at": now(), "updated_at": now(),
+    }
+    result = db.campaign_broadcast_schedules.insert_one(job)
+    job["_id"] = result.inserted_id
+    return {"ok": True, "schedule": clean_doc(job), "message": f"{x.channel.title()} campaign scheduled for {scheduled_at.astimezone(ZoneInfo('Asia/Kolkata')).strftime('%d %b %Y, %I:%M %p IST')}"}
+
+
+@app.get("/api/admin/campaigns/broadcast/schedules")
+def list_campaign_broadcast_schedules(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.campaign_broadcast_schedules.find({"created_by": u["_id"]}).sort("scheduled_at", DESCENDING).limit(100)]
+
 
 # Optional external festival feed. It only creates drafts; it never auto-publishes.
 @app.post("/api/admin/marketing/sync-calendar")
@@ -7636,6 +7919,45 @@ def ai_image(prompt:str,u=Depends(admin_user)):
     except Exception as e: raise HTTPException(502,f"AI image generation failed: {e}")
 
 @app.post("/api/push/subscribe")
-def push_subscribe(subscription:dict,u=Depends(auth)):
-    db.push_subscriptions.update_one({"user_id":u["_id"],"endpoint":subscription.get("endpoint")},{"$set":{"user_id":u["_id"],"subscription":subscription,"updated_at":now()}},upsert=True)
-    return {"ok":True}
+def push_subscribe(subscription: dict):
+    endpoint = str(subscription.get("endpoint") or "").strip()
+    keys = subscription.get("keys")
+
+    if (
+        not endpoint.startswith("https://")
+        or len(endpoint) > 4096
+        or not isinstance(keys, dict)
+        or not keys.get("p256dh")
+        or not keys.get("auth")
+    ):
+        raise HTTPException(400, "Invalid browser push subscription")
+
+    db.push_subscriptions.update_one(
+        {"endpoint": endpoint},
+        {
+            "$set": {
+                "endpoint": endpoint,
+                "subscription": subscription,
+                "updated_at": now(),
+                "consent": True,
+            }
+        },
+        upsert=True,
+    )
+    return {"ok": True}
+
+@app.post("/api/push/unsubscribe")
+def push_unsubscribe(subscription: dict):
+    endpoint = str(subscription.get("endpoint") or "").strip()
+
+    if not endpoint.startswith("https://") or len(endpoint) > 4096:
+        raise HTTPException(400, "Invalid browser push endpoint")
+
+    result = db.push_subscriptions.delete_one({
+        "endpoint": endpoint
+    })
+
+    return {
+        "ok": True,
+        "removed": result.deleted_count > 0
+    }

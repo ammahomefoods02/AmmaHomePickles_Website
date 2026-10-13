@@ -320,6 +320,7 @@ function Provider({ children }: { children: React.ReactNode }) {
       }
       return [...c, { product: normalizedProduct, weight: w, price: currentPricing.price, quantity: 1 }];
     });
+    showToast(currentPricing.live ? `${p.name} added · offer applied, save ${formatINR(currentPricing.saved)}.` : `${p.name} added to your cart.`);
   };
   const remove = (id: string, w: string) =>
     setCart((c) => c.filter((x) => !(x.product._id === id && x.weight === w)));
@@ -343,9 +344,14 @@ function Provider({ children }: { children: React.ReactNode }) {
     const variant = x.product.variants.find((v) => v.weight === x.weight);
     return s + variantPricing(x.product, variant).price * x.quantity;
   }, 0);
+  const savings = cart.reduce((s, x) => {
+    const variant = x.product.variants.find((v) => v.weight === x.weight);
+    const pricing = variantPricing(x.product, variant);
+    return s + pricing.saved * x.quantity;
+  }, 0);
   return (
     <AppCtx.Provider
-      value={{ user, setUser, cart, add, remove, qty, total, logout }}
+      value={{ user, setUser, cart, add, remove, qty, total, savings, logout }}
     >
       {children}
     </AppCtx.Provider>
@@ -2421,7 +2427,7 @@ function Login() {
 }
 
 function Cart() {
-  const { cart, qty, remove, total } = useApp(),
+  const { cart, qty, remove, total, savings } = useApp(),
     nav = useNavigate();
     const [deliverySettings, setDeliverySettings] = useState({
   enabled: false,
@@ -2480,7 +2486,7 @@ const grandTotal = total + deliveryCharge;
                       </button>
                     </div>
                   </div>
-                  <strong>{formatINR((variantPricing(x.product, x.product.variants.find((v) => v.weight === x.weight)).price) * x.quantity)}{variantPricing(x.product, x.product.variants.find((v) => v.weight === x.weight)).live && <small className="festive-savings">Saved {formatINR(variantPricing(x.product, x.product.variants.find((v) => v.weight === x.weight)).saved * x.quantity)}</small>}</strong>
+                  <strong className="cart-price-stack">{variantPricing(x.product, x.product.variants.find((v) => v.weight === x.weight)).live && <del>{formatINR(variantPricing(x.product, x.product.variants.find((v) => v.weight === x.weight)).regularPrice * x.quantity)}</del>}<span>{formatINR(variantPricing(x.product, x.product.variants.find((v) => v.weight === x.weight)).price * x.quantity)}</span>{variantPricing(x.product, x.product.variants.find((v) => v.weight === x.weight)).live && <small className="festive-savings">Offer applied · Saved {formatINR(variantPricing(x.product, x.product.variants.find((v) => v.weight === x.weight)).saved * x.quantity)}</small>}</strong>
                   <button
                     className="remove"
                     onClick={() => remove(x.product._id, x.weight)}
@@ -2495,6 +2501,7 @@ const grandTotal = total + deliveryCharge;
               <p>
                 Subtotal <b>{formatINR(total)}</b>
               </p>
+              {savings > 0 && <p className="cart-offer-applied"><span>✓ Product offers applied</span><b>You save {formatINR(savings)}</b></p>}
               <p>
   Delivery{" "}
   <b>
@@ -3810,8 +3817,6 @@ const updateMarketingConsent = async (enabled: boolean) => {
           </button>
 
         </div>
-
-        <PushOptIn />
 
         <section className="accountcard" style={{ marginBottom: 22, padding: 22, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 18, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
@@ -7899,6 +7904,7 @@ function App() {
   return (
     <Provider>
       <SiteToast />
+      <PushOptIn />
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/pickles" element={<ProductPage category="Pickles" />} />

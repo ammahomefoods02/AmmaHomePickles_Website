@@ -129,13 +129,20 @@ export default function OrderSuccess() {
   const [loading, setLoading] = useState(true);
   const [showPopup, setShowPopup] = useState(true);
   const [closing, setClosing] = useState(false);
+  const [orderSavings, setOrderSavings] = useState(0);
 
   useEffect(() => {
     if (!id) return;
+    const saved = Number(sessionStorage.getItem(`order_savings:${id}`) || 0);
+    if (Number.isFinite(saved) && saved > 0) setOrderSavings(saved);
 
     getOrder(id)
       .then((data) => {
         setOrder(data);
+        const serverSavings = Number(data.product_discount || 0) + Number(data.discount || 0);
+        const sessionSavings = Number(sessionStorage.getItem(`order_savings:${id}`) || 0);
+        setOrderSavings(serverSavings > 0 ? serverSavings : sessionSavings);
+        sessionStorage.removeItem(`order_savings:${id}`);
         localStorage.setItem("lastOrder", data.order_number || "");
       })
       .catch(() => {})
@@ -294,6 +301,7 @@ export default function OrderSuccess() {
                   <br />
                   Your homemade goodness is being prepared with care.
                 </motion.p>
+                {orderSavings > 0 && <motion.div className="success-savings-banner" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.6 }}><span>✓</span><div><strong>You saved ₹{orderSavings.toLocaleString("en-IN", { maximumFractionDigits: 2 })}!</strong><small>Includes product offers and any applied coupon.</small></div></motion.div>}
 
                 <motion.div
                   className="success-order-number"

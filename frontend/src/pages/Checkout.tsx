@@ -23,7 +23,11 @@ type CartItem = {
     _id: string;
     name: string;
     images?: string[];
-    variants?: { weight: string; price: number }[];
+    variants?: { weight: string; price: number; regular_price?: number }[];
+    offer_active?: boolean;
+    offer_start_at?: string;
+    offer_end_at?: string;
+    offer_label?: string;
   };
   weight: string;
   price: number;
@@ -49,10 +53,23 @@ export default function Checkout() {
     localStorage.getItem("cart") || "[]",
   );
 
+  const pricingFor = (item: CartItem) => {
+    const variant = item.product.variants?.find((v) => String(v.weight) === String(item.weight));
+    const sale = Math.max(0, Number(variant?.price ?? item.price ?? 0));
+    const regular = Math.max(0, Number(variant?.regular_price || 0));
+    const now = Date.now();
+    const start = item.product.offer_start_at ? new Date(item.product.offer_start_at).getTime() : 0;
+    const end = item.product.offer_end_at ? new Date(item.product.offer_end_at).getTime() : Number.POSITIVE_INFINITY;
+    const live = Boolean(item.product.offer_active) && now >= start && now <= end && regular > sale;
+    const beforeStart = Boolean(item.product.offer_active) && regular > sale && now < start;
+    const price = beforeStart ? regular : sale;
+    return { price, regularPrice: live ? regular : price, saved: live ? regular - sale : 0, live, label: item.product.offer_label || "Offer applied" };
+  };
   const subtotal = useMemo(
-    () => cart.reduce((sum, item) => sum + item.price * item.quantity, 0),
+    () => cart.reduce((sum, item) => sum + pricingFor(item).price * item.quantity, 0),
     [cart],
   );
+  const productSavings = useMemo(() => cart.reduce((sum, item) => sum + pricingFor(item).saved * item.quantity, 0), [cart]);
   
  const [deliverySettings, setDeliverySettings] = useState({
   enabled: false,
@@ -146,7 +163,7 @@ const applyCoupon = async () => {
             product_id: item.product._id,
             weight: item.weight,
             quantity: item.quantity,
-            price: item.price,
+            price: pricingFor(item).price,
           })),
           address_id: selected,
           payment_method: method,
@@ -155,6 +172,7 @@ const applyCoupon = async () => {
       });
 
      if (method === "cod") {
+  sessionStorage.setItem(`order_savings:${order.id}`, String(productSavings + couponDiscount));
   localStorage.setItem("lastOrder", order.order_number);
 
   // Play success sound only for a successfully created COD order
@@ -196,8 +214,9 @@ const applyCoupon = async () => {
       body: JSON.stringify(response),
     });
 
-    // Only set this AFTER backend payment verification succeeds
+    // Only set these AFTER backend payment verification succeeds
     sessionStorage.setItem(`order_success_sound:${order.id}`, "1");
+    sessionStorage.setItem(`order_savings:${order.id}`, String(productSavings + couponDiscount));
 
     setLastOrder(order.order_number);
     localStorage.removeItem("cart");
@@ -411,7 +430,7 @@ const applyCoupon = async () => {
                         {item.weight} × {item.quantity}
                       </span>
                     </div>
-                    <b>{formatINR(item.price * item.quantity)}</b>
+                    <div className="checkout-item-price">{pricingFor(item).live && <del>{formatINR(pricingFor(item).regularPrice * item.quantity)}</del>}<b>{formatINR(pricingFor(item).price * item.quantity)}</b>{pricingFor(item).live && <small>{pricingFor(item).label} · Save {formatINR(pricingFor(item).saved * item.quantity)}</small>}</div>
                   </motion.div>
                 ))}
               </div>
@@ -427,12 +446,13 @@ const applyCoupon = async () => {
                   <span>Subtotal</span>
                   <b>{formatINR(subtotal)}</b>
                 </div>
+                {productSavings > 0 && <div className="checkout-discount-line"><span><Tag size={15} /> Product offers applied</span><b>−{formatINR(productSavings)}</b></div>}
                 {appliedCoupon && <div className="checkout-discount-line"><span><Tag size={15} /> Coupon ({appliedCoupon.code})</span><b>−{formatINR(couponDiscount)}</b></div>}
                 <div>
                   <span>Delivery</span>
                   <b>{delivery ? formatINR(delivery) : "FREE"}</b>
                 </div>
-                {appliedCoupon && <div className="checkout-saved-banner"><TicketPercent size={17} /> You saved {formatINR(couponDiscount)} with {appliedCoupon.code}</div>}
+                {(appliedCoupon || productSavings > 0) && <div className="checkout-saved-banner"><TicketPercent size={17} /> You save {formatINR(productSavings + couponDiscount)} in total{appliedCoupon ? ` with ${appliedCoupon.code}` : " with product offers"}.</div>}
                 <div className="summary-total">
                   <span>Total</span>
                   <strong>{formatINR(total)}</strong>
