@@ -458,6 +458,60 @@ def normalize_indian_mobile(phone: str) -> str:
     return ""
 
 
+def otp_digest(email: str, otp: str) -> str:
+    """Keyed OTP digest; a database leak alone must not reveal live OTP values."""
+    secret = os.getenv("OTP_HASH_SECRET", JWT_SECRET).encode("utf-8")
+    payload = f"{str(email).strip().lower()}:{str(otp).strip()}".encode("utf-8")
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+
+
+def send_textbee_sms(phone: str, message: str) -> bool:
+    """Queue an SMS through TextBee. True means accepted by TextBee, not handset delivery."""
+    api_key = os.getenv("TEXTBEE_API_KEY", "").strip()
+    if not api_key:
+        print("TEXTBEE SMS: TEXTBEE_API_KEY is not configured")
+        return False
+    mobile = normalize_indian_mobile(phone)
+    if not mobile:
+        print("TEXTBEE SMS: invalid Indian mobile number")
+        return False
+    base_url = os.getenv("TEXTBEE_BASE_URL", "https://api.textbee.dev/api/v1").strip().rstrip("/")
+    payload = {"recipients": [f"+{mobile}"], "message": str(message)[:4000]}
+    device_id = os.getenv("TEXTBEE_DEVICE_ID", "").strip()
+    if device_id:
+        payload["deviceId"] = device_id
+    try:
+        response = requests.post(
+            f"{base_url}/gateway/send-sms",
+            headers={"x-api-key": api_key, "Content-Type": "application/json"},
+            json=payload,
+            timeout=20,
+        )
+        if not response.ok:
+            print("TEXTBEE SMS ERROR:", response.status_code, response.text[:500])
+            return False
+        body = response.json() if response.content else {}
+        data = body.get("data", {}) if isinstance(body, dict) else {}
+        accepted = data.get("success", True) is not False
+        if accepted:
+            print("TEXTBEE SMS accepted", {"batch_id": data.get("smsBatchId", ""), "recipient_count": data.get("recipientCount", 1)})
+        return bool(accepted)
+    except Exception as exc:
+        print("TEXTBEE SMS ERROR:", type(exc).__name__)
+        return False
+
+
+def send_order_sms(order: dict, status: str = "confirmed") -> bool:
+    phone = str(order.get("phone") or order.get("customer_phone") or "").strip()
+    if not phone:
+        return False
+    number = str(order.get("order_number") or order.get("order_id") or "").strip()
+    total = order.get("total", 0)
+    track = whatsapp_track_url(order)
+    message = f"Amma Home Foods: Order {number} — {str(status).replace('_', ' ').title()}. Total ₹{float(total or 0):,.2f}. Track: {track}"
+    return send_textbee_sms(phone, message)
+
+
 def _evolution_go_request(path: str, phone: str, payload: dict) -> bool:
     """Call Evolution Go using the connected instance token."""
     base_url = os.getenv("EVOLUTION_GO_API_URL", "").strip().rstrip("/")
@@ -1637,7 +1691,8 @@ def signup_request_otp(x: Signup):
         "email": email,
         "name": name,
         "phone": phone,
-        "otp": otp,
+        "otp_hash": otp_digest(email, otp),
+        "verification_attempts": 0,
         "marketing_opt_in": x.marketing_opt_in,
         "expires_at": expires_at,
         "created_at": now(),
@@ -1740,16 +1795,12 @@ def signup_request_otp(x: Signup):
         html
     )
 
-    whatsapp_sent = send_evolution_text(
-        phone,
-        f"Amma Home Foods: Your signup verification OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
-    )
+    otp_message = f"Amma Home Foods: Your signup verification OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
+    whatsapp_sent = send_evolution_text(phone, otp_message)
+    sms_sent = send_textbee_sms(phone, otp_message)
 
-    if not sent or not whatsapp_sent:
-        db.signup_otps.delete_many({
-            "email": email,
-            "otp": otp,
-        })
+    if not sent or not whatsapp_sent or not sms_sent:
+        db.signup_otps.delete_many({"email": email})
 
         raise HTTPException(
             status_code=502,
@@ -1758,7 +1809,7 @@ def signup_request_otp(x: Signup):
 
     return {
         "ok": True,
-        "message": "Verification OTP sent to your email and WhatsApp number.",
+        "message": "Verification OTP sent to your email, WhatsApp, and SMS.",
         "email": email,
         "expires_in": 600,
     }
@@ -1790,17 +1841,15 @@ def signup_verify_otp(x: SignupOTPVerify):
             detail="Enter a valid 6-digit OTP"
         )
 
-    record = db.signup_otps.find_one({
-        "email": email,
-        "otp": otp,
-        "used": False,
-    })
-
+    record = db.signup_otps.find_one({"email": email, "used": False})
     if not record:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid or expired OTP"
-        )
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+    if int(record.get("verification_attempts", 0)) >= 5:
+        db.signup_otps.delete_one({"_id": record["_id"]})
+        raise HTTPException(status_code=429, detail="Too many incorrect OTP attempts. Request a new code.")
+    if not hmac.compare_digest(str(record.get("otp_hash", "")), otp_digest(email, otp)):
+        db.signup_otps.update_one({"_id": record["_id"]}, {"$inc": {"verification_attempts": 1}})
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
 
     expires_at = record.get("expires_at")
 
@@ -1851,6 +1900,8 @@ def signup_verify_otp(x: SignupOTPVerify):
         "provider": "email",
         "email_verified": True,
         "email_verified_at": now(),
+        "phone_verified": False,
+        "phone_verified_at": None,
         "created_at": now(),
         "last_login": now(),
         "marketing_opt_in": bool(record.get("marketing_opt_in", False)),
@@ -2094,7 +2145,8 @@ def _process_notification_job(job: dict) -> bool:
             if email_ok:
                 db.orders.update_one({"_id": order["_id"], "confirmation_email_sent": {"$ne": True}}, {"$set": {"confirmation_email_sent": True, "confirmation_email_sent_at": now()}})
         whatsapp_ok = send_order_confirmation_whatsapp(order)
-        return email_ok and whatsapp_ok
+        sms_ok = send_order_sms(order, str(order.get("status") or "confirmed"))
+        return email_ok and whatsapp_ok and sms_ok
     if typ == "security_alert":
         event = payload.get("event") or {}
         body = "\n".join([
@@ -2616,7 +2668,8 @@ def forgot_password(x: ForgotPasswordIn):
 
     db.password_otps.insert_one({
         "email": email,
-        "otp": otp,
+        "otp_hash": otp_digest(email, otp),
+        "verification_attempts": 0,
         "expires_at": expires_at,
         "created_at": now(),
         "used": False,
@@ -2689,17 +2742,12 @@ def forgot_password(x: ForgotPasswordIn):
     )
 
     phone = str(user.get("phone") or "").strip()
-    whatsapp_sent = True if not phone else send_evolution_text(
-        phone,
-        f"Amma Home Foods: Your password reset OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
-    )
+    otp_message = f"Amma Home Foods: Your password reset OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
+    whatsapp_sent = True if not phone else send_evolution_text(phone, otp_message)
+    sms_sent = True if not phone else send_textbee_sms(phone, otp_message)
 
-    if not sent or not whatsapp_sent:
-
-        db.password_otps.delete_many({
-            "email": email,
-            "otp": otp
-        })
+    if not sent or not whatsapp_sent or not sms_sent:
+        db.password_otps.delete_many({"email": email})
 
         raise HTTPException(
             status_code=502,
@@ -2708,7 +2756,7 @@ def forgot_password(x: ForgotPasswordIn):
 
     return {
         "ok": True,
-        "message": "A verification OTP has been sent to your registered email and WhatsApp number."
+        "message": "A verification OTP has been sent to your registered email, WhatsApp, and SMS number."
     }
 
 
@@ -2737,17 +2785,15 @@ def verify_password_otp(
             detail="Enter a valid 6-digit OTP"
         )
 
-    record = db.password_otps.find_one({
-        "email": email,
-        "otp": otp,
-        "used": False,
-    })
-
+    record = db.password_otps.find_one({"email": email, "used": False})
     if not record:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid or expired OTP"
-        )
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+    if int(record.get("verification_attempts", 0)) >= 5:
+        db.password_otps.delete_one({"_id": record["_id"]})
+        raise HTTPException(status_code=429, detail="Too many incorrect OTP attempts. Request a new code.")
+    if not hmac.compare_digest(str(record.get("otp_hash", "")), otp_digest(email, otp)):
+        db.password_otps.update_one({"_id": record["_id"]}, {"$inc": {"verification_attempts": 1}})
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
 
     expires_at = record.get("expires_at")
 
@@ -2816,17 +2862,15 @@ def reset_password(x: ResetPasswordIn):
             detail="Password must be at least 6 characters long"
         )
 
-    record = db.password_otps.find_one({
-        "email": email,
-        "otp": otp,
-        "used": False,
-    })
-
+    record = db.password_otps.find_one({"email": email, "used": False})
     if not record:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid or expired OTP"
-        )
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+    if int(record.get("verification_attempts", 0)) >= 5:
+        db.password_otps.delete_one({"_id": record["_id"]})
+        raise HTTPException(status_code=429, detail="Too many incorrect OTP attempts. Request a new code.")
+    if not hmac.compare_digest(str(record.get("otp_hash", "")), otp_digest(email, otp)):
+        db.password_otps.update_one({"_id": record["_id"]}, {"$inc": {"verification_attempts": 1}})
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
 
     expires_at = record.get("expires_at")
 
@@ -4950,7 +4994,8 @@ def notify_account_change(user: dict, title: str, email_body: str) -> dict:
     message = f"Hello {name},\n\n{email_body}\n\nIf you did not make this change, please contact Amma Home Foods immediately."
     email_sent = send_notification_email(email, f"Amma Home Foods — {title}", title, message) if email else False
     whatsapp_sent = send_account_whatsapp(phone, f"AMMA HOME FOODS\n\n{title}\n\n{message}") if phone else False
-    return {"email_sent": email_sent, "whatsapp_sent": whatsapp_sent}
+    sms_sent = send_textbee_sms(phone, f"Amma Home Foods: {title}. If this wasn't you, contact ammahomefoods02@gmail.com.") if phone else False
+    return {"email_sent": email_sent, "whatsapp_sent": whatsapp_sent, "sms_sent": sms_sent}
 
 # ---------- ORDERS ----------
 STATUS = [
@@ -5702,6 +5747,7 @@ def admin_status(oid:str,x:StatusIn,u=Depends(admin_user)):
     o=db.orders.find_one({"_id":o["_id"]})
     send_email(o, f"order_{x.status}")
     send_order_status_whatsapp(o, x.status)
+    send_order_sms(o, x.status)
     return clean_doc(o)
 @app.post("/api/admin/orders/{oid}/cod-collected")
 def cod_collected(oid: str, u=Depends(admin_user)):
@@ -5757,6 +5803,7 @@ def cod_collected(oid: str, u=Depends(admin_user)):
     # COD collection is a meaningful customer-facing order update.
     try:
         send_order_status_whatsapp(o, "payment_collected")
+        send_order_sms(o, "payment_collected")
     except Exception:
         pass
 
@@ -5819,6 +5866,7 @@ def admin_collection(collection: str, u=Depends(admin_user)):
     if collection in {"password_otps", "signup_otps"}:
         for d in docs:
             d.pop("otp", None)
+            d.pop("otp_hash", None)
             d.pop("code", None)
             d.pop("token", None)
 
@@ -7631,7 +7679,7 @@ def validate_coupon(code:str,subtotal:float):
 def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
     c=db.campaigns.find_one({"_id":__import__("bson").ObjectId(x.campaign_id)})
     if not c: raise HTTPException(404,"Campaign not found")
-    if x.channel not in {"whatsapp","email","instagram","push"}: raise HTTPException(400,"Unsupported channel")
+    if x.channel not in {"whatsapp","email","instagram","push","sms"}: raise HTTPException(400,"Unsupported channel")
     if c.get("approval_status")!="approved": raise HTTPException(400,"Approve the campaign before broadcasting")
     subject=f"{c.get('event') or c.get('name')} — Amma Home Foods"
     cta_link_raw = str(c.get("cta_link") or "https://www.ammahomepickles.in/").strip()
@@ -7722,6 +7770,26 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
                 else:
                     failed += 1
             except Exception: failed+=1
+    elif x.channel=="sms":
+        # Promotional SMS is strictly limited to customers who opted in and have a valid mobile.
+        recipients=list(db.users.find(
+            {"role":"customer", "marketing_opt_in":True, "phone":{"$type":"string", "$ne":""}},
+            {"phone":1, "name":1}
+        ))
+        sms_text = " ".join(part for part in [
+            str(c.get("announcement") or c.get("hero_title") or c.get("event") or c.get("name") or "Festival Specials").strip(),
+            str(c.get("offer_text") or "").strip(),
+            f"Shop: {cta_link}",
+            "Amma Home Foods. To stop promotional SMS, update your marketing preferences.",
+        ] if part)
+        for r in recipients:
+            try:
+                if send_textbee_sms(str(r.get("phone") or ""), sms_text):
+                    sent += 1
+                else:
+                    failed += 1
+            except Exception:
+                failed += 1
     elif x.channel=="instagram":
         token=os.getenv("INSTAGRAM_PAGE_ACCESS_TOKEN","").strip()
         image=c.get("hero_image","").strip()
@@ -7854,8 +7922,8 @@ def schedule_campaign_broadcast(x: BroadcastScheduleIn, u=Depends(admin_user)):
         campaign_oid = ObjectId(x.campaign_id)
     except Exception:
         raise HTTPException(400, "Invalid campaign ID")
-    if x.channel not in {"whatsapp", "email", "push"}:
-        raise HTTPException(400, "Scheduling is supported for WhatsApp, email and browser push")
+    if x.channel not in {"whatsapp", "email", "push", "sms"}:
+        raise HTTPException(400, "Scheduling is supported for WhatsApp, email, SMS and browser push")
     campaign = db.campaigns.find_one({"_id": campaign_oid})
     if not campaign:
         raise HTTPException(404, "Campaign not found")
