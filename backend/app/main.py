@@ -12,6 +12,7 @@ from fastapi import FastAPI, APIRouter, Body, Depends, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse, HTMLResponse
 from pydantic import BaseModel, EmailStr, Field
+from typing import Literal
 from pymongo import MongoClient, ASCENDING, DESCENDING, ReturnDocument
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from passlib.context import CryptContext
@@ -391,7 +392,7 @@ class OrderIn(BaseModel):
     items: list[OrderItem]
     address_id: Optional[str] = None
     shipping: Optional[dict] = None
-    payment_method: str = "cod"
+    payment_method: Literal["cod", "razorpay"] = "cod"
     notes: str = ""
     coupon_code: Optional[str] = None
 
@@ -1093,8 +1094,8 @@ def whatsapp_order_confirmation_caption(order) -> str:
 
 def send_order_confirmation_whatsapp(order) -> bool:
     """
-    Send ONE image in the exact 3rd-reference design, then the SAME two PDFs.
-    No separate plain-text confirmation is sent.
+    Send one confirmation image and the same two PDFs.
+    Record each successful send so normal retries skip completed messages.
     """
     if order.get("whatsapp_confirmation_sent") is True:
         return True
@@ -1103,49 +1104,78 @@ def send_order_confirmation_whatsapp(order) -> bool:
     if not phone:
         return False
 
-    image_data = whatsapp_confirmation_image(order)
-
-    if not _evolution_go_request(
-        "/send/media",
-        phone,
-        {
-            "type": "image",
-            "url": base64.b64encode(image_data).decode("ascii"),
-            "filename": f"{str(order.get('order_number', 'ORDER')).strip()}.jpg",
-            "caption": whatsapp_order_confirmation_caption(order),
-        },
-    ):
-        return False
-
     order_number = str(order.get("order_number", "ORDER")).strip()
+    order_id = order.get("_id")
 
-    # PDF functions and PDF contents are intentionally untouched.
-    if not send_evolution_document(
-        phone,
-        order_id_pdf(order),
-        f"{order_number}.pdf",
-        "📄 Order Confirmation",
-    ):
-        return False
+    if order.get("whatsapp_confirmation_image_sent") is not True:
+        image_data = whatsapp_confirmation_image(order)
+        if not _evolution_go_request(
+            "/send/media",
+            phone,
+            {
+                "type": "image",
+                "url": base64.b64encode(image_data).decode("ascii"),
+                "filename": f"{order_number}.jpg",
+                "caption": whatsapp_order_confirmation_caption(order),
+            },
+        ):
+            return False
 
-    if not send_evolution_document(
-        phone,
-        invoice_pdf(order),
-        f"{order_number}-Invoice.pdf",
-        "🧾 Order Invoice",
-    ):
-        return False
+        db.orders.update_one(
+            {"_id": order_id},
+            {"$set": {
+                "whatsapp_confirmation_image_sent": True,
+                "whatsapp_confirmation_image_sent_at": now(),
+            }},
+        )
+        order["whatsapp_confirmation_image_sent"] = True
+
+    if order.get("whatsapp_order_pdf_sent") is not True:
+        if not send_evolution_document(
+            phone,
+            order_id_pdf(order),
+            f"{order_number}.pdf",
+            "📄 Order Confirmation",
+        ):
+            return False
+
+        db.orders.update_one(
+            {"_id": order_id},
+            {"$set": {
+                "whatsapp_order_pdf_sent": True,
+                "whatsapp_order_pdf_sent_at": now(),
+            }},
+        )
+        order["whatsapp_order_pdf_sent"] = True
+
+    if order.get("whatsapp_invoice_pdf_sent") is not True:
+        if not send_evolution_document(
+            phone,
+            invoice_pdf(order),
+            f"{order_number}-Invoice.pdf",
+            "🧾 Order Invoice",
+        ):
+            return False
+
+        db.orders.update_one(
+            {"_id": order_id},
+            {"$set": {
+                "whatsapp_invoice_pdf_sent": True,
+                "whatsapp_invoice_pdf_sent_at": now(),
+            }},
+        )
+        order["whatsapp_invoice_pdf_sent"] = True
 
     db.orders.update_one(
-        {"_id": order["_id"]},
-        {
-            "$set": {
-                "whatsapp_confirmation_sent": True,
-                "whatsapp_confirmation_sent_at": now(),
-            }
-        },
+        {"_id": order_id},
+        {"$set": {
+            "whatsapp_confirmation_sent": True,
+            "whatsapp_confirmation_sent_at": now(),
+        }},
     )
+    order["whatsapp_confirmation_sent"] = True
     return True
+
 
 
 def whatsapp_status_text(order, status: str) -> str:
@@ -2011,6 +2041,7 @@ def apply_rate_limit(request: Request):
     limit, window = rule
     rate_limit_or_429(f"ip:{request_ip(request)}:{path}", limit, window)
 
+
 def enqueue_job(job_type: str, payload: dict, delay_seconds: int = 0, dedupe_key: str = ""):
     try:
         doc = {
@@ -2024,10 +2055,31 @@ def enqueue_job(job_type: str, payload: dict, delay_seconds: int = 0, dedupe_key
         }
         if dedupe_key:
             doc["dedupe_key"] = dedupe_key
+
         db.notification_jobs.insert_one(doc)
         return True
+
     except __import__("pymongo").errors.DuplicateKeyError:
-        return True
+        # A duplicate is successful only when the existing job matches.
+        if not dedupe_key:
+            print("NOTIFICATION QUEUE ERROR: duplicate key without dedupe key")
+            return False
+
+        existing = db.notification_jobs.find_one({"dedupe_key": dedupe_key})
+
+        if (
+            existing
+            and existing.get("type") == job_type
+            and existing.get("payload") == payload
+        ):
+            return True
+
+        print(
+            "NOTIFICATION QUEUE DEDUPE CONFLICT:",
+            {"job_type": job_type, "dedupe_key": dedupe_key},
+        )
+        return False
+
     except Exception as exc:
         print("NOTIFICATION QUEUE ENQUEUE ERROR:", type(exc).__name__, str(exc))
         return False
@@ -2157,13 +2209,55 @@ def _process_notification_job(job: dict) -> bool:
             f"Details: {event.get('detail','')}",
         ])
         return send_notification_email(ADMIN_ALERT_EMAIL, f"Amma Home Foods — SECURITY ALERT — {event.get('event_type','')}", "Suspicious activity detected", body)
-    return True
+    print("NOTIFICATION JOB FAILED: unsupported job type", repr(typ))
+    return False
+
+def recover_stale_notification_jobs(max_attempts: int = 8) -> None:
+    """Recover stale notification jobs without retrying exhausted jobs."""
+    stale_cutoff = now() - timedelta(minutes=10)
+    jobs = db.notification_jobs.find({
+        "status": "processing",
+        "locked_at": {"$lt": stale_cutoff},
+    })
+
+    for job in jobs:
+        attempts = int(job.get("attempts", 0))
+        last_error = job.get("last_error") or "stale processing lock; retry limit reached"
+
+        if attempts >= max_attempts:
+            db.notification_jobs.update_one(
+                {
+                    "_id": job["_id"],
+                    "status": "processing",
+                    "locked_at": {"$lt": stale_cutoff},
+                },
+                {"$set": {
+                    "status": "dead",
+                    "last_error": last_error,
+                    "updated_at": now(),
+                }},
+            )
+        else:
+            db.notification_jobs.update_one(
+                {
+                    "_id": job["_id"],
+                    "status": "processing",
+                    "locked_at": {"$lt": stale_cutoff},
+                },
+                {"$set": {
+                    "status": "pending",
+                    "next_attempt_at": now(),
+                    "updated_at": now(),
+                }},
+            )
+
 
 def notification_worker_loop():
     while True:
         try:
-            stale_cutoff = now() - timedelta(minutes=10)
-            db.notification_jobs.update_many({"status":"processing", "locked_at":{"$lt":stale_cutoff}}, {"$set":{"status":"pending", "next_attempt_at":now(), "updated_at":now()}})
+            recover_stale_notification_jobs(
+                max_attempts=int(os.getenv("NOTIFICATION_MAX_ATTEMPTS", "8"))
+            )
             job = db.notification_jobs.find_one_and_update(
                 {"status":"pending", "next_attempt_at":{"$lte":now()}},
                 {"$set":{"status":"processing", "locked_at":now(), "updated_at":now()}, "$inc":{"attempts":1}},
@@ -2173,13 +2267,37 @@ def notification_worker_loop():
             if not job:
                 time.sleep(1.5)
                 continue
-            ok = _process_notification_job(job)
+            try:
+                ok = _process_notification_job(job)
+            except Exception as exc:
+                error_text = f"{type(exc).__name__}: {str(exc)}"[:1000]
+                job["last_error"] = error_text
+                print("NOTIFICATION JOB PROCESSING ERROR:", error_text)
+                try:
+                    db.notification_jobs.update_one(
+                        {"_id": job["_id"]},
+                        {"$set": {"last_error": error_text, "updated_at": now()}}
+                    )
+                except Exception as record_exc:
+                    print(
+                        "NOTIFICATION JOB ERROR RECORD FAILED:",
+                        type(record_exc).__name__
+                    )
+                ok = False
             if ok:
                 db.notification_jobs.update_one({"_id":job["_id"]}, {"$set":{"status":"done","completed_at":now(),"updated_at":now()}})
             else:
                 attempts = int(job.get("attempts",1))
                 if attempts >= int(os.getenv("NOTIFICATION_MAX_ATTEMPTS","8")):
-                    db.notification_jobs.update_one({"_id":job["_id"]}, {"$set":{"status":"dead","last_error":"max attempts reached","updated_at":now()}})
+                    terminal_error = job.get("last_error") or "max attempts reached"
+                    db.notification_jobs.update_one(
+                        {"_id": job["_id"]},
+                        {"$set": {
+                            "status": "dead",
+                            "last_error": terminal_error,
+                            "updated_at": now()
+                        }}
+                    )
                 else:
                     delay = min(3600, 2 ** min(attempts, 10))
                     db.notification_jobs.update_one({"_id":job["_id"]}, {"$set":{"status":"pending","next_attempt_at":now()+timedelta(seconds=delay),"updated_at":now()}})
@@ -5030,8 +5148,14 @@ def expire_abandoned_razorpay_orders():
 
     for order in expired:
         payment_failed_at = now()
-        db.orders.update_one(
-            {"_id": order["_id"]},
+        result = db.orders.update_one(
+            {
+                "_id": order["_id"],
+                "payment_method": "razorpay",
+                "payment_status": "payment_pending",
+                "status": "payment_pending",
+                "payment_created_at": {"$lt": cutoff},
+            },
             {
                 "$set": {
                     "payment_status": "failed",
@@ -5047,6 +5171,9 @@ def expire_abandoned_razorpay_orders():
                 },
             },
         )
+
+        if result.modified_count != 1:
+            continue
         latest = db.orders.find_one({"_id": order["_id"]})
         try:
             send_order_status_whatsapp(latest, "payment_failed")
@@ -5405,43 +5532,29 @@ def verify_payment(
             )
 
     except HTTPException:
-        db.orders.update_one(
-            {"_id": order["_id"]},
-            {
-                "$set": {
-                    "payment_status": "failed",
-                    "status": "payment_failed",
-                    "updated_at": now(),
-                }
-            }
-        )
+        # A verification error alone does not prove payment failed.
         raise
 
     except Exception as e:
-        db.orders.update_one(
-            {"_id": order["_id"]},
-            {
-                "$set": {
-                    "payment_status": "failed",
-                    "status": "payment_failed",
-                    "updated_at": now(),
-                }
-            }
-        )
-
+        # Preserve the order status when verification cannot complete.
         raise HTTPException(
             400,
             "Payment verification failed"
         )
 
     # ---------------------------------------------
-    # 4. MARK ORDER PAID
+    # 4. ATOMICALLY MARK ORDER PAID ONCE
     # ---------------------------------------------
-
     payment_verified_at = now()
 
-    db.orders.update_one(
-        {"_id": order["_id"]},
+    result = db.orders.update_one(
+        {
+            "_id": order["_id"],
+            "payment_method": "razorpay",
+            "razorpay_order_id": razorpay_order_id,
+            "payment_status": "payment_pending",
+            "status": "payment_pending",
+        },
         {
             "$set": {
                 "payment_status": "paid",
@@ -5460,9 +5573,20 @@ def verify_payment(
         },
     )
 
-    order = db.orders.find_one(
-        {"_id": order["_id"]}
-    )
+    order = db.orders.find_one({"_id": order["_id"]})
+
+    if not order:
+        raise HTTPException(404, "Order not found")
+
+    if result.modified_count == 0:
+        if (
+            order.get("payment_status") != "paid"
+            or order.get("payment_id") != razorpay_payment_id
+        ):
+            raise HTTPException(
+                409,
+                "Order payment state changed; please refresh and check your order"
+            )
 
     # ---------------------------------------------
     # 5. SHIPROCKET CREATION IS MANUAL
@@ -5883,6 +6007,25 @@ def admin_collection(collection: str, u=Depends(admin_user)):
 
     return [clean_doc(x) for x in docs]
 
+def verify_razorpay_webhook_signature(raw, signature, secret):
+    if not secret:
+        raise HTTPException(
+            503,
+            "Razorpay webhook verification is not configured"
+        )
+
+    expected = hmac.new(
+        secret.encode(),
+        raw,
+        hashlib.sha256
+    ).hexdigest()
+
+    if not signature or not hmac.compare_digest(expected, signature):
+        raise HTTPException(
+            401,
+            "Invalid Razorpay webhook signature"
+        )
+
 # ---------- RAZORPAY WEBHOOK ----------
 @app.post("/api/webhooks/razorpay")
 async def razorpay_webhook(
@@ -5892,25 +6035,12 @@ async def razorpay_webhook(
     raw = await request.body()
     secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
 
-    # Verify Razorpay webhook signature
-    if secret:
-        expected = hmac.new(
-            secret.encode(),
-            raw,
-            hashlib.sha256
-        ).hexdigest()
-
-        if (
-            not x_razorpay_signature
-            or not hmac.compare_digest(
-                expected,
-                x_razorpay_signature
-            )
-        ):
-            raise HTTPException(
-                401,
-                "Invalid Razorpay webhook signature"
-            )
+    # Fail closed: never process unsigned Razorpay webhooks.
+    verify_razorpay_webhook_signature(
+        raw,
+        x_razorpay_signature,
+        secret
+    )
 
     try:
         payload = await request.json()
@@ -5946,43 +6076,88 @@ async def razorpay_webhook(
     if not order:
         return {"ok": True}
 
-    # Only successful payment events
-    if event in {
-        "payment.captured",
-        "order.paid"
-    }:
-
+    # Only process payment events with a payment entity
+    if event == "payment.captured":
         payment_id = payment.get("id")
+        payment_order_id = payment.get("order_id")
+        payment_status = payment.get("status")
+        payment_amount = payment.get("amount")
 
-        # Mark order as paid
-        db.orders.update_one(
-            {"_id": order["_id"]},
+        # Validate the captured payment against the stored order.
+        try:
+            expected_amount = int(round(float(order["total"]) * 100))
+            actual_amount = int(payment_amount)
+        except (KeyError, TypeError, ValueError):
+            return {"ok": False, "reason": "invalid_payment_amount"}
+
+        if (
+            not payment_id
+            or payment_order_id != order.get("razorpay_order_id")
+            or payment_status != "captured"
+            or actual_amount != expected_amount
+        ):
+            return {"ok": False, "reason": "payment_validation_failed"}
+
+        # Only transition a pending Razorpay order once.
+        webhook_paid_at = now()
+        result = db.orders.update_one(
+            {
+                "_id": order["_id"],
+                "payment_method": "razorpay",
+                "razorpay_order_id": payment_order_id,
+                "payment_status": "payment_pending",
+                "status": "payment_pending",
+            },
             {
                 "$set": {
                     "payment_status": "paid",
                     "payment_id": payment_id,
+                    "payment_verified_at": webhook_paid_at,
                     "status": "confirmed",
-                    "updated_at": now(),
+                    "updated_at": webhook_paid_at,
                 },
                 "$push": {
                     "status_history": {
                         "status": "confirmed",
-                        "at": now(),
+                        "at": webhook_paid_at,
                         "source": "razorpay_webhook",
                     }
                 },
-            }
+            },
         )
 
-        # Reload latest order
-        order = db.orders.find_one({
-            "_id": order["_id"]
-        })
+        order = db.orders.find_one({"_id": order["_id"]})
 
-        # Queue customer and admin notifications. The webhook remains fast even
-        # if WhatsApp/Evolution GO or Resend is temporarily unavailable.
-        enqueue_job("order_confirmation", {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"}, dedupe_key=f"order-confirmation:{order["_id"]}")
-        enqueue_job("admin_order_alert", {"order_id": str(order["_id"])}, dedupe_key=f"admin-order-alert:{order["_id"]}")
+        if not order:
+            raise HTTPException(404, "Order not found")
+
+        if result.modified_count == 0:
+            # A duplicate is safe only when this same payment is recorded.
+            if (
+                order.get("payment_status") != "paid"
+                or order.get("payment_id") != payment_id
+            ):
+                return {"ok": False, "reason": "order_state_conflict"}
+
+        # Queue customer and admin notifications after a validated payment.
+        # Dedupe keys prevent duplicate notifications across checkout and webhook.
+        enqueue_job(
+            "order_confirmation",
+            {
+                "order_id": str(order["_id"]),
+                "email_kind": "payment_confirmation",
+            },
+            dedupe_key=f"order-confirmation:{order['_id']}",
+        )
+        enqueue_job(
+            "admin_order_alert",
+            {"order_id": str(order["_id"])},
+            dedupe_key=f"admin-order-alert:{order['_id']}",
+        )
+
+    elif event == "order.paid":
+        # Wait for payment.captured with validated payment details.
+        return {"ok": True, "event": event, "ignored": True}
 
     return {
         "ok": True,
@@ -7100,23 +7275,21 @@ async def shiprocket_webhook(
     x_shiprocket_token: Optional[str] = Header(None),
     x_api_key: Optional[str] = Header(None),
 ):
-    expected = os.getenv(
-        "SHIPROCKET_WEBHOOK_TOKEN",
-        ""
-    )
+    expected = os.getenv("SHIPROCKET_WEBHOOK_TOKEN", "").strip()
 
-    # Your existing .env token is used here.
-    if expected:
-        received = x_api_key or x_shiprocket_token or ""
+    if not expected:
+        raise HTTPException(
+            503,
+            "Shiprocket webhook authentication is not configured"
+        )
 
-        if not hmac.compare_digest(
-            received,
-            expected
-        ):
-            raise HTTPException(
-                401,
-                "Invalid webhook token"
-            )
+    received = (x_api_key or x_shiprocket_token or "").strip()
+
+    if not hmac.compare_digest(received, expected):
+        raise HTTPException(
+            401,
+            "Invalid webhook token"
+        )
 
     try:
         data = await request.json()
