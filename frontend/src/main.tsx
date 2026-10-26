@@ -751,11 +751,39 @@ function Footer() {
             straight to your home.
           </p>
 
-          <div className="footer-socials">
-            <a href="#" aria-label="Instagram"></a>
-            <a href="#" aria-label="Facebook">f</a>
-            <a href="#" aria-label="WhatsApp">◔</a>
-          </div>
+          
+<div className="footer-socials">
+  <a
+    href="https://www.instagram.com/amma_home_foods___/"
+    target="_blank"
+    rel="noopener noreferrer"
+    aria-label="Instagram"
+    title="Instagram"
+  >
+    <span aria-hidden="true">◎</span>
+  </a>
+
+  <a
+    href="https://www.facebook.com/share/1Cbt5LiQsi/"
+    target="_blank"
+    rel="noopener noreferrer"
+    aria-label="Facebook"
+    title="Facebook"
+  >
+    <span aria-hidden="true">f</span>
+  </a>
+
+  <a
+    href="https://wa.me/919010420155"
+    target="_blank"
+    rel="noopener noreferrer"
+    aria-label="WhatsApp"
+    title="WhatsApp"
+  >
+    <span aria-hidden="true">◉</span>
+  </a>
+</div>
+
         </div>
 
         {/* SHOP */}
@@ -889,7 +917,7 @@ function Footer() {
     Contact Us
   </h3>
 
-  <a href="https://maps.google.com/?q=Bellampalli,Telangana">
+  <a href="https://maps.app.goo.gl/kusH8FrFicBoteB2A" target="_blank" rel="noopener noreferrer">
     <span className="contact-symbol">⌖</span>
     <span>Bellampalli, Telangana – 504251</span>
   </a>
