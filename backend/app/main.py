@@ -1,4 +1,4 @@
-﻿import os, io, hmac, hashlib, secrets, re, base64, json
+import os, io, hmac, hashlib, secrets, re, base64, json
 import threading
 import time
 import html
@@ -489,7 +489,7 @@ def send_textbee_sms(phone: str, message: str) -> bool:
             timeout=20,
         )
         if not response.ok:
-            print("TEXTBEE SMS ERROR:", response.status_code, response.text[:500])
+            print("TEXTBEE SMS ERROR:", {"status_code": response.status_code})
             return False
         body = response.json() if response.content else {}
         data = body.get("data", {}) if isinstance(body, dict) else {}
@@ -1355,21 +1355,30 @@ def send_order_status_whatsapp(order, status: str) -> bool:
         )
     return sent
 
+def get_resend_sender(purpose: str = "accounts") -> str:
+    purpose_key = f"RESEND_FROM_EMAIL_{purpose.upper()}"
+    return (
+        os.getenv(purpose_key)
+        or os.getenv("RESEND_FROM_EMAIL")
+        or "Amma Home Foods <noreply@ammahomepickles.in>"
+    ).strip()
 
-def send_resend_email(to_email: str, subject: str, html: str):
+
+def send_resend_email(
+    to_email: str,
+    subject: str,
+    html: str,
+    purpose: str = "accounts",
+):
     key = os.getenv("RESEND_API_KEY", "")
 
     if not key:
         raise HTTPException(
             status_code=503,
-            detail="Email service is not configured"
+            detail="Email service is not configured",
         )
 
-    resend_from = (
-        os.getenv("RESEND_FROM_EMAIL")
-        or os.getenv("EMAIL_FROM")
-        or "Amma Home Foods <onboarding@resend.dev>"
-    )
+    resend_from = get_resend_sender(purpose)
 
     try:
         response = requests.post(
@@ -1391,14 +1400,19 @@ def send_resend_email(to_email: str, subject: str, html: str):
         return True
 
     except Exception as e:
-        print("RESEND EMAIL ERROR:", str(e))
+        print(
+            "RESEND EMAIL ERROR:",
+            {"purpose": purpose, "error_type": type(e).__name__},
+        )
 
-        try:
-            print("RESEND RESPONSE:", response.text)
-        except Exception:
-            pass
+        if "response" in locals():
+            print(
+                "RESEND HTTP STATUS:",
+                getattr(response, "status_code", "unavailable"),
+            )
 
         return False
+
 def run_due_marketing_email_campaigns():
     if db is None:
         return
@@ -1616,7 +1630,14 @@ def run_due_marketing_email_campaigns():
 <tr><td style="background:#f0eadc;padding:16px 22px;text-align:center;font-size:11px;line-height:1.6;color:#6d766e;">You are receiving this email because you opted in to marketing updates from Amma Home Foods. <a href="{unsubscribe_url}" style="color:#245b3d;text-decoration:underline;">Unsubscribe from promotional emails</a>.</td></tr>
 </table></td></tr></table></body></html>'''
 
-                ok = bool(send_resend_email(email_address, subject, email_html))
+                ok = bool(
+                    send_resend_email(
+                        email_address,
+                        subject,
+                        email_html,
+                        purpose="offers",
+                    )
+                )
                 db.campaign_email_deliveries.update_one(
                     delivery_key,
                     {"$set": {
@@ -2140,20 +2161,6 @@ def _order_admin_alert_html(order: dict) -> str:
 <p style='margin-top:24px;color:#68766d'>This alert was generated from the saved MongoDB order document.</p>
 </div></div></body></html>"""
 
-def send_admin_order_alert(order: dict) -> bool:
-    if not ADMIN_ALERT_EMAIL or order.get("admin_order_alert_sent") is True:
-        return True
-    subject = f"Amma Home Foods — NEW ORDER {order.get('order_number','')} — ₹{float(order.get('total',0)):,.2f}"
-    ok = send_notification_email(
-        ADMIN_ALERT_EMAIL,
-        subject,
-        "New Order Received",
-        _order_admin_alert_html(order),
-    )
-    # send_notification_email accepts plain text/body; this call is intentionally
-    # handled below by the dedicated HTML sender for the full database details.
-    return ok
-
 def send_admin_order_alert_html(order: dict) -> bool:
     if not ADMIN_ALERT_EMAIL or order.get("admin_order_alert_sent") is True:
         return True
@@ -2164,17 +2171,26 @@ def send_admin_order_alert_html(order: dict) -> bool:
         response = requests.post(
             "https://api.resend.com/emails",
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            json={"from": os.getenv("RESEND_FROM", "Amma Home Foods <noreply@ammahomepickles.in>"), "to": [ADMIN_ALERT_EMAIL],
-                  "subject": f"Amma Home Foods — NEW ORDER {order.get('order_number','')} — ₹{float(order.get('total',0)):,.2f}",
-                  "html": _order_admin_alert_html(order)},
+            json={
+                "from": get_resend_sender("orders"),
+                "to": [ADMIN_ALERT_EMAIL],
+                "subject": f"Amma Home Foods — NEW ORDER {order.get('order_number','')} — ₹{float(order.get('total',0)):,.2f}",
+                "html": _order_admin_alert_html(order),
+            },
             timeout=15,
         )
         if response.ok:
             db.orders.update_one({"_id": order["_id"], "admin_order_alert_sent": {"$ne": True}}, {"$set": {"admin_order_alert_sent": True, "admin_order_alert_sent_at": now()}})
             return True
-        print("ADMIN ORDER EMAIL ERROR:", response.text[:1000])
+        print(
+            "ADMIN ORDER EMAIL ERROR:",
+            {"status_code": response.status_code},
+        )
     except Exception as exc:
-        print("ADMIN ORDER EMAIL ERROR:", type(exc).__name__, str(exc))
+        print(
+            "ADMIN ORDER EMAIL ERROR:",
+            {"error_type": type(exc).__name__},
+        )
     return False
 
 def _process_notification_job(job: dict) -> bool:
@@ -2194,10 +2210,26 @@ def _process_notification_job(job: dict) -> bool:
         if not order.get("confirmation_email_sent"):
             result = send_email(order, payload.get("email_kind", "order_confirmation"))
             email_ok = bool(result.get("sent"))
+            if not email_ok:
+                job["last_error"] = str(
+                    result.get("error") or result.get("reason") or "Email delivery failed"
+                )[:200]
             if email_ok:
                 db.orders.update_one({"_id": order["_id"], "confirmation_email_sent": {"$ne": True}}, {"$set": {"confirmation_email_sent": True, "confirmation_email_sent_at": now()}})
         whatsapp_ok = send_order_confirmation_whatsapp(order)
-        sms_ok = send_order_sms(order, str(order.get("status") or "confirmed"))
+
+        sms_ok = order.get("order_confirmation_sms_sent") is True
+        if not sms_ok:
+            sms_ok = send_order_sms(order, str(order.get("status") or "confirmed"))
+            if sms_ok:
+                db.orders.update_one(
+                    {"_id": order["_id"]},
+                    {"$set": {
+                        "order_confirmation_sms_sent": True,
+                        "order_confirmation_sms_sent_at": now(),
+                    }},
+                )
+
         return email_ok and whatsapp_ok and sms_ok
     if typ == "security_alert":
         event = payload.get("event") or {}
@@ -2208,7 +2240,13 @@ def _process_notification_job(job: dict) -> bool:
             f"Time (IST): {now_ist_text(event.get('created_at'))}",
             f"Details: {event.get('detail','')}",
         ])
-        return send_notification_email(ADMIN_ALERT_EMAIL, f"Amma Home Foods — SECURITY ALERT — {event.get('event_type','')}", "Suspicious activity detected", body)
+        return send_notification_email(
+            ADMIN_ALERT_EMAIL,
+            "Amma Home Foods — Security Alert",
+            "Suspicious activity detected",
+            body,
+            purpose="system_alerts",
+        )
     print("NOTIFICATION JOB FAILED: unsupported job type", repr(typ))
     return False
 
@@ -2270,7 +2308,7 @@ def notification_worker_loop():
             try:
                 ok = _process_notification_job(job)
             except Exception as exc:
-                error_text = f"{type(exc).__name__}: {str(exc)}"[:1000]
+                error_text = f"Processing failed: {type(exc).__name__}"
                 job["last_error"] = error_text
                 print("NOTIFICATION JOB PROCESSING ERROR:", error_text)
                 try:
@@ -2300,9 +2338,17 @@ def notification_worker_loop():
                     )
                 else:
                     delay = min(3600, 2 ** min(attempts, 10))
-                    db.notification_jobs.update_one({"_id":job["_id"]}, {"$set":{"status":"pending","next_attempt_at":now()+timedelta(seconds=delay),"updated_at":now()}})
+                    db.notification_jobs.update_one(
+                        {"_id": job["_id"]},
+                        {"$set": {
+                            "status": "pending",
+                            "last_error": str(job.get("last_error") or "Notification delivery failed")[:200],
+                            "next_attempt_at": now() + timedelta(seconds=delay),
+                            "updated_at": now(),
+                        }},
+                    )
         except Exception as exc:
-            print("NOTIFICATION WORKER ERROR:", type(exc).__name__, str(exc))
+            print("NOTIFICATION WORKER ERROR:", type(exc).__name__)
             time.sleep(2)
 
 # =========================================================
@@ -2856,7 +2902,8 @@ def forgot_password(x: ForgotPasswordIn):
     sent = send_resend_email(
         email,
         "Amma Home Foods — Password Reset OTP",
-        html
+        html,
+        purpose="security",
     )
 
     phone = str(user.get("phone") or "").strip()
@@ -5007,17 +5054,46 @@ Bellampalli, Mancherial Dist, Telangana - 500001<br>6300787801 | 9010420155 | am
 </html>
 """
 
-    payload = {
-        "from": os.getenv(
-            "RESEND_FROM",
-            "Amma Home Foods <noreply@ammahomepickles.in>"
-        ),
 
+    if kind == "payment_confirmation":
+        sender_purpose = "payments"
+    elif str(kind).startswith("shipment_") or kind in {
+        "order_packed",
+        "order_shipped",
+        "order_processing",
+        "order_ready_to_ship",
+        "order_in_transit",
+        "order_out_for_delivery",
+        "order_delivered",
+        "order_returned",
+    }:
+        sender_purpose = "shipping"
+    else:
+        sender_purpose = "order_confirmation"
+
+    email_subject_labels = {
+        "order_confirmation": "Confirmed",
+        "payment_confirmation": "Payment Confirmed",
+        "order_packed": "Packed",
+        "order_shipped": "Shipped",
+        "order_processing": "Being Prepared",
+        "order_ready_to_ship": "Ready to Ship",
+        "order_in_transit": "In Transit",
+        "order_out_for_delivery": "Out for Delivery",
+        "order_delivered": "Delivered",
+        "order_returned": "Returned",
+    }
+    email_subject_label = email_subject_labels.get(
+        kind, str(kind).replace("_", " ").title()
+    )
+
+    payload = {
+        "from": get_resend_sender(sender_purpose),
         "to": [recipient],
 
+
         "subject": (
-            f"Your Amma Home Foods order "
-            f"{order_number} — Confirmed"
+            f"Your Amma Home Foods order {order_number} - {email_subject_label}"
         ),
 
         "html": html,
@@ -5050,11 +5126,12 @@ Bellampalli, Mancherial Dist, Telangana - 500001<br>6300787801 | 9010420155 | am
         )
 
         ok = rr.ok
-        err = None if ok else rr.text
+        err = None if ok else f"Resend HTTP {rr.status_code}"
 
     except Exception as e:
         ok = False
-        err = str(e)
+        err = f"Request failed: {type(e).__name__}"
+
 
     db.email_logs.insert_one({
         "order_id": order["_id"],
@@ -5086,7 +5163,13 @@ def send_account_whatsapp(phone: str, text: str) -> bool:
         return False
 
 
-def send_notification_email(to_email: str, subject: str, title: str, body: str) -> bool:
+def send_notification_email(
+    to_email: str,
+    subject: str,
+    title: str,
+    body: str,
+    purpose: str = "security",
+) -> bool:
     """Branded notification email for account/contact events; no order PDFs."""
     if not to_email:
         return False
@@ -5096,12 +5179,18 @@ def send_notification_email(to_email: str, subject: str, title: str, body: str) 
         return False
     html = f"""<!doctype html><html><body style="margin:0;background:#f1f3ee;font-family:Arial,Helvetica,sans-serif;"><div style="max-width:620px;margin:35px auto;padding:0 14px;"><div style="background:#174c35;color:#fff;border-radius:18px 18px 0 0;padding:24px 28px;"><div style="font-size:22px;font-weight:800;">AMMA HOME FOODS</div><div style="margin-top:5px;color:#dbe9df;font-size:12px;">Authentic Taste. Pure Love.</div></div><div style="background:#fff;padding:34px 30px;border:1px solid #e2e9e3;"><div style="display:inline-block;background:#edf7ef;color:#287047;border-radius:20px;padding:7px 11px;font-size:10px;font-weight:800;letter-spacing:1px;">ACCOUNT &amp; SECURITY</div><h2 style="color:#173628;font-size:26px;margin:18px 0 10px;">{title}</h2><p style="color:#66746c;font-size:14px;line-height:1.7;white-space:pre-line;">{body}</p></div><div style="background:#174c35;color:#bdd2c4;text-align:center;padding:18px;font-size:10px;line-height:1.6;border-radius:0 0 18px 18px;">Bellampalli, Mancherial Dist, Telangana - 500001<br>6300787801 | 9010420155 | ammahomefoods02@gmail.com<br>© Amma Home Foods</div></div></body></html>"""
     try:
-        response = requests.post("https://api.resend.com/emails", headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, json={"from": os.getenv("RESEND_FROM", "Amma Home Foods <noreply@ammahomepickles.in>"), "to": [to_email], "subject": subject, "html": html}, timeout=20)
+        response = requests.post("https://api.resend.com/emails", headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, json={"from": get_resend_sender(purpose), "to": [to_email], "subject": subject, "html": html}, timeout=20)
         if not response.ok:
-            print("ACCOUNT EMAIL NOTIFICATION ERROR:", response.text[:1000])
+            print(
+                "ACCOUNT EMAIL NOTIFICATION ERROR:",
+                {"status_code": response.status_code, "purpose": purpose},
+            )
         return response.ok
     except Exception as exc:
-        print("ACCOUNT EMAIL NOTIFICATION ERROR:", str(exc))
+        print(
+            "ACCOUNT EMAIL NOTIFICATION ERROR:",
+            {"error_type": type(exc).__name__, "purpose": purpose},
+        )
         return False
 
 
@@ -5110,7 +5199,19 @@ def notify_account_change(user: dict, title: str, email_body: str) -> dict:
     email = str(user.get("email") or "").strip()
     phone = str(user.get("phone") or "").strip()
     message = f"Hello {name},\n\n{email_body}\n\nIf you did not make this change, please contact Amma Home Foods immediately."
-    email_sent = send_notification_email(email, f"Amma Home Foods — {title}", title, message) if email else False
+    title_lower = title.lower()
+    sender_purpose = "accounts" if title_lower.startswith("welcome") else "security"
+    email_sent = (
+        send_notification_email(
+            email,
+            f"Amma Home Foods — {title}",
+            title,
+            message,
+            purpose=sender_purpose,
+        )
+        if email
+        else False
+    )
     whatsapp_sent = send_account_whatsapp(phone, f"AMMA HOME FOODS\n\n{title}\n\n{message}") if phone else False
     sms_sent = send_textbee_sms(phone, f"Amma Home Foods: {title}. If this wasn't you, contact ammahomefoods02@gmail.com.") if phone else False
     return {"email_sent": email_sent, "whatsapp_sent": whatsapp_sent, "sms_sent": sms_sent}
@@ -5839,7 +5940,7 @@ def admin_status(oid:str,x:StatusIn,u=Depends(admin_user)):
     if x.status not in STATUS: raise HTTPException(400,"Invalid status")
     o=db.orders.find_one({"_id":__import__("bson").ObjectId(oid)})
     if not o: raise HTTPException(404,"Order not found")
-    
+
     if (
         str(o.get("payment_method", "")).lower() == "razorpay"
         and str(o.get("payment_status", "")).lower() != "paid"
@@ -6213,17 +6314,12 @@ def shiprocket_token():
 
     if response.status_code >= 400:
         # Safe: response body only. Password/token are never logged.
-        print(
-            "[SHIPROCKET] auth response="
-            f"{response.text[:2000]}"
-        )
+        print("[SHIPROCKET] authentication failed; upstream response body redacted")
 
         raise HTTPException(
             status_code=502,
             detail=(
-                "Shiprocket authentication failed "
-                f"(HTTP {response.status_code}): "
-                f"{response.text[:1000]}"
+                f"Shiprocket authentication failed (HTTP {response.status_code})"
             ),
         )
 
@@ -6524,10 +6620,7 @@ def shiprocket_create_for_order(o):
     if response.status_code >= 400:
         # Safe diagnostic.
         # Authorization token is NOT logged.
-        print(
-            "[SHIPROCKET] create response="
-            f"{response.text[:2000]}"
-        )
+        print("[SHIPROCKET] order creation failed; upstream response body redacted")
 
         raise requests.HTTPError(
             f"Shiprocket order creation failed with HTTP "
@@ -6546,10 +6639,7 @@ def shiprocket_create_for_order(o):
     # ---------------------------------------------------------
     # SHIPROCKET RESPONSE
     # ---------------------------------------------------------
-    print(
-        "[SHIPROCKET] create response="
-        f"{json.dumps(data, default=str)[:5000]}"
-    )
+    print("[SHIPROCKET] order creation succeeded; response body redacted")
 
     # Shiprocket normally returns these values at the top level.
     # The recursive lookup is defensive so minor response nesting changes
@@ -6917,18 +7007,10 @@ def shiprocket_create(
             else None
         )
 
-        upstream_body = ""
-
-        if response is not None:
-            upstream_body = (
-                response.text[:2000]
-            )
-
         detail = (
-            f"Shiprocket HTTP {upstream_status}: "
-            f"{upstream_body}"
+            f"Shiprocket request failed (HTTP {upstream_status})"
             if upstream_status
-            else str(exc)
+            else f"Shiprocket request failed ({type(exc).__name__})"
         )
 
         mark_shiprocket_failure(
@@ -7103,23 +7185,17 @@ def shiprocket_assign(
         }
 
     except requests.HTTPError as e:
-        detail = ""
-
-        try:
-            detail = e.response.text
-        except Exception:
-            pass
-
+        status_code = getattr(e.response, "status_code", None)
         raise HTTPException(
             502,
-            f"Shiprocket AWB assignment failed: "
-            f"{detail or str(e)}"
+            "Shiprocket AWB assignment failed"
+            + (f" (HTTP {status_code})" if status_code else ""),
         )
 
     except Exception as e:
         raise HTTPException(
             502,
-            f"Shiprocket AWB assignment error: {e}"
+            f"Shiprocket AWB assignment error ({type(e).__name__})"
         )
 
 
@@ -7515,11 +7591,11 @@ def contact(x:ContactIn):
     result = db.contacts.insert_one(d)
     try:
         admin_body = f"New website contact message received.\n\nName: {name}\nEmail: {email}\nPhone: {phone or 'Not provided'}\n\nMessage:\n{message}"
-        send_notification_email(BRAND_EMAIL, f"Amma Home Foods — New Contact Message from {name}", "New contact message", admin_body)
+        send_notification_email(BRAND_EMAIL, f"Amma Home Foods — New Contact Message from {name}", "New contact message", admin_body, purpose="support")
         send_account_whatsapp(BRAND_PHONES.split("|")[0].strip(), f"AMMA HOME FOODS\n\nNEW CONTACT MESSAGE\n\nName: {name}\nEmail: {email}\nPhone: {phone or 'Not provided'}\n\nMessage:\n{message}")
-        send_notification_email(email, "Amma Home Foods — Message Received", "Message sent successfully", f"Hello {name},\n\nThank you for contacting Amma Home Foods. We have received your message successfully and our team will get back to you soon.")
+        send_notification_email(email, "Amma Home Foods — Message Received", "Message sent successfully", f"Hello {name},\n\nThank you for contacting Amma Home Foods. We have received your message successfully and our team will get back to you soon.", purpose="support")
     except Exception as exc:
-        print("CONTACT NOTIFICATION ERROR:", str(exc))
+        print("CONTACT NOTIFICATION ERROR:", type(exc).__name__)
     return {"ok": True, "message": "Message sent successfully.", "id": str(result.inserted_id)}
 @app.get("/api/admin/contacts")
 def admin_contacts(u=Depends(admin_user)):
@@ -7917,6 +7993,7 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
                     recipient_email,
                     subject,
                     email_html,
+                    purpose="offers",
                 )
                 if email_sent:
                     sent += 1
@@ -7924,6 +8001,7 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
                     failed += 1
             except Exception:
                 failed += 1
+
     elif x.channel=="whatsapp":
         recipients=list(db.users.find({"role":"customer","marketing_opt_in":True,"phone":{"$type":"string","$ne":""}},{"phone":1}))
         hero_image = str(c.get("hero_image") or "").strip()
@@ -8080,13 +8158,20 @@ def run_due_campaign_broadcasts():
                     "completed_at": now(), "updated_at": now(),
                 }},
             )
+
         except Exception as exc:
+            safe_error = f"Broadcast failed: {type(exc).__name__}"
             db.campaign_broadcast_schedules.update_one(
                 {"_id": job["_id"], "status": "sending"},
-                {"$set": {"status": "failed", "last_error": str(exc)[:500], "updated_at": now()}},
+                {
+                    "$set": {
+                        "status": "failed",
+                        "last_error": safe_error,
+                        "updated_at": now(),
+                    }
+                },
             )
-            print("CAMPAIGN BROADCAST SCHEDULER ERROR:", str(exc))
-
+            print("CAMPAIGN BROADCAST SCHEDULER ERROR:", type(exc).__name__)
 
 @app.post("/api/admin/campaigns/broadcast/schedule")
 def schedule_campaign_broadcast(x: BroadcastScheduleIn, u=Depends(admin_user)):
