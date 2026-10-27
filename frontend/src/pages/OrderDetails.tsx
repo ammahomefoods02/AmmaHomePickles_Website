@@ -29,6 +29,7 @@ async function api(path: string, options: RequestInit = {}) {
 
   const res = await fetch(`${API}${path}`, {
     ...options,
+    credentials: "include",
     headers: {
       ...(options.headers || {}),
       ...(token
@@ -99,6 +100,7 @@ export default function OrderDetails() {
       const res = await fetch(
         `${API}/orders/${order._id}/invoice`,
         {
+          credentials: "include",
           headers: token
             ? {
                 Authorization: `Bearer ${token}`,
