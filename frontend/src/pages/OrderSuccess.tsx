@@ -25,7 +25,7 @@ const money = (value: any) =>
 async function getOrder(id: string) {
   const token = localStorage.getItem("token");
 
-  const res = await fetch(`${API}/orders/${id}`, {
+  const res = await fetch(`${API}/orders/${id}`, { credentials: "include",
     headers: token
       ? {
           Authorization: `Bearer ${token}`,
