@@ -1,4 +1,4 @@
-﻿import os, io, hmac, hashlib, secrets, re, base64, json
+import os, io, hmac, hashlib, secrets, re, base64, json
 import threading
 import time
 import html
@@ -122,34 +122,21 @@ async def security_rate_limit_middleware(request: Request, call_next):
         apply_rate_limit(request)
     except HTTPException as exc:
         if exc.status_code == 429:
-            security_event("rate_limit_exceeded", request, f"Rate limit exceeded for {request.url.path}", "critical", f"ratelimit:{request_ip(request)}:{request.url.path}")
+            security_event(
+                "rate_limit_exceeded",
+                request,
+                f"Rate limit exceeded for {request.url.path}",
+                "critical",
+                f"ratelimit:{request_ip(request)}:{request.url.path}",
+            )
             from fastapi.responses import JSONResponse
-            return JSONResponse(status_code=429, content={"detail": exc.detail})
-    response = await call_next(request)
-    # Convert successful full-login responses to HttpOnly cookie sessions.
-    # Temporary admin setup/challenge tokens are not named "token" and are untouched.
-    if request.url.path.startswith("/api/auth/") and response.status_code == 200 and request.method == "POST":
-        content_type = response.headers.get("content-type", "")
-        if "application/json" in content_type:
-            body = b"".join([chunk async for chunk in response.body_iterator])
-            try:
-                payload = json.loads(body.decode("utf-8"))
-                if isinstance(payload, dict) and isinstance(payload.get("token"), str) and isinstance(payload.get("user"), dict):
-                    token = payload.pop("token")
-                    claims = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-                    if not claims.get("purpose"):
-                        csrf_token = secrets.token_urlsafe(32)
-                        session_token, expires = _create_server_session(claims["sub"], str(payload["user"].get("role", claims.get("role", "customer"))), csrf_token)
-                        payload["csrf_token"] = csrf_token
-                        from starlette.responses import JSONResponse
-                        new_response = JSONResponse(content=payload, status_code=response.status_code, headers={k:v for k,v in response.headers.items() if k.lower() not in {"content-length", "content-type", "set-cookie"}})
-                        _set_session_cookie(new_response, session_token, expires)
-                        return new_response
-            except Exception as exc:
-                print("AUTH SESSION CONVERSION ERROR:", type(exc).__name__)
-            from starlette.responses import Response as StarletteResponse
-            return StarletteResponse(content=body, status_code=response.status_code, headers={k:v for k,v in response.headers.items() if k.lower() not in {"content-length", "content-type", "set-cookie"}}, media_type=content_type or "application/json")
-    return response
+            return JSONResponse(
+                status_code=429,
+                content={"detail": exc.detail},
+            )
+        raise
+
+    return await call_next(request)
 
 def now(): return datetime.now(timezone.utc)
 
