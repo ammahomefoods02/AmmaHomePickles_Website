@@ -1,4 +1,4 @@
-import os, io, hmac, hashlib, secrets, re, base64, json
+﻿import os, io, hmac, hashlib, secrets, re, base64, json
 import threading
 import time
 import html
@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Optional, Any
 from urllib.parse import urlsplit
 import jwt, requests, razorpay
-from fastapi import FastAPI, APIRouter, Body, Depends, HTTPException, UploadFile, File, Header, Request
+from fastapi import FastAPI, APIRouter, Body, Depends, HTTPException, UploadFile, File, Header, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse, HTMLResponse
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, EmailStr, Field
 from typing import Literal
 from pymongo import MongoClient, ASCENDING, DESCENDING, ReturnDocument
@@ -61,6 +62,37 @@ if not MONGO_URI:
 if not JWT_SECRET or JWT_SECRET == "CHANGE_ME" or len(JWT_SECRET) < 32:
     raise RuntimeError("Set a strong, unique JWT_SECRET of at least 32 characters in backend/.env or the deployment environment")
 
+# Optional Redis cache: public catalogue responses only. If Redis is unavailable,
+# requests safely fall back to MongoDB. Never use these helpers for private data.
+REDIS_URL = os.getenv("REDIS_URL", "").strip()
+CATALOG_CACHE_TTL_SECONDS = max(15, min(int(os.getenv("CATALOG_CACHE_TTL_SECONDS", "60")), 300))
+_catalog_redis = None
+if REDIS_URL:
+    try:
+        import redis as _redis
+        _catalog_redis = _redis.Redis.from_url(REDIS_URL, decode_responses=True, socket_connect_timeout=1, socket_timeout=1)
+        _catalog_redis.ping()
+    except Exception as exc:
+        _catalog_redis = None
+        print("PUBLIC CATALOG REDIS DISABLED:", type(exc).__name__)
+
+def _public_catalog_cache_get(key: str):
+    if _catalog_redis is None:
+        return None
+    try:
+        value = _catalog_redis.get("ahf:public-catalog:" + key)
+        return json.loads(value) if value else None
+    except Exception:
+        return None
+
+def _public_catalog_cache_set(key: str, value):
+    if _catalog_redis is None:
+        return
+    try:
+        _catalog_redis.setex("ahf:public-catalog:" + key, CATALOG_CACHE_TTL_SECONDS, json.dumps(jsonable_encoder(value), separators=(",", ":")))
+    except Exception:
+        pass
+
 app=FastAPI(title="Amma Home Foods API", version="5.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=[
     FRONTEND_URL,
@@ -72,6 +104,18 @@ app.add_middleware(CORSMiddleware, allow_origins=[
     "https://localhost",
 ], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
+def _public_catalog_cache_invalidate():
+    """Clear only public catalogue cache entries after product changes."""
+    if _catalog_redis is None:
+        return
+    try:
+        keys = list(_catalog_redis.scan_iter(
+            match="ahf:public-catalog:*", count=100
+        ))
+        if keys:
+            _catalog_redis.delete(*keys)
+    except Exception as exc:
+        print("PUBLIC CATALOG CACHE INVALIDATION ERROR:", str(exc))
 @app.middleware("http")
 async def security_rate_limit_middleware(request: Request, call_next):
     try:
@@ -82,6 +126,29 @@ async def security_rate_limit_middleware(request: Request, call_next):
             from fastapi.responses import JSONResponse
             return JSONResponse(status_code=429, content={"detail": exc.detail})
     response = await call_next(request)
+    # Convert successful full-login responses to HttpOnly cookie sessions.
+    # Temporary admin setup/challenge tokens are not named "token" and are untouched.
+    if request.url.path.startswith("/api/auth/") and response.status_code == 200 and request.method == "POST":
+        content_type = response.headers.get("content-type", "")
+        if "application/json" in content_type:
+            body = b"".join([chunk async for chunk in response.body_iterator])
+            try:
+                payload = json.loads(body.decode("utf-8"))
+                if isinstance(payload, dict) and isinstance(payload.get("token"), str) and isinstance(payload.get("user"), dict):
+                    token = payload.pop("token")
+                    claims = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+                    if not claims.get("purpose"):
+                        csrf_token = secrets.token_urlsafe(32)
+                        session_token, expires = _create_server_session(claims["sub"], str(payload["user"].get("role", claims.get("role", "customer"))), csrf_token)
+                        payload["csrf_token"] = csrf_token
+                        from starlette.responses import JSONResponse
+                        new_response = JSONResponse(content=payload, status_code=response.status_code, headers={k:v for k,v in response.headers.items() if k.lower() not in {"content-length", "content-type", "set-cookie"}})
+                        _set_session_cookie(new_response, session_token, expires)
+                        return new_response
+            except Exception as exc:
+                print("AUTH SESSION CONVERSION ERROR:", type(exc).__name__)
+            from starlette.responses import Response as StarletteResponse
+            return StarletteResponse(content=body, status_code=response.status_code, headers={k:v for k,v in response.headers.items() if k.lower() not in {"content-length", "content-type", "set-cookie"}}, media_type=content_type or "application/json")
     return response
 
 def now(): return datetime.now(timezone.utc)
@@ -208,6 +275,52 @@ def clean_doc(obj):
 def token_for(user):
     return jwt.encode({"sub":str(user["_id"]), "role":user.get("role","customer"), "exp":datetime.now(timezone.utc)+timedelta(minutes=int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES","10080")))}, JWT_SECRET, algorithm="HS256")
 
+IS_PRODUCTION = BACKEND_URL.startswith("https://") and os.getenv("ENVIRONMENT", "production").lower() != "development"
+SESSION_COOKIE_NAME = "__Host-ahf_session" if IS_PRODUCTION else "ahf_session"
+SESSION_IDLE_MINUTES = 30
+SESSION_MAX_DAYS = int(os.getenv("SESSION_MAX_DAYS", "7"))
+ALLOWED_AUTH_ORIGINS = {FRONTEND_URL.rstrip("/"), "https://ammahomepickles.in", "https://www.ammahomepickles.in", "https://ammahomepickles-website.pages.dev", "https://app.ammahomepickles.in", "http://localhost:5173", "https://localhost"}
+
+
+def _hash_secret(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _create_server_session(user_id: str, role: str, csrf_token: str) -> tuple[str, datetime]:
+    """Store only hashes of the opaque session and CSRF secrets in MongoDB."""
+    raw_token = secrets.token_urlsafe(48)
+    created = now()
+    expires = created + timedelta(days=SESSION_MAX_DAYS)
+    db.sessions.insert_one({
+        "user_id": str(user_id), "role": role, "token_hash": _hash_secret(raw_token),
+        "csrf_hash": _hash_secret(csrf_token), "csrf_hashes": [_hash_secret(csrf_token)], "created_at": created,
+        "last_activity_at": created, "expires_at": expires, "revoked_at": None,
+    })
+    return raw_token, expires
+
+
+def _require_allowed_auth_origin(request: Request):
+    origin = request.headers.get("origin")
+    if not origin or origin.rstrip("/") not in ALLOWED_AUTH_ORIGINS:
+        raise HTTPException(403, "Request origin is not allowed.")
+
+
+def _issue_login_session(response: Response, user: dict) -> dict:
+    """Create a revocable server-side session and set its browser cookie."""
+    csrf_token = secrets.token_urlsafe(32)
+    raw_token, expires = _create_server_session(str(user["_id"]), user.get("role", "customer"), csrf_token)
+    _set_session_cookie(response, raw_token, expires)
+    return {"user": clean_doc(user), "csrf_token": csrf_token}
+
+
+def _set_session_cookie(response, token: str, expires: datetime):
+    production = IS_PRODUCTION
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME, value=token, httponly=True, secure=production,
+        samesite="lax", path="/", expires=expires,
+    )
+
+
 def temporary_token_for(user, purpose: str, minutes: int = 10):
     return jwt.encode({
         "sub": str(user["_id"]),
@@ -267,18 +380,63 @@ def validate_marketing_cta_url(value: str) -> Optional[str]:
     except ValueError:
         return None
 
-def auth(authorization: Optional[str]=Header(None)):
-    if not authorization or not authorization.startswith("Bearer "): raise HTTPException(401,"Login required")
-    try:
-        p=jwt.decode(authorization[7:],JWT_SECRET,algorithms=["HS256"])
-        if p.get("purpose"):
+def auth(request: Request, authorization: Optional[str] = Header(None)):
+    raw_session = request.cookies.get(SESSION_COOKIE_NAME) or request.cookies.get("ahf_session")
+    if raw_session:
+        try:
+            session = db.sessions.find_one({
+                "token_hash": _hash_secret(raw_session), "revoked_at": None,
+                "expires_at": {"$gt": now()},
+                "last_activity_at": {"$gt": now() - timedelta(minutes=SESSION_IDLE_MINUTES)},
+            })
+            if not session:
+                raise HTTPException(401, "Session expired. Please sign in again.")
+            origin = request.headers.get("origin")
+            if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                if not origin or origin.rstrip("/") not in ALLOWED_AUTH_ORIGINS:
+                    raise HTTPException(403, "Request origin is not allowed.")
+                csrf = request.headers.get("x-csrf-token", "")
+                candidate_hash = _hash_secret(csrf) if csrf else ""
+                stored_hashes = session.get("csrf_hashes")
+                if isinstance(stored_hashes, list) and stored_hashes:
+                    stored_hashes = list(stored_hashes)
+                else:
+                    # Backward compatibility for sessions created before csrf_hashes existed.
+                    legacy_hash = session.get("csrf_hash", "")
+                    stored_hashes = [legacy_hash] if legacy_hash else []
+                if not csrf or not any(
+                    isinstance(stored_hash, str)
+                    and stored_hash
+                    and hmac.compare_digest(candidate_hash, stored_hash)
+                    for stored_hash in stored_hashes
+                ):
+                    raise HTTPException(403, "Security check failed. Recover your session or sign in again.")
+            db.sessions.update_one({"_id": session["_id"], "revoked_at": None}, {"$set": {"last_activity_at": now()}})
+            u = db.users.find_one({"_id": __import__("bson").ObjectId(session["user_id"])})
+            if not u:
+                db.sessions.update_one({"_id": session["_id"]}, {"$set": {"revoked_at": now()}})
+                raise HTTPException(401, "Account not found")
+            return u
+        except HTTPException:
+            raise
+        except Exception:
             raise HTTPException(401, "Invalid or expired session")
-        u=db.users.find_one({"_id": __import__("bson").ObjectId(p["sub"])})
-        if not u: raise HTTPException(401,"Account not found")
-        return u
-    except HTTPException:
-        raise
-    except Exception: raise HTTPException(401,"Invalid or expired session")
+    # Temporary compatibility for local development only; production never accepts browser Bearer tokens.
+    if not IS_PRODUCTION and authorization and authorization.startswith("Bearer "):
+        try:
+            p = jwt.decode(authorization[7:], JWT_SECRET, algorithms=["HS256"])
+            if p.get("purpose"):
+                raise HTTPException(401, "Invalid or expired session")
+            u = db.users.find_one({"_id": __import__("bson").ObjectId(p["sub"])})
+            if not u:
+                raise HTTPException(401, "Account not found")
+            return u
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(401, "Invalid or expired session")
+    raise HTTPException(401, "Login required")
+
 def admin_user(request: Request, u=Depends(auth)):
     if u.get("role")!="admin":
         security_event("admin_access_denied", request, f"Non-admin account attempted admin access: {u.get('email','unknown')}", "critical", f"admin-denied:{request_ip(request)}:{u.get('_id','unknown')}")
@@ -1881,8 +2039,8 @@ def signup_resend_otp(x: Signup):
 # =========================================================
 
 @app.post("/api/auth/signup/verify-otp")
-def signup_verify_otp(x: SignupOTPVerify):
-
+def signup_verify_otp(x: SignupOTPVerify, request: Request, response: Response):
+    _require_allowed_auth_origin(request)
     email = str(x.email).strip().lower()
     otp = str(x.otp).strip()
 
@@ -1986,12 +2144,8 @@ def signup_verify_otp(x: SignupOTPVerify):
     except Exception as exc:
         print("SIGNUP WELCOME NOTIFICATION ERROR:", str(exc))
 
-    return {
-        "ok": True,
-        "message": "Account created successfully.",
-        "token": token_for(user),
-        "user": clean_doc(user),
-    }
+    session_result = _issue_login_session(response, user)
+    return {"ok": True, "message": "Account created successfully.", **session_result}
 
 
 # =========================================================
@@ -2356,8 +2510,8 @@ def notification_worker_loop():
 # =========================================================
 
 @app.post("/api/auth/login")
-def login(x: Login, request: Request):
-
+def login(x: Login, request: Request, response: Response):
+    _require_allowed_auth_origin(request)
     email = str(x.email).strip().lower()
 
     user = db.users.find_one({
@@ -2419,7 +2573,7 @@ def login(x: Login, request: Request):
             "user": clean_doc(user),
         }
 
-    return {"token": token_for(user), "user": clean_doc(user)}
+    return _issue_login_session(response, user)
 
 
 # =========================================================
@@ -2427,7 +2581,8 @@ def login(x: Login, request: Request):
 # =========================================================
 
 @app.post("/api/auth/google")
-def google(x: GoogleLogin, request: Request):
+def google(x: GoogleLogin, request: Request, response: Response):
+    _require_allowed_auth_origin(request)
     try:
         info = id_token.verify_oauth2_token(
             x.credential,
@@ -2512,7 +2667,7 @@ def google(x: GoogleLogin, request: Request):
             "user": clean_doc(u),
         }
 
-    return {"token": token_for(u), "user": clean_doc(u)}
+    return _issue_login_session(response, u)
 
 # =========================================================
 # ADMIN AUTHENTICATOR (GOOGLE AUTHENTICATOR / TOTP)
@@ -2557,7 +2712,8 @@ def admin_2fa_setup(request: Request, setup_token: str = Body(..., embed=True)):
     return {"ok":True, "qr_data_uri":_qr_data_uri(otpauth), "secret":secret, "issuer":issuer, "account":u.get("email","")}
 
 @app.post("/api/auth/admin/2fa/enable")
-def admin_2fa_enable(x: Admin2FAEnableIn, request: Request):
+def admin_2fa_enable(x: Admin2FAEnableIn, request: Request, response: Response):
+    _require_allowed_auth_origin(request)
     u = _admin_from_temp(x.setup_token, "admin_2fa_setup")
     secret = str(u.get("admin_2fa_pending_secret") or "").strip()
     if not secret or not pyotp.TOTP(secret).verify(str(x.code).strip(), valid_window=1):
@@ -2568,10 +2724,11 @@ def admin_2fa_enable(x: Admin2FAEnableIn, request: Request):
     db.users.update_one({"_id":u["_id"]}, {"$set":{"admin_2fa_enabled":True,"admin_2fa_secret":secret,"admin_2fa_recovery_hashes":recovery_hashes,"admin_2fa_enabled_at":now()}, "$unset":{"admin_2fa_pending_secret":"","admin_2fa_setup_started_at":""}})
     latest = db.users.find_one({"_id":u["_id"]})
     security_event("admin_2fa_enabled", request, "Authenticator-based admin 2FA enabled", "info", f"admin2fa-enabled:{u['_id']}")
-    return {"ok":True,"token":token_for(latest),"user":clean_doc(latest),"recovery_codes":recovery_codes,"warning":"Save these recovery codes securely. They are shown only once."}
+    return {"ok":True, **_issue_login_session(response, latest), "recovery_codes":recovery_codes,"warning":"Save these recovery codes securely. They are shown only once."}
 
 @app.post("/api/auth/admin/2fa/verify")
-def admin_2fa_verify(x: Admin2FAVerifyIn, request: Request):
+def admin_2fa_verify(x: Admin2FAVerifyIn, request: Request, response: Response):
+    _require_allowed_auth_origin(request)
     u = _admin_from_temp(x.challenge_token, "admin_2fa_challenge")
     code = str(x.code).strip().replace(" ", "")
     valid = False
@@ -2598,15 +2755,67 @@ def admin_2fa_verify(x: Admin2FAVerifyIn, request: Request):
         notify_account_change(latest, "Admin login successful", "Your administrator account completed a successful authenticator verification.")
     except Exception as exc:
         print("ADMIN LOGIN NOTIFICATION ERROR:", str(exc))
-    return {"token":token_for(latest),"user":clean_doc(latest)}
+    return _issue_login_session(response, latest)
+
+@app.post("/api/auth/csrf/recover")
+def recover_csrf(request: Request):
+    """Issue an additional CSRF token for an existing valid browser session."""
+    _require_allowed_auth_origin(request)
+    raw_session = request.cookies.get(SESSION_COOKIE_NAME) or request.cookies.get("ahf_session")
+    if not raw_session:
+        raise HTTPException(401, "Please sign in again.")
+
+    current_time = now()
+    session = db.sessions.find_one({
+        "token_hash": _hash_secret(raw_session),
+        "revoked_at": None,
+        "expires_at": {"$gt": current_time},
+        "last_activity_at": {"$gt": current_time - timedelta(minutes=SESSION_IDLE_MINUTES)},
+    })
+    if not session:
+        raise HTTPException(401, "Session expired. Please sign in again.")
+
+    try:
+        user_id = __import__("bson").ObjectId(session["user_id"])
+    except Exception:
+        raise HTTPException(401, "Invalid session. Please sign in again.")
+
+    if not db.users.find_one({"_id": user_id}):
+        raise HTTPException(401, "Account not found. Please sign in again.")
+
+    csrf_token = secrets.token_urlsafe(32)
+    result = db.sessions.update_one(
+        {
+            "_id": session["_id"],
+            "revoked_at": None,
+            "expires_at": {"$gt": current_time},
+            "last_activity_at": {"$gt": current_time - timedelta(minutes=SESSION_IDLE_MINUTES)},
+        },
+        {
+            "$push": {
+                "csrf_hashes": {
+                    "$each": [_hash_secret(csrf_token)],
+                    "$slice": -10,
+                }
+            },
+            "$set": {"last_activity_at": current_time},
+        },
+    )
+    if result.matched_count != 1:
+        raise HTTPException(401, "Session expired. Please sign in again.")
+    return {"csrf_token": csrf_token}
+
 
 # =========================================================
 # CURRENT USER
 # =========================================================
 
 @app.get("/api/auth/me")
-def me(u=Depends(auth)):
-    return clean_doc(u)
+def me(request: Request, u=Depends(auth)):
+    # Do not rotate the CSRF token on every /me request: the stored hash
+    # cannot recover the original token. Keep the session valid and require
+    # a fresh login if the browser no longer has its CSRF token.
+    return {"user": clean_doc(u)}
 
 
 class PhoneUpdateIn(BaseModel):
@@ -2791,7 +3000,12 @@ def update_account_phone(x: PhoneUpdateIn, u=Depends(auth)):
 
 
 @app.post("/api/auth/logout")
-def logout(u=Depends(auth)):
+def logout(request: Request, response: Response, u=Depends(auth)):
+    raw_session = request.cookies.get(SESSION_COOKIE_NAME) or request.cookies.get("ahf_session")
+    if raw_session:
+        db.sessions.update_one({"token_hash": _hash_secret(raw_session), "revoked_at": None}, {"$set": {"revoked_at": now()}})
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/", secure=IS_PRODUCTION, httponly=True, samesite="lax")
+    response.delete_cookie("ahf_session", path="/", httponly=True, samesite="lax")
     try:
         notify_account_change(u, "Logged out successfully", "You have successfully logged out of your Amma Home Foods account.")
     except Exception as exc:
@@ -3108,6 +3322,14 @@ def products(
     q: Optional[str] = None,
     active: bool = True
 ):
+    # Only the default public active catalogue is cacheable. Any request that
+    # asks for inactive products bypasses Redis completely.
+    cache_key = None
+    if active:
+        cache_key = "products:" + json.dumps({"category": (category or "").strip().lower(), "q": (q or "").strip().lower()}, sort_keys=True, separators=(",", ":"))
+        cached = _public_catalog_cache_get(cache_key)
+        if cached is not None:
+            return cached
     query = {"is_active": True} if active else {}
 
     # Category matching is case-insensitive.
@@ -3124,18 +3346,33 @@ def products(
             {"tags": {"$regex": q, "$options": "i"}}
         ]
 
-    return [
+    result = [
         clean_doc(x)
         for x in db.products.find(query).sort(
             [("featured", DESCENDING), ("name", ASCENDING)]
         )
     ]
+    if cache_key is not None:
+        _public_catalog_cache_set(cache_key, result)
+    return result
 @app.get("/api/products/home-showcase")
 def home_showcase():
-    return [clean_doc(x) for x in db.products.find({"is_active":True,"show_home":True}).sort("gallery_order",ASCENDING)]
+    key = "home-showcase"
+    cached = _public_catalog_cache_get(key)
+    if cached is not None:
+        return cached
+    result = [clean_doc(x) for x in db.products.find({"is_active":True,"show_home":True}).sort("gallery_order",ASCENDING)]
+    _public_catalog_cache_set(key, result)
+    return result
 @app.get("/api/products/gallery")
 def gallery():
-    return [clean_doc(x) for x in db.products.find({"is_active":True,"show_gallery":True}).sort("gallery_order",ASCENDING)]
+    key = "gallery"
+    cached = _public_catalog_cache_get(key)
+    if cached is not None:
+        return cached
+    result = [clean_doc(x) for x in db.products.find({"is_active":True,"show_gallery":True}).sort("gallery_order",ASCENDING)]
+    _public_catalog_cache_set(key, result)
+    return result
 @app.get("/api/products/{pid}")
 def product(pid:str):
     try: x=db.products.find_one({"_id":__import__("bson").ObjectId(pid)})
@@ -3193,6 +3430,8 @@ def bulk_update_product_offers(x: BulkOfferIn, u=Depends(admin_user)):
         }})
         if result.matched_count:
             updated += 1
+    if updated:
+        _public_catalog_cache_invalidate()
     return {"ok": True, "updated": updated}
 
 
@@ -3200,16 +3439,19 @@ def bulk_update_product_offers(x: BulkOfferIn, u=Depends(admin_user)):
 def create_product(x:ProductIn, u=Depends(admin_user)):
     d=x.model_dump(); d["created_at"]=now(); d["updated_at"]=now()
     r=db.products.insert_one(d); d["_id"]=r.inserted_id
+    _public_catalog_cache_invalidate()
     return clean_doc(d)
 @app.put("/api/admin/products/{pid}")
 def update_product(pid:str,x:ProductIn,u=Depends(admin_user)):
     d=x.model_dump(); d["updated_at"]=now()
     r=db.products.update_one({"_id":__import__("bson").ObjectId(pid)},{"$set":d})
     if not r.matched_count: raise HTTPException(404,"Product not found")
+    _public_catalog_cache_invalidate()
     return {"ok":True}
 @app.patch("/api/admin/products/{pid}/status")
 def product_status(pid:str,is_active:bool,u=Depends(admin_user)):
     db.products.update_one({"_id":__import__("bson").ObjectId(pid)},{"$set":{"is_active":is_active,"updated_at":now()}})
+    _public_catalog_cache_invalidate()
     return {"ok":True}
 @app.post("/api/admin/products/{pid}/image")
 async def product_image(
@@ -3308,13 +3550,17 @@ async def product_image(
                 },
             },
         )
+    _public_catalog_cache_invalidate()
 
     return {
         "ok": True,
         "url": url,
     }
-def delete_product(pid:str,u=Depends(admin_user)):
-    db.products.delete_one({"_id":__import__("bson").ObjectId(pid)}); return {"ok":True}
+def delete_product(pid: str, u=Depends(admin_user)):
+    result = db.products.delete_one({"_id": __import__("bson").ObjectId(pid)})
+    if result.deleted_count:
+        _public_catalog_cache_invalidate()
+    return {"ok": True}
 # ---------- ADDRESSES ----------
 @app.get("/api/addresses")
 def addresses(u=Depends(auth)):
@@ -7637,6 +7883,8 @@ def startup():
     db.security_events.create_index([("created_at",DESCENDING)])
     db.security_alert_dedup.create_index([("sent_at",DESCENDING)])
     db.rate_limits.create_index([("reset_at",ASCENDING)], expireAfterSeconds=3600)
+    db.sessions.create_index([("token_hash", ASCENDING)], unique=True)
+    db.sessions.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0)
     db.campaign_email_schedules.create_index([("campaign_id", ASCENDING)], unique=True)
     db.campaign_email_schedules.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])
     db.campaign_broadcast_schedules.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])

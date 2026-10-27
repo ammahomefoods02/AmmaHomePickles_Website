@@ -1,4 +1,4 @@
-﻿import React, {
+import React, {
   createContext,
   useContext,
   useEffect,
@@ -176,19 +176,14 @@ function variantPricing(product: any, variant: any, at = new Date()) {
   return { price: sale, regularPrice: live ? regular : sale, saved: live ? regular - sale : 0, percent: live && regular ? Math.round((regular - sale) * 100 / regular) : 0, live };
 }
 
+let csrfToken: string | null = sessionStorage.getItem("ahf:csrf") || null;
+const setCsrfToken = (value: string | null) => { csrfToken = value; if (value) sessionStorage.setItem("ahf:csrf", value); else sessionStorage.removeItem("ahf:csrf"); };
 async function api(path: string, opts: any = {}) {
-  const token = localStorage.getItem("token");
-
-  const res = await fetch(`${API}${path}`, {
-    ...opts,
-    headers: {
-      "Content-Type": "application/json",
-      ...(opts.headers || {}),
-      ...(token
-        ? { Authorization: `Bearer ${token}` }
-        : {}),
-    },
-  });
+  const method = String(opts.method || "GET").toUpperCase();
+  const headers: Record<string, string> = { ...(opts.headers || {}) };
+  if (!(opts.body instanceof FormData) && opts.body !== undefined) headers["Content-Type"] = "application/json";
+  if (!["GET", "HEAD", "OPTIONS"].includes(method) && csrfToken) headers["X-CSRF-Token"] = csrfToken;
+  const res = await fetch(`${API}${path}`, { ...opts, headers, credentials: "include" });
 
   let data: any = null;
 
@@ -197,6 +192,7 @@ async function api(path: string, opts: any = {}) {
   } catch {
     data = null;
   }
+  if (typeof data?.csrf_token === "string") setCsrfToken(data.csrf_token);
 
   if (!res.ok) {
     throw new Error(
@@ -245,10 +241,7 @@ async function api(path: string, opts: any = {}) {
 }
 
 async function apiBlob(path: string) {
-  const token = localStorage.getItem("token");
-  const res = await fetch(`${API}${path}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
+  const res = await fetch(`${API}${path}`, { credentials: "include" });
   if (!res.ok) throw new Error("Could not download file");
   return res.blob();
 }
@@ -293,11 +286,24 @@ function Provider({ children }: { children: React.ReactNode }) {
       JSON.parse(localStorage.getItem("cart") || "[]"),
     );
   useEffect(() => {
-    const t = localStorage.getItem("token");
-    if (t)
-      api("/auth/me")
-        .then(setUser)
-        .catch(() => localStorage.removeItem("token"));
+    let active = true;
+    api("/auth/me").then(async (result: any) => {
+      if (!active) return;
+      if (result?.csrf_token) setCsrfToken(result.csrf_token);
+      if (result?.user && !csrfToken) {
+        try {
+          await api("/auth/csrf/recover", { method: "POST" });
+        } catch {
+          // A later protected action may require signing in again.
+        }
+      }
+      if (active) setUser(result?.user || null);
+    }).catch(() => { if (active) setUser(null); });
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === "ahf:logout" && event.newValue) { setUser(null); setCsrfToken(null); }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => { active = false; window.removeEventListener("storage", onStorage); };
   }, []);
   useEffect(() => localStorage.setItem("cart", JSON.stringify(cart)), [cart]);
   const add = (p: Product, w: string) => {
@@ -334,8 +340,9 @@ function Provider({ children }: { children: React.ReactNode }) {
     );
   const logout = async () => {
     try { await api("/auth/logout", { method: "POST" }); } catch (error) { console.error("Logout notification failed:", error); }
-    localStorage.removeItem("token");
     localStorage.removeItem("user");
+    setCsrfToken(null);
+    localStorage.setItem("ahf:logout", String(Date.now()));
     setUser(null);
     showToast("Logged out successfully.");
     window.setTimeout(() => window.location.assign("/"), 350);
@@ -1805,7 +1812,7 @@ function Login() {
 
   const finishAuth = (r: any) => {
     setLoading(false);
-    localStorage.setItem("token", r.token);
+    if (r.csrf_token) setCsrfToken(r.csrf_token);
     if (r.user) localStorage.setItem("user", JSON.stringify(r.user));
     setUser(r.user);
     showToast(`Welcome back, ${r.user?.name || "Customer"}!`);
@@ -1831,7 +1838,7 @@ function Login() {
       setLoading(false);
       return;
     }
-    if (!r?.token) throw new Error("Authentication did not return a valid session.");
+    if (!r?.user || !r?.csrf_token) throw new Error("Authentication did not return a valid secure session.");
     finishAuth(r);
   };
 
@@ -1860,7 +1867,7 @@ function Login() {
         setAdmin2faStep("none");
         setAdmin2faSetupToken("");
         setAdmin2faCode("");
-        localStorage.setItem("token", r.token);
+        if (r.csrf_token) setCsrfToken(r.csrf_token);
         if (r.user) localStorage.setItem("user", JSON.stringify(r.user));
         setUser(r.user);
         return;
@@ -1942,11 +1949,8 @@ function Login() {
         }
       );
 
-      localStorage.setItem(
-        "token",
-        r.token
-      );
-
+      if (r.csrf_token) setCsrfToken(r.csrf_token);
+      if (r.user) localStorage.setItem("user", JSON.stringify(r.user));
       setUser(r.user);
       showToast(`Welcome to Amma Home Foods, ${r.user?.name || "Customer"}!`);
 
@@ -2389,15 +2393,13 @@ function Login() {
       try {
         const res = await fetch(`${API}/auth/google`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            credential,
-          }),
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ credential }),
         });
 
         const data = await res.json().catch(() => ({}));
+        if (typeof data?.csrf_token === "string") setCsrfToken(data.csrf_token);
 
         if (!res.ok) {
           throw new Error(
@@ -7352,18 +7354,10 @@ function ProductAdmin({ products, reload }: any) {
           const fd = new FormData();
           fd.append("file", file);
 
-          const token = localStorage.getItem("token");
-
-          const imageResponse = await fetch(
-            `${API}/admin/products/${editingId}/image?replace=true`,
-            {
-              method: "POST",
-              headers: token
-                ? { Authorization: `Bearer ${token}` }
-                : {},
-              body: fd,
-            }
-          );
+          const imageResponse = await fetch(`${API}/admin/products/${editingId}/image?replace=true`, {
+            method: "POST", credentials: "include",
+            headers: csrfToken ? { "X-CSRF-Token": csrfToken } : {}, body: fd,
+          });
 
           if (!imageResponse.ok) {
             const text = await imageResponse.text();
@@ -7387,18 +7381,10 @@ function ProductAdmin({ products, reload }: any) {
           const fd = new FormData();
           fd.append("file", file);
 
-          const token = localStorage.getItem("token");
-
-          const imageResponse = await fetch(
-            `${API}/admin/products/${savedProduct._id}/image`,
-            {
-              method: "POST",
-              headers: token
-                ? { Authorization: `Bearer ${token}` }
-                : {},
-              body: fd,
-            }
-          );
+          const imageResponse = await fetch(`${API}/admin/products/${savedProduct._id}/image`, {
+            method: "POST", credentials: "include",
+            headers: csrfToken ? { "X-CSRF-Token": csrfToken } : {}, body: fd,
+          });
 
           if (!imageResponse.ok) {
             const text = await imageResponse.text();

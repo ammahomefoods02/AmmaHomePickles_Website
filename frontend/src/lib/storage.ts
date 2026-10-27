@@ -1,13 +1,13 @@
 export function getToken() {
-  return localStorage.getItem("token");
+  return null;
 }
 
 export function setToken(token: string) {
-  localStorage.setItem("token", token);
+  // Authentication now uses an HttpOnly cookie; never persist bearer tokens.
 }
 
 export function removeToken() {
-  localStorage.removeItem("token");
+  // No browser-stored authentication token to remove.
 }
 
 export function getLastOrder() {
