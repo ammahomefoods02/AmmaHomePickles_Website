@@ -1,4 +1,4 @@
-const API = (import.meta.env.VITE_API_URL || "http://localhost:8000/api").replace(/\/$/, "");
+﻿const API = (import.meta.env.VITE_API_URL || "http://localhost:8000/api").replace(/\/$/, "");
 let csrfToken: string | null = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("ahf:csrf") : null;
 export function setCsrfToken(value: string | null) { csrfToken = value; if (typeof sessionStorage !== "undefined") { if (value) sessionStorage.setItem("ahf:csrf", value); else sessionStorage.removeItem("ahf:csrf"); } }
 export function clearCsrfToken() { setCsrfToken(null); }
@@ -7,6 +7,9 @@ export async function api(path: string, options: RequestInit = {}) {
   const headers = new Headers(options.headers);
   if (!(options.body instanceof FormData) && options.body !== undefined) headers.set("Content-Type", "application/json");
   const method = (options.method || "GET").toUpperCase();
+  if (typeof sessionStorage !== "undefined") {
+    csrfToken = sessionStorage.getItem("ahf:csrf");
+  }
   if (!["GET", "HEAD", "OPTIONS"].includes(method) && csrfToken) headers.set("X-CSRF-Token", csrfToken);
   const response = await fetch(`${API}${path}`, { ...options, headers, credentials: "include" });
   let data: any = null;
@@ -22,3 +25,4 @@ export async function apiBlob(path: string) {
   return response.blob();
 }
 export { API };
+
