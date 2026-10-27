@@ -114,12 +114,6 @@ const applyCoupon = async () => {
 };
 
   useEffect(() => {
-    const token = localStorage.getItem("token");
-
-    if (!token) {
-      nav("/login");
-      return;
-    }
 
     Promise.all([api("/auth/me"), api("/addresses")])
       .then(([u, a]) => {
@@ -485,3 +479,4 @@ const applyCoupon = async () => {
     </main>
   );
 }
+
