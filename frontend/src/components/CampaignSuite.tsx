@@ -1,4 +1,4 @@
-import "./CampaignSuite.css";
+﻿import "./CampaignSuite.css";
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
@@ -45,8 +45,11 @@ async function req(path: string, opts: any = {}) {
     ...(opts.headers || {}),
   };
   if (token) headers.Authorization = `Bearer ${token}`;
+  const method = (opts.method || "GET").toUpperCase();
+  const csrf = sessionStorage.getItem("ahf:csrf");
+  if (!["GET", "HEAD", "OPTIONS"].includes(method) && csrf) headers["X-CSRF-Token"] = csrf;
 
-  const r = await fetch(`${API}${path}`, { ...opts, headers });
+  const r = await fetch(`${API}${path}`, { ...opts, headers, credentials: "include" });
   const d = await r.json().catch(() => null);
   if (!r.ok) throw new Error(d?.detail || "Request failed");
   return d;
@@ -59,7 +62,7 @@ const formatDate = (value: any) =>
         month: "short",
         year: "numeric",
       })
-    : "—";
+    : "â€”";
 
 const formatDateTime = (value: any) =>
   value
@@ -70,7 +73,7 @@ const formatDateTime = (value: any) =>
         hour: "2-digit",
         minute: "2-digit",
       })
-    : "—";
+    : "â€”";
 
 const statusMeta: Record<string, { label: string; tone: string }> = {
   approved: { label: "Approved", tone: "success" },
@@ -267,14 +270,14 @@ export function CampaignExperience({
       {campaign.show_announcement !== false && (
         <div className="mk-public-marquee">
           <div className="mk-marquee-track">
-            <span>✦ {campaign.announcement || `${eventName} Specials are now live`}</span>
-            <b>•</b>
+            <span>âœ¦ {campaign.announcement || `${eventName} Specials are now live`}</span>
+            <b>â€¢</b>
             <span>{campaign.offer_text || "Authentic homemade favourites for your celebration"}</span>
-            <b>•</b>
-            <span>Free assistance on WhatsApp · +91 90104 20155</span>
-            <b>•</b>
+            <b>â€¢</b>
+            <span>Free assistance on WhatsApp Â· +91 90104 20155</span>
+            <b>â€¢</b>
             <span>Shop Festival Collection</span>
-            <b>•</b>
+            <b>â€¢</b>
           </div>
         </div>
       )}
@@ -300,7 +303,7 @@ export function CampaignExperience({
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.6 }}
           >
-            <span className="mk-public-kicker">✦ SHUBH {eventName.toUpperCase()} ✦</span>
+            <span className="mk-public-kicker">âœ¦ SHUBH {eventName.toUpperCase()} âœ¦</span>
             <h1>{campaign.hero_title || `${eventName} Specials`}</h1>
             <p>
               {campaign.hero_subtitle ||
@@ -308,9 +311,9 @@ export function CampaignExperience({
             </p>
 
             <div className="mk-hero-proof">
-              <span><i>✓</i> Homemade</span>
-              <span><i>✓</i> Freshly packed</span>
-              <span><i>✓</i> Premium ingredients</span>
+              <span><i>âœ“</i> Homemade</span>
+              <span><i>âœ“</i> Freshly packed</span>
+              <span><i>âœ“</i> Premium ingredients</span>
             </div>
 
             <div className="mk-hero-actions">
@@ -354,10 +357,10 @@ export function CampaignExperience({
               <span>FESTIVE COLLECTION</span>
               <b>LIMITED-TIME OFFERS</b>
             </div>
-            <div className="mk-offer-seal">✦</div>
-            <small>CELEBRATE • SHARE • ENJOY</small>
+            <div className="mk-offer-seal">âœ¦</div>
+            <small>CELEBRATE â€¢ SHARE â€¢ ENJOY</small>
             <h3>{campaign.offer_text || "Authentic taste for every celebration"}</h3>
-            <p>Traditional recipes · Carefully prepared · Packed with care</p>
+            <p>Traditional recipes Â· Carefully prepared Â· Packed with care</p>
             <a
               href={whatsappUrl(orderMessage)}
               target="_blank"
@@ -373,10 +376,10 @@ export function CampaignExperience({
 
       <section className="mk-trust-row">
         {[
-          ["🌾", "Traditional recipes", "Authentic homemade flavour"],
-          ["🥣", "Small-batch preparation", "Made with care"],
-          ["📦", "Hygienic packing", "Packed fresh for orders"],
-          ["💬", "Easy WhatsApp ordering", "+91 90104 20155"],
+          ["ðŸŒ¾", "Traditional recipes", "Authentic homemade flavour"],
+          ["ðŸ¥£", "Small-batch preparation", "Made with care"],
+          ["ðŸ“¦", "Hygienic packing", "Packed fresh for orders"],
+          ["ðŸ’¬", "Easy WhatsApp ordering", "+91 90104 20155"],
         ].map(([icon, title, sub]) => (
           <div key={title}>
             <span>{icon}</span>
@@ -388,7 +391,7 @@ export function CampaignExperience({
       {products.length > 0 && (
         <section className="mk-products">
           <SectionTitle
-            eyebrow={`✦ ${eventName.toUpperCase()} COLLECTION`}
+            eyebrow={`âœ¦ ${eventName.toUpperCase()} COLLECTION`}
             title={campaign.featured_category === "Pindi Vantalu" ? "Festival Favourites" : `${eventName} Collection`}
             description="Handpicked from the Amma Home Foods catalogue."
             action={<Link to={categoryLink} className="mk-text-link">View all <ChevronRight size={15} /></Link>}
@@ -418,17 +421,17 @@ export function CampaignExperience({
                     {product.featured && <span>BEST SELLER</span>}
                   </Link>
                   <div className="mk-product-body">
-                    <div className="mk-stars">★★★★★ <small>Premium selection</small></div>
+                    <div className="mk-stars">â˜…â˜…â˜…â˜…â˜… <small>Premium selection</small></div>
                     <Link to={`/product/${product._id}`} onClick={() => track("product_click")}>
                       <h3>{product.name}</h3>
                     </Link>
                     <p>{product.subtitle || product.description || "Traditional homemade favourite"}</p>
                     <div className="mk-product-bottom">
                       <div className="mk-product-price">
-                        {pricing.live && <><small className="mk-sale-label">{product.offer_label || "FESTIVE OFFER"} · {pricing.percent}% OFF</small><del>₹{Number(pricing.regular).toLocaleString("en-IN")}</del></>}
-                        <strong>₹{Number(price).toLocaleString("en-IN")}</strong>
+                        {pricing.live && <><small className="mk-sale-label">{product.offer_label || "FESTIVE OFFER"} Â· {pricing.percent}% OFF</small><del>â‚¹{Number(pricing.regular).toLocaleString("en-IN")}</del></>}
+                        <strong>â‚¹{Number(price).toLocaleString("en-IN")}</strong>
                         {weight && <small>/ {weight}</small>}
-                        {pricing.live && <small className="mk-saved-line">You save ₹{Number(pricing.saved).toLocaleString("en-IN")}</small>}
+                        {pricing.live && <small className="mk-saved-line">You save â‚¹{Number(pricing.saved).toLocaleString("en-IN")}</small>}
                       </div>
                       <button
                         type="button"
@@ -489,7 +492,7 @@ export function CampaignExperience({
             WhatsApp orders <Send size={14} />
           </a>
         </div>
-        <div className="mk-footer-copy">© {new Date().getFullYear()} Amma Home Foods</div>
+        <div className="mk-footer-copy">Â© {new Date().getFullYear()} Amma Home Foods</div>
       </section>
     </section>
   );
@@ -697,7 +700,7 @@ export function CampaignStudio() {
 
           <div className="mk-side-bottom">
             <div className="mk-system-status"><i /> Marketing system online</div>
-            <small>Campaign automation · v2</small>
+            <small>Campaign automation Â· v2</small>
           </div>
         </aside>
 
@@ -792,9 +795,9 @@ function OverviewTab({ campaigns, active, drafts, approvals, onOpen, onCreate, o
     <div className="mk-page">
       <div className="mk-welcome">
         <div>
-          <span>AMMA HOME FOODS · MARKETING</span>
+          <span>AMMA HOME FOODS Â· MARKETING</span>
           <h2>Plan once. Publish beautifully.</h2>
-          <p>Run festival campaigns from one place — schedule, AI content, offers, media, analytics and channels.</p>
+          <p>Run festival campaigns from one place â€” schedule, AI content, offers, media, analytics and channels.</p>
         </div>
         <button className="mk-btn mk-btn-dark" onClick={onCreate}><Sparkles size={16} /> Build campaign</button>
       </div>
@@ -819,7 +822,7 @@ function OverviewTab({ campaigns, active, drafts, approvals, onOpen, onCreate, o
                 <strong>{next.hero_title || `${next.event} Specials`}</strong>
                 <p>{next.offer_text || "Festival collection"}</p>
               </div>
-              <div className="mk-next-date"><b>{formatDate(next.start_at)}</b><span>→</span><b>{formatDate(next.end_at)}</b></div>
+              <div className="mk-next-date"><b>{formatDate(next.start_at)}</b><span>â†’</span><b>{formatDate(next.end_at)}</b></div>
             </div>
           ) : (
             <EmptyState icon={CalendarDays} title="Your calendar is clear" text="Create the first campaign to start your festival marketing plan." />
@@ -927,7 +930,7 @@ function CampaignsTab({ campaigns, query, setQuery, onCreate, onEdit, onApprove,
                 <div><strong>{c.name}</strong><small>{c.event || "Festival campaign"}</small></div>
               </div>
               <div className="mk-table-date"><strong>{formatDate(c.start_at)}</strong><small>to {formatDate(c.end_at)}</small></div>
-              <span className="mk-category-pill">{c.featured_category || "—"}</span>
+              <span className="mk-category-pill">{c.featured_category || "â€”"}</span>
               <span className={`mk-status ${status.tone}`}><i />{status.label}</span>
               <div className="mk-row-actions">
                 <button onClick={() => onEdit(c)} title="Edit"><Pencil size={15} /></button>
@@ -1077,7 +1080,7 @@ function CampaignEditor({ value, setValue, save, busy, onBack }: any) {
 
       <div className="mk-editor-grid">
         <section className="mk-panel">
-          <div className="mk-panel-head"><div><span>01 · LIFECYCLE</span><h3>Schedule & approval</h3></div></div>
+          <div className="mk-panel-head"><div><span>01 Â· LIFECYCLE</span><h3>Schedule & approval</h3></div></div>
           <div className="mk-form-grid">
             {field("name", "Campaign name")}
             {field("event", "Festival / event")}
@@ -1090,7 +1093,7 @@ function CampaignEditor({ value, setValue, save, busy, onBack }: any) {
         </section>
 
         <section className="mk-panel">
-          <div className="mk-panel-head"><div><span>02 · CONTENT</span><h3>Customer-facing message</h3></div><span className="mk-draft-pill">EDITABLE</span></div>
+          <div className="mk-panel-head"><div><span>02 Â· CONTENT</span><h3>Customer-facing message</h3></div><span className="mk-draft-pill">EDITABLE</span></div>
           <div className="mk-form-grid">
             {field("eyebrow", "Eyebrow", "text", "SHUBH DEEPAVALI")}
             {field("hero_title", "Hero title", "text", "Celebrate with Amma Home Foods")}
@@ -1105,7 +1108,7 @@ function CampaignEditor({ value, setValue, save, busy, onBack }: any) {
         </section>
 
         <section className="mk-panel full">
-          <div className="mk-panel-head"><div><span>03 · HOMEPAGE EXPERIENCE</span><h3>Section order</h3></div><small>Drag or use arrows to reorder</small></div>
+          <div className="mk-panel-head"><div><span>03 Â· HOMEPAGE EXPERIENCE</span><h3>Section order</h3></div><small>Drag or use arrows to reorder</small></div>
           <div className="mk-section-list">
             {sections.map((s: string, i: number) => (
               <div
@@ -1254,7 +1257,7 @@ function OfferManager() {
       </div>
       <section className="mk-panel" style={{marginTop:18}}>
         <div className="mk-panel-head"><div><span>COUPON CONTROL</span><h3>Existing coupons</h3></div><button className="mk-create-btn" onClick={refresh}><RefreshCw size={15}/> Refresh</button></div>
-        {coupons.length ? coupons.map((c:any) => <div key={c._id} style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,padding:"12px 0",borderBottom:"1px solid #e8eee9"}}><div><strong>{c.code}</strong><div style={{fontSize:12,color:"#647268"}}>{c.discount_type === "percent" ? `${c.discount_value}% off` : `₹${c.discount_value} off`} · Minimum ₹{c.min_subtotal || 0} · Used {c.used_count || 0}/{c.max_uses || "—"}</div></div><button className="mk-create-btn" onClick={() => toggleCoupon(c)}>{c.active ? "Disable" : "Enable"}</button></div>) : <p>No coupons found yet.</p>}
+        {coupons.length ? coupons.map((c:any) => <div key={c._id} style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,padding:"12px 0",borderBottom:"1px solid #e8eee9"}}><div><strong>{c.code}</strong><div style={{fontSize:12,color:"#647268"}}>{c.discount_type === "percent" ? `${c.discount_value}% off` : `â‚¹${c.discount_value} off`} Â· Minimum â‚¹{c.min_subtotal || 0} Â· Used {c.used_count || 0}/{c.max_uses || "â€”"}</div></div><button className="mk-create-btn" onClick={() => toggleCoupon(c)}>{c.active ? "Disable" : "Enable"}</button></div>) : <p>No coupons found yet.</p>}
       </section>
       <section className="mk-panel" style={{marginTop:18}}>
         <div className="mk-panel-head"><div><span>BULK ORDER COLLECTION</span><h3>Enquiry controls</h3></div></div>
@@ -1263,7 +1266,7 @@ function OfferManager() {
       </section>
       <section className="mk-panel" style={{marginTop:18}}>
         <div className="mk-panel-head"><div><span>WHOLESALE PIPELINE</span><h3>Bulk enquiries</h3></div><button className="mk-create-btn" onClick={refresh}><RefreshCw size={15}/> Refresh</button></div>
-        {bulkOrders.length ? bulkOrders.map((o:any)=><div key={o._id} style={{padding:"14px 0",borderBottom:"1px solid #e8eee9",display:"grid",gap:8}}><div style={{display:"flex",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}><strong>{o.name} · {o.phone}</strong><span>{o.total_quantity} packs · {o.city}</span></div><div style={{fontSize:12,color:"#657268"}}>{(o.products||[]).map((p:any)=>`${p.name} (${p.weight}) × ${p.quantity}`).join(" · ")}</div><div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><span style={{fontSize:12}}>Status: {o.status}</span><select aria-label={`Status for ${o.name}`} value={o.status} onChange={async e=>{try{await req(`/admin/bulk-orders/${o._id}`,{method:"PATCH",body:JSON.stringify({status:e.target.value})});await refresh();}catch(err:any){setBulkMessage(err.message);}}}><option value="new">New</option><option value="contacted">Contacted</option><option value="quoted">Quoted</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></div></div>) : <p>No bulk enquiries received yet.</p>}
+        {bulkOrders.length ? bulkOrders.map((o:any)=><div key={o._id} style={{padding:"14px 0",borderBottom:"1px solid #e8eee9",display:"grid",gap:8}}><div style={{display:"flex",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}><strong>{o.name} Â· {o.phone}</strong><span>{o.total_quantity} packs Â· {o.city}</span></div><div style={{fontSize:12,color:"#657268"}}>{(o.products||[]).map((p:any)=>`${p.name} (${p.weight}) Ã— ${p.quantity}`).join(" Â· ")}</div><div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><span style={{fontSize:12}}>Status: {o.status}</span><select aria-label={`Status for ${o.name}`} value={o.status} onChange={async e=>{try{await req(`/admin/bulk-orders/${o._id}`,{method:"PATCH",body:JSON.stringify({status:e.target.value})});await refresh();}catch(err:any){setBulkMessage(err.message);}}}><option value="new">New</option><option value="contacted">Contacted</option><option value="quoted">Quoted</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></div></div>) : <p>No bulk enquiries received yet.</p>}
       </section>
     </div>
   );
@@ -1342,11 +1345,11 @@ function ChannelManager({ campaigns }: { campaigns: any[] }) {
     }
     const channelName = channel === "whatsapp" ? "WhatsApp" : channel === "email" ? "email" : channel;
     const confirmed = window.confirm(
-      `Send “${selectedCampaign.name}” through ${channelName}? This may contact every eligible opted-in recipient. This action cannot be undone. Send a test first if you are unsure.`
+      `Send â€œ${selectedCampaign.name}â€ through ${channelName}? This may contact every eligible opted-in recipient. This action cannot be undone. Send a test first if you are unsure.`
     );
     if (!confirmed) return;
     setBusyChannel(channel);
-    setMessage(`Sending ${channelName} campaign…`);
+    setMessage(`Sending ${channelName} campaignâ€¦`);
     try {
       const d = await req("/admin/campaigns/broadcast", {
         method: "POST",
@@ -1364,8 +1367,8 @@ function ChannelManager({ campaigns }: { campaigns: any[] }) {
     if (!campaign) { setMessage("Select a campaign first."); return; }
     if (!selectedCampaign || selectedCampaign.approval_status !== "approved") { setMessage("Approve the campaign before scheduling."); return; }
     if (!scheduledAt) { setMessage("Choose the date and time to send."); return; }
-    if (!window.confirm(`Schedule “${selectedCampaign.name}” for ${channel} at ${new Date(scheduledAt).toLocaleString()}?`)) return;
-    setBusyChannel(`schedule-${channel}`); setMessage(`Scheduling ${channel}…`);
+    if (!window.confirm(`Schedule â€œ${selectedCampaign.name}â€ for ${channel} at ${new Date(scheduledAt).toLocaleString()}?`)) return;
+    setBusyChannel(`schedule-${channel}`); setMessage(`Scheduling ${channel}â€¦`);
     try {
       const d = await req("/admin/campaigns/broadcast/schedule", { method: "POST", body: JSON.stringify({ campaign_id: campaign, channel, scheduled_at: new Date(scheduledAt).toISOString() }) });
       setMessage(d.message || `${channel} campaign scheduled.`);
@@ -1380,32 +1383,32 @@ function ChannelManager({ campaigns }: { campaigns: any[] }) {
       <SectionTitle eyebrow="OMNICHANNEL" title="Campaign distribution" description="Manually send an approved festival campaign. Email and WhatsApp broadcasts are limited to customers who opted in; confirm carefully before sending." />
       <section className="mk-panel">
         <div className="mk-channel-select">
-          <label><span>CAMPAIGN</span><select value={campaign} onChange={(e) => { setCampaign(e.target.value); setMessage(""); }}><option value="">Select campaign</option>{campaigns.map((c) => <option key={c._id} value={c._id}>{c.name}{c.approval_status === "approved" ? " · Approved" : " · Needs approval"}</option>)}</select></label>
+          <label><span>CAMPAIGN</span><select value={campaign} onChange={(e) => { setCampaign(e.target.value); setMessage(""); }}><option value="">Select campaign</option>{campaigns.map((c) => <option key={c._id} value={c._id}>{c.name}{c.approval_status === "approved" ? " Â· Approved" : " Â· Needs approval"}</option>)}</select></label>
         </div>
-        {selectedCampaign && <p className="mk-channel-notice">Selected: <strong>{selectedCampaign.name}</strong> · Status: <strong>{selectedCampaign.approval_status || "unknown"}</strong>. Sending is immediate, not scheduled.</p>}
+        {selectedCampaign && <p className="mk-channel-notice">Selected: <strong>{selectedCampaign.name}</strong> Â· Status: <strong>{selectedCampaign.approval_status || "unknown"}</strong>. Sending is immediate, not scheduled.</p>}
         <div className="mk-channel-schedule" style={{display:"flex",gap:12,alignItems:"end",flexWrap:"wrap",padding:"16px",margin:"16px 0",border:"1px solid var(--mk-line, #e5e7eb)",borderRadius:14,background:"var(--mk-soft, #faf9f5)"}}>
           <label style={{display:"grid",gap:7,flex:"1 1 240px"}}><span>Schedule send time (India local time)</span><input type="datetime-local" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0,16)} /></label>
           <span style={{fontSize:12,color:"#657166",flex:"2 1 260px"}}>Use the cards below to send immediately, or schedule WhatsApp, email, and browser push for a future time. Approved campaigns only.</span>
         </div>
         <div className="mk-channel-grid">
           {[
-            ["whatsapp", Send, "WhatsApp", "Marketing opt-ins · configured WhatsApp provider"],
-            ["email", FileText, "Email", "Marketing opt-ins · configured email provider"],
+            ["whatsapp", Send, "WhatsApp", "Marketing opt-ins Â· configured WhatsApp provider"],
+            ["email", FileText, "Email", "Marketing opt-ins Â· configured email provider"],
             ["instagram", ImageIcon, "Instagram", "Professional account integration"],
             ["push", Zap, "Web Push", "Browser notification subscribers"],
           ].map(([channel, Icon, name, text]: any) => (
             <div key={channel} className="mk-channel-card-wrap" style={{display:"grid",gap:8}}>
               <button className="mk-channel-card" disabled={!!busyChannel || !campaign} onClick={() => send(channel)}>
                 <div className={`mk-channel-icon ${channel}`}><Icon size={19} /></div>
-                <div><strong>{busyChannel === channel ? `Sending ${name}…` : name}</strong><small>{text}</small></div>
+                <div><strong>{busyChannel === channel ? `Sending ${name}â€¦` : name}</strong><small>{text}</small></div>
                 <ChevronRight size={16} />
               </button>
-              {(["whatsapp","email","push"].includes(channel)) && <button type="button" className="mk-secondary-btn" style={{justifySelf:"stretch",justifyContent:"center"}} disabled={!!busyChannel || !campaign || !scheduledAt} onClick={() => schedule(channel)}>{busyChannel === `schedule-${channel}` ? "Scheduling…" : `Schedule ${name}`}</button>}
+              {(["whatsapp","email","push"].includes(channel)) && <button type="button" className="mk-secondary-btn" style={{justifySelf:"stretch",justifyContent:"center"}} disabled={!!busyChannel || !campaign || !scheduledAt} onClick={() => schedule(channel)}>{busyChannel === `schedule-${channel}` ? "Schedulingâ€¦" : `Schedule ${name}`}</button>}
             </div>
           ))}
         </div>
         {message && <div className="mk-inline-message" role="status"><CheckCircle2 size={15} /> {message}</div>}
-        {scheduledJobs.length > 0 && <section className="mk-scheduled-jobs"><div className="mk-panel-head"><div><span>UPCOMING & RECENT</span><h3>Scheduled broadcasts</h3></div></div>{scheduledJobs.slice(0,6).map((job:any) => <div className="mk-scheduled-job" key={job._id}><div><strong>{job.channel?.toUpperCase()} · {campaigns.find((c:any) => c._id === job.campaign_id)?.name || "Campaign"}</strong><small>{formatDateTime(job.scheduled_at)}</small></div><span className={`mk-status ${job.status === "completed" ? "success" : job.status === "failed" ? "danger" : "warning"}`}><i />{job.status}</span></div>)}</section>}
+        {scheduledJobs.length > 0 && <section className="mk-scheduled-jobs"><div className="mk-panel-head"><div><span>UPCOMING & RECENT</span><h3>Scheduled broadcasts</h3></div></div>{scheduledJobs.slice(0,6).map((job:any) => <div className="mk-scheduled-job" key={job._id}><div><strong>{job.channel?.toUpperCase()} Â· {campaigns.find((c:any) => c._id === job.campaign_id)?.name || "Campaign"}</strong><small>{formatDateTime(job.scheduled_at)}</small></div><span className={`mk-status ${job.status === "completed" ? "success" : job.status === "failed" ? "danger" : "warning"}`}><i />{job.status}</span></div>)}</section>}
         <p className="mk-channel-notice">Email and WhatsApp send only to customers who opted in. WhatsApp sends the campaign's Cloudinary hero image with the campaign copy as its caption when an image is configured; failed media sends are reported rather than retried automatically, to avoid duplicate messages. Scheduled broadcasts are processed by the backend scheduler; free hosting may delay them while the service is asleep.</p>
       </section>
     </div>
@@ -1448,10 +1451,11 @@ export function PushOptIn() {
   if (enabled || dismissed || !publicKeyConfigured || (typeof Notification !== "undefined" && Notification.permission === "denied")) return null;
   return (
     <aside className="mk-push-prompt" role="region" aria-label="Festival offers and order updates">
-      <button type="button" className="mk-push-dismiss" aria-label="Dismiss notifications prompt" onClick={() => { localStorage.setItem("ahf-push-prompt-dismissed", "1"); setDismissed(true); }}>×</button>
+      <button type="button" className="mk-push-dismiss" aria-label="Dismiss notifications prompt" onClick={() => { localStorage.setItem("ahf-push-prompt-dismissed", "1"); setDismissed(true); }}>Ã—</button>
       <span className="mk-push-prompt-icon"><Send size={17} /></span>
       <div className="mk-push-prompt-copy"><strong>Get festival offers & order updates</strong><small>Enable browser notifications. You can turn them off anytime in browser settings.</small>{state && <small role="status">{state}</small>}</div>
       <button className="mk-create-btn" onClick={subscribe}><Send size={14} /> Enable notifications</button>
     </aside>
   );
 }
+
