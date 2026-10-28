@@ -1,4 +1,4 @@
-﻿import "./CampaignSuite.css";
+import "./CampaignSuite.css";
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
@@ -149,6 +149,42 @@ function EmptyState({ icon: Icon = Megaphone, title, text }: any) {
       <p>{text}</p>
     </div>
   );
+}
+
+
+/** Global, schedule-aware festive layer mounted once by App. */
+export function GlobalFestiveEffects() {
+  const [campaign, setCampaign] = useState<any>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try { const c = await req("/campaigns/active"); if (alive) setCampaign(c || null); }
+      catch { if (alive) setCampaign(null); }
+    };
+    load();
+    const id = window.setInterval(load, 60_000);
+    return () => { alive = false; window.clearInterval(id); };
+  }, []);
+  const now = Date.now();
+  const starts = campaign?.start_at ? new Date(campaign.start_at).getTime() : 0;
+  const ends = campaign?.end_at ? new Date(campaign.end_at).getTime() : Number.POSITIVE_INFINITY;
+  const live = Boolean(campaign) && campaign.show_festive_effects !== false && now >= starts && now <= ends;
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("ahf-festival-live", live);
+    root.dataset.ahfFestival = live ? festivalTheme(campaign) : "off";
+    return () => { root.classList.remove("ahf-festival-live"); delete root.dataset.ahfFestival; };
+  }, [live, campaign?._id, campaign?.theme, campaign?.event_slug, campaign?.event]);
+  if (!live) return null;
+  return <div className="ahf-global-festive-layer" aria-hidden="true">
+    <span className="ahf-festive-glow ahf-glow-a" />
+    <span className="ahf-festive-glow ahf-glow-b" />
+    <span className="ahf-festive-spark ahf-spark-a">✦</span>
+    <span className="ahf-festive-spark ahf-spark-b">✧</span>
+    <span className="ahf-festive-spark ahf-spark-c">✦</span>
+    <span className="ahf-festive-diya ahf-diya-left">🪔</span>
+    <span className="ahf-festive-diya ahf-diya-right">🪔</span>
+  </div>;
 }
 
 /* ============================================================
@@ -562,6 +598,7 @@ export function CampaignStudio() {
       approval_status: "draft",
       show_countdown: true,
       show_announcement: true,
+      show_festive_effects: true,
       featured_category: "Pindi Vantalu",
       sections: ["announcement", "hero", "countdown", "offer", "products", "contact"],
     });
@@ -1089,6 +1126,7 @@ function CampaignEditor({ value, setValue, save, busy, onBack }: any) {
             {field("priority", "Priority", "number")}
             <label><span>Featured category</span><select value={value.featured_category || "Pindi Vantalu"} onChange={(e) => setValue({ ...value, featured_category: e.target.value })}><option>Pindi Vantalu</option><option>Pickles</option></select></label>
             <label><span>Approval state</span><select value={value.approval_status || "draft"} onChange={(e) => setValue({ ...value, approval_status: e.target.value })}><option value="draft">Draft</option><option value="pending_approval">Pending approval</option><option value="approved">Approved</option></select></label>
+            <label className="mk-toggle-field"><span>Global festive effects</span><span className="mk-toggle-line"><input type="checkbox" checked={value.show_festive_effects !== false} onChange={(e) => setValue({ ...value, show_festive_effects: e.target.checked })} /> Enable across all public pages</span></label>
           </div>
         </section>
 

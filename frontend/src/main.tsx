@@ -80,7 +80,7 @@ import VerifyOTP from "./pages/VerifyOTP";
 import ResetPassword from "./pages/ResetPassword";
 import PasswordSuccess from "./pages/PasswordSuccess";
 import SEO from "./components/SEO";
-import { CampaignExperience, CampaignStudio, PushOptIn } from "./components/CampaignSuite";
+import { CampaignExperience, CampaignStudio, GlobalFestiveEffects, PushOptIn } from "./components/CampaignSuite";
 
 const API = (
   import.meta.env.VITE_API_URL || "http://localhost:8000/api"
@@ -7919,6 +7919,7 @@ function App() {
     <Provider>
       <SiteToast />
       <PushOptIn />
+      <GlobalFestiveEffects />
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/pickles" element={<ProductPage category="Pickles" />} />
