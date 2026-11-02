@@ -1,4 +1,4 @@
-import "./CampaignSuite.css";
+﻿import "./CampaignSuite.css";
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
@@ -1184,10 +1184,15 @@ function MediaManager() {
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const token = localStorage.getItem("token");
+            const csrf = sessionStorage.getItem("ahf:csrf");
+
+      const headers: Record<string, string> = {};
+      if (csrf) headers["X-CSRF-Token"] = csrf;
+
       const r = await fetch(`${API}/admin/campaigns/media`, {
         method: "POST",
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers,
+        credentials: "include",
         body: fd,
       });
       const d = await r.json();
