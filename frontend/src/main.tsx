@@ -5288,6 +5288,7 @@ function Admin() {
 
   const [tab, setTab] = useState("dashboard");
   const [mobileAdminOpen, setMobileAdminOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [stats, setStats] = useState<any>({});
   const [orders, setOrders] = useState<any[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -5652,11 +5653,16 @@ function Admin() {
   )}
 </AnimatePresence>
 
-    <main className="admin">
+    <main className={sidebarCollapsed ? "admin admin-collapsed" : "admin"}>
         <aside className="adminside">
           <div className="admin-side-header">
-            <span>AMMA HOME FOODS</span>
-            <small>ADMIN CONTROL CENTER</small>
+            <div className="admin-side-brand-copy">
+              <span>AMMA HOME FOODS</span>
+              <small>ADMIN CONTROL CENTER</small>
+            </div>
+            <button type="button" className="admin-sidebar-toggle" onClick={() => setSidebarCollapsed((v) => !v)} aria-label={sidebarCollapsed ? "Expand navigation" : "Collapse navigation"} title={sidebarCollapsed ? "Expand navigation" : "Collapse navigation"}>
+              <MenuIcon size={17} />
+            </button>
           </div>
 
          <nav className="admin-side-nav">
@@ -5742,6 +5748,10 @@ function Admin() {
         </aside>
 
         <div className="adminmain">
+          <div className="admin-workspace-topline">
+            <div className="admin-breadcrumb"><span>AMF</span><ChevronRight size={13} /><span>Control Center</span><ChevronRight size={13} /><strong>{tab.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase())}</strong></div>
+            <span className="admin-workspace-status"><i /> LIVE WORKSPACE</span>
+          </div>
           <div className="admintop">
             <div>
               <span>CONTROL CENTER</span>
