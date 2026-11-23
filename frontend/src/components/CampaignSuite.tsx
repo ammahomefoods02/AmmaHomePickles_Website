@@ -1,4 +1,4 @@
-﻿import "./CampaignSuite.css";
+import "./CampaignSuite.css";
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
@@ -18,6 +18,10 @@ import {
   GripVertical,
   Image as ImageIcon,
   LayoutDashboard,
+  Mail,
+  MessageCircle,
+  Search,
+  Users,
   Megaphone,
   Pencil,
   Plus,
@@ -709,6 +713,7 @@ export function CampaignStudio() {
     ["offers", "Offers", Tag],
     ["analytics", "Analytics", BarChart3],
     ["channels", "Channels", Send],
+    ["custom-messaging", "Custom Messaging", Users],
   ] as const;
 
   return (
@@ -817,6 +822,7 @@ export function CampaignStudio() {
           {tab === "offers" && <OfferManager />}
           {tab === "analytics" && <Analytics campaigns={campaigns} />}
           {tab === "channels" && <ChannelManager campaigns={campaigns} />}
+          {tab === "custom-messaging" && <CustomMessaging campaigns={campaigns} />}
         </main>
       </div>
     </div>
@@ -1357,6 +1363,212 @@ function Analytics({ campaigns }: { campaigns: any[] }) {
           </div>
         ) : <EmptyState icon={BarChart3} title="No campaign data yet" text="Once customers interact with campaigns, performance will appear here." />}
       </section>
+    </div>
+  );
+}
+
+function CustomMessaging({ campaigns }: { campaigns: any[] }) {
+  const [customers, setCustomers] = useState<any[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [search, setSearch] = useState("");
+  const [channel, setChannel] = useState<"whatsapp" | "email" | "both">("both");
+  const [mode, setMode] = useState<"custom" | "campaign">("custom");
+  const [campaignId, setCampaignId] = useState("");
+  const [subject, setSubject] = useState("Amma Home Foods – A special update");
+  const [message, setMessage] = useState("Hello {{customer_name}}, discover traditional homemade favourites from Amma Home Foods. Shop: {{website_url}}");
+  const [messageOverrides, setMessageOverrides] = useState<Record<string, string>>({});
+  const [editingCustomerId, setEditingCustomerId] = useState("");
+  const [overrideDraft, setOverrideDraft] = useState("");
+  const [scheduledAt, setScheduledAt] = useState("");
+  const [jobs, setJobs] = useState<any[]>([]);
+  const [deliveries, setDeliveries] = useState<any[]>([]);
+  const [activeJob, setActiveJob] = useState("");
+  const [rescheduleJob, setRescheduleJob] = useState("");
+  const [rescheduleAt, setRescheduleAt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  const loadCustomers = async (term = search) => {
+    const query = term.trim() ? `?q=${encodeURIComponent(term.trim())}&limit=2000` : "?limit=2000";
+    const rows = await req(`/admin/marketing/customers${query}`);
+    setCustomers(Array.isArray(rows) ? rows : []);
+  };
+  const loadJobs = async () => setJobs((await req("/admin/marketing/messages")) || []);
+  useEffect(() => {
+    loadCustomers("").catch((e: any) => setNotice(e.message));
+    loadJobs().catch((e: any) => setNotice(e.message));
+  }, []);
+
+  const eligible = customers.filter((c) => c.marketing_opt_in);
+  const selectedEligible = eligible.filter((c) => selectedIds.includes(c.id));
+  const allEligibleSelected = eligible.length > 0 && eligible.every((c) => selectedIds.includes(c.id));
+  useEffect(() => {
+    if (!editingCustomerId) { setOverrideDraft(""); return; }
+    setOverrideDraft(messageOverrides[editingCustomerId] || message);
+  }, [editingCustomerId]);
+  useEffect(() => {
+    if (editingCustomerId && !selectedEligible.some((customer) => customer.id === editingCustomerId)) setEditingCustomerId("");
+  }, [selectedIds, editingCustomerId]);
+  const toggleCustomer = (id: string) => setSelectedIds((old) => old.includes(id) ? old.filter((x) => x !== id) : [...old, id]);
+  const toggleAll = () => setSelectedIds((old) => allEligibleSelected ? old.filter((id) => !eligible.some((c) => c.id === id)) : [...new Set([...old, ...eligible.map((c) => c.id)])]);
+  const chosenCampaign = campaigns.find((c) => c._id === campaignId);
+  const activeCampaigns = campaigns.filter((c) => {
+    if (c.approval_status !== "approved") return false;
+    const now = Date.now();
+    const start = c.start_at ? new Date(c.start_at).getTime() : 0;
+    const end = c.end_at ? new Date(c.end_at).getTime() : Number.POSITIVE_INFINITY;
+    return now >= start && now <= end;
+  });
+  useEffect(() => {
+    if (mode !== "campaign" || !chosenCampaign) return;
+    const parts = [chosenCampaign.announcement, chosenCampaign.hero_title, chosenCampaign.hero_subtitle, chosenCampaign.offer_text, chosenCampaign.cta_link ? `Shop: ${chosenCampaign.cta_link.startsWith("http") ? chosenCampaign.cta_link : `https://www.ammahomepickles.in${chosenCampaign.cta_link.startsWith("/") ? "" : "/"}${chosenCampaign.cta_link}`}` : "https://www.ammahomepickles.in"]
+      .map((part: any) => String(part || "").trim()).filter(Boolean);
+    if (parts.length) setMessage(parts.join("\n\n"));
+    setSubject(`${chosenCampaign.event || chosenCampaign.name} — Amma Home Foods`);
+  }, [campaignId, mode]);
+  const renderPreview = (value: string) => value.replaceAll("{{customer_name}}", "Customer Name").replaceAll("{{campaign_name}}", chosenCampaign?.name || "Amma Home Foods").replaceAll("{{website_url}}", "https://www.ammahomepickles.in").replaceAll("{{order_count}}", "2");
+
+  const submit = async () => {
+    if (!selectedIds.length) { setNotice("Select at least one customer."); return; }
+    if (!message.trim()) { setNotice("Enter your message."); return; }
+    if (mode === "campaign" && (!chosenCampaign || chosenCampaign.approval_status !== "approved")) { setNotice("Choose an approved campaign, or switch to an independent message."); return; }
+    const scheduleIso = scheduledAt ? new Date(scheduledAt).toISOString() : null;
+    const action = scheduleIso ? `Schedule this ${channel} message for ${new Date(scheduleIso).toLocaleString()}?` : `Queue this ${channel} message for ${selectedIds.length} selected customers? Only customers with current marketing consent will receive it.`;
+    if (!window.confirm(action)) return;
+    setBusy(true); setNotice(scheduleIso ? "Scheduling message..." : "Queueing message...");
+    try {
+      const result = await req("/admin/marketing/messages", {
+        method: "POST",
+        body: JSON.stringify({
+          customer_ids: selectedIds,
+          channel,
+          subject,
+          message,
+          message_overrides: Object.fromEntries(Object.entries(messageOverrides).filter(([id]) => selectedIds.includes(id))),
+          campaign_id: mode === "campaign" ? campaignId : null,
+          scheduled_at: scheduleIso,
+        }),
+      });
+      setNotice(`${result.message} Eligible recipients: ${result.eligible_recipients}. Job: ${result.job?.status || "queued"}.`);
+      setScheduledAt("");
+      await loadJobs();
+    } catch (e: any) { setNotice(e.message || "Could not create message job."); }
+    finally { setBusy(false); }
+  };
+
+  const inspectDeliveries = async (jobId: string) => {
+    setActiveJob(jobId);
+    try { setDeliveries((await req(`/admin/marketing/messages/${jobId}/deliveries`)) || []); }
+    catch (e: any) { setNotice(e.message); }
+  };
+
+  const cancelJob = async (jobId: string) => {
+    if (!window.confirm("Cancel this queued marketing message?")) return;
+    try { await req(`/admin/marketing/messages/${jobId}`, { method: "DELETE" }); setNotice("Scheduled message cancelled."); await loadJobs(); }
+    catch (e: any) { setNotice(e.message); }
+  };
+  const saveReschedule = async () => {
+    if (!rescheduleJob || !rescheduleAt) return;
+    try {
+      await req(`/admin/marketing/messages/${rescheduleJob}/schedule`, { method: "PUT", body: JSON.stringify({ scheduled_at: new Date(rescheduleAt).toISOString() }) });
+      setNotice("Scheduled message time updated."); setRescheduleJob(""); setRescheduleAt(""); await loadJobs();
+    } catch (e: any) { setNotice(e.message); }
+  };
+
+  return (
+    <div className="mk-page mk-custom-messaging">
+      <SectionTitle eyebrow="DIRECT CUSTOMER COMMUNICATION" title="Custom messaging" description="Send an independent personalised message or use an approved website campaign as a starting point. Website publishing remains separate." />
+      <div className="mk-custom-summary">
+        <div><span>Customers loaded</span><strong>{customers.length}</strong></div>
+        <div><span>Marketing opted-in</span><strong>{eligible.length}</strong></div>
+        <div><span>Selected</span><strong>{selectedIds.length}</strong></div>
+      </div>
+      <section className="mk-panel">
+        <div className="mk-panel-head"><div><span>STEP 01 · AUDIENCE</span><h3>Select customers</h3></div><button type="button" onClick={() => loadCustomers().catch((e: any) => setNotice(e.message))}>Refresh audience</button></div>
+        <div className="mk-audience-toolbar">
+          <label className="mk-audience-search"><Search size={16}/><input value={search} placeholder="Search name, email or phone" onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") loadCustomers(search).catch((x: any) => setNotice(x.message)); }}/></label>
+          <button type="button" className="mk-secondary-btn" onClick={() => loadCustomers(search).catch((e: any) => setNotice(e.message))}>Search</button>
+          <button type="button" className="mk-secondary-btn" onClick={toggleAll}>{allEligibleSelected ? "Deselect eligible shown" : "Select all eligible shown"}</button>
+        </div>
+        <div className="mk-audience-table-wrap">
+          <table className="mk-audience-table"><thead><tr><th><input type="checkbox" aria-label="Select all eligible customers" checked={allEligibleSelected} onChange={toggleAll}/></th><th>Customer</th><th>Email</th><th>WhatsApp</th><th>Marketing consent</th></tr></thead>
+            <tbody>{customers.map((c) => <tr key={c.id} className={!c.marketing_opt_in ? "is-ineligible" : ""}>
+              <td><input type="checkbox" checked={selectedIds.includes(c.id)} disabled={!c.marketing_opt_in} onChange={() => toggleCustomer(c.id)} aria-label={`Select ${c.name}`}/></td>
+              <td><strong>{c.name}</strong></td><td>{c.email || "—"}</td><td>{c.phone || "—"}</td>
+              <td><span className={`mk-consent-pill ${c.marketing_opt_in ? "allowed" : "blocked"}`}>{c.marketing_opt_in ? "Opted in" : "Not opted in"}</span></td>
+            </tr>)}</tbody>
+          </table>
+          {!customers.length && <EmptyState icon={Users} title="No customers found" text="Try another search or refresh the customer audience."/>}
+        </div>
+        <p className="mk-channel-notice">Only customers with current marketing consent can be selected. The backend checks consent again immediately before delivery. Your current account settings store one combined preference covering email and WhatsApp; separate channel-level preferences are not yet available in the customer account screen.</p>
+      </section>
+
+      <section className="mk-panel">
+        <div className="mk-panel-head"><div><span>STEP 02 · COMPOSE</span><h3>Build your message</h3></div></div>
+        <div className="mk-form-grid">
+          <label><span>Delivery channel</span><select value={channel} onChange={(e) => setChannel(e.target.value as any)}><option value="both">WhatsApp + Email</option><option value="whatsapp">WhatsApp only</option><option value="email">Email only</option></select></label>
+          <label><span>Message source</span><select value={mode} onChange={(e) => setMode(e.target.value as any)}><option value="custom">Independent custom message</option><option value="campaign">Use approved campaign details</option></select></label>
+          {mode === "campaign" && <label className="full"><span>Approved campaign</span><select value={campaignId} onChange={(e) => setCampaignId(e.target.value)}><option value="">Select approved campaign</option>{activeCampaigns.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}</select></label>}
+          {channel !== "whatsapp" && <label className="full"><span>Email subject</span><input value={subject} maxLength={180} onChange={(e) => setSubject(e.target.value)}/></label>}
+          <label className="full"><span>Message content</span><textarea rows={6} maxLength={5000} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Write your personalised message..."/></label>
+        </div>
+        <div className="mk-token-help"><strong>Personalisation fields</strong><code>{"{{customer_name}}"}</code><code>{"{{campaign_name}}"}</code><code>{"{{order_count}}"}</code><code>{"{{website_url}}"}</code></div>
+        <div className="mk-individual-editor">
+          <div><strong>Individual customer message</strong><small>Optionally replace the shared message for a particular selected customer.</small></div>
+          <select value={editingCustomerId} onChange={(e) => setEditingCustomerId(e.target.value)}>
+            <option value="">Choose a selected customer</option>
+            {selectedEligible.map((c) => <option key={c.id} value={c.id}>{c.name} · {c.email || c.phone}</option>)}
+          </select>
+          {editingCustomerId && <>
+            <textarea rows={4} value={overrideDraft} onChange={(e) => setOverrideDraft(e.target.value)} maxLength={5000}/>
+            <div className="mk-custom-actions"><button className="mk-secondary-btn" type="button" onClick={() => setMessageOverrides((old) => ({ ...old, [editingCustomerId]: overrideDraft }))}>Save this customer's version</button><button className="mk-secondary-btn" type="button" onClick={() => setMessageOverrides((old) => { const next = { ...old }; delete next[editingCustomerId]; return next; })}>Use shared message</button><span>{messageOverrides[editingCustomerId] ? "Individual version saved" : "Using shared message"}</span></div>
+          </>}
+          <small>{Object.keys(messageOverrides).filter((id) => selectedIds.includes(id)).length} individual message overrides saved for this selection.</small>
+        </div>
+        <div className="mk-message-preview"><span>LIVE PREVIEW · EXAMPLE RECIPIENT</span>{channel !== "whatsapp" && <strong>{subject}</strong>}<p>{renderPreview(message)}</p></div>
+      </section>
+
+      <section className="mk-panel">
+        <div className="mk-panel-head"><div><span>STEP 03 · DELIVERY</span><h3>Send now or schedule separately</h3></div></div>
+        <div className="mk-form-grid">
+          <label className="full"><span>Schedule date and time (leave empty to queue now)</span><input type="datetime-local" min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0,16)} value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)}/></label>
+        </div>
+        <div className="mk-custom-actions"><button className="mk-create-btn" type="button" disabled={busy || !selectedIds.length} onClick={submit}>{busy ? "Processing..." : scheduledAt ? "Schedule custom message" : "Queue message now"}</button><span>{selectedIds.length} selected · {selectedEligible.length} currently opted in</span></div>
+        {notice && <div className="mk-inline-message" role="status">{notice}</div>}
+      </section>
+
+      <section className="mk-panel">
+        <div className="mk-panel-head"><div><span>EXECUTION HISTORY</span><h3>Custom messages & schedules</h3></div><button type="button" onClick={() => loadJobs().catch((e: any) => setNotice(e.message))}>Refresh jobs</button></div>
+        <div className="mk-message-jobs">
+          {jobs.map((job) => (
+            <React.Fragment key={job._id}>
+              <div className="mk-message-job">
+                <div>
+                  <strong>{String(job.channel || "").toUpperCase()} · {job.recipient_count} selected</strong>
+                  <small>{job.subject} · {formatDateTime(job.scheduled_at)}</small>
+                  <small>Sent {job.sent || 0} · Failed {job.failed || 0} · Skipped {job.skipped || 0}</small>
+                </div>
+                <div>
+                  <span className={`mk-status ${["completed"].includes(job.status) ? "success" : ["failed", "blocked", "needs_review"].includes(job.status) ? "danger" : "warning"}`}><i />{job.status}</span>
+                  <button className="mk-secondary-btn" type="button" onClick={() => inspectDeliveries(job._id)}>View recipients</button>
+                  {job.status === "queued" && <>
+                    <button className="mk-secondary-btn" type="button" onClick={() => { setRescheduleJob(job._id); setRescheduleAt(""); }}>Change time</button>
+                    <button className="mk-secondary-btn" type="button" onClick={() => cancelJob(job._id)}>Cancel</button>
+                  </>}
+                </div>
+              </div>
+              {rescheduleJob === job._id && <div className="mk-reschedule-inline">
+                <input type="datetime-local" value={rescheduleAt} min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)} onChange={(e) => setRescheduleAt(e.target.value)} />
+                <button className="mk-secondary-btn" type="button" disabled={!rescheduleAt} onClick={saveReschedule}>Save time</button>
+                <button className="mk-secondary-btn" type="button" onClick={() => setRescheduleJob("")}>Close</button>
+              </div>}
+            </React.Fragment>
+          ))}
+          {!jobs.length && <p className="mk-channel-notice">No custom messages have been created yet.</p>}
+        </div>
+        {activeJob && <div className="mk-delivery-details"><strong>Recipient delivery details</strong>{deliveries.map((d) => <div key={d._id}><span>{d.customer?.name || "Customer"} · {d.channel}</span><span className={`mk-status ${d.status === "sent" ? "success" : d.status === "failed" ? "danger" : "warning"}`}><i/>{d.status}</span></div>)}</div>}
+      </section>
+      <p className="mk-channel-notice">Delivery is processed by the backend worker. On a sleeping/free host, scheduled delivery can be delayed until the service wakes. A worker interruption during sending is marked for manual review to avoid accidental duplicate messages.</p>
     </div>
   );
 }

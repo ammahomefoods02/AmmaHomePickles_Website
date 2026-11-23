@@ -403,6 +403,15 @@ def auth(request: Request, authorization: Optional[str] = Header(None)):
             if not u:
                 db.sessions.update_one({"_id": session["_id"]}, {"$set": {"revoked_at": now()}})
                 raise HTTPException(401, "Account not found")
+            # Legacy customer records created before role assignment can still have a
+            # valid server session whose role was defaulted to customer at login.
+            # Backfill only a missing role, only for a customer-role session, and
+            # never for the configured administrator account.
+            configured_admin = str(os.getenv("ADMIN_EMAIL", "")).strip().lower()
+            account_email = str(u.get("email") or "").strip().lower()
+            if not u.get("role") and session.get("role") == "customer" and account_email != configured_admin and not u.get("admin_2fa_enabled") and not u.get("admin_2fa_secret"):
+                db.users.update_one({"_id": u["_id"], "$or": [{"role": {"$exists": False}}, {"role": None}, {"role": ""}]}, {"$set": {"role": "customer", "role_migrated_at": now()}})
+                u = db.users.find_one({"_id": u["_id"]}) or u
             return u
         except HTTPException:
             raise
@@ -1835,6 +1844,116 @@ def run_due_marketing_email_campaigns():
             )
 
 
+def _render_custom_marketing_text(template: str, customer: dict, campaign: Optional[dict] = None) -> str:
+    """Resolve only documented, non-sensitive customer/campaign placeholders."""
+    campaign = campaign or {}
+    values = {
+        "customer_name": str(customer.get("name") or "there").strip(),
+        "campaign_name": str(campaign.get("name") or "Amma Home Foods").strip(),
+        "website_url": "https://www.ammahomepickles.in",
+        "order_count": str(customer.get("order_count") or 0),
+    }
+    rendered = str(template)
+    for key, value in values.items():
+        rendered = rendered.replace("{{" + key + "}}", value)
+    return rendered
+
+
+def run_due_custom_marketing_messages():
+    """Process a bounded recipient batch; ambiguous stale jobs go to manual review."""
+    if db is None:
+        return
+    current = now()
+    stale_before = current - timedelta(hours=2)
+    db.marketing_message_jobs.update_many(
+        {"status": "sending", "started_at": {"$lte": stale_before}},
+        {"$set": {"status": "needs_review", "last_error": "Worker stopped during delivery; provider acceptance is ambiguous. Verify provider logs before retrying.", "updated_at": current}},
+    )
+    jobs = list(db.marketing_message_jobs.find({
+        "status": "queued", "scheduled_at": {"$lte": current}
+    }).sort("scheduled_at", ASCENDING).limit(3))
+    for job in jobs:
+        claimed = now()
+        claim = db.marketing_message_jobs.update_one(
+            {"_id": job["_id"], "status": "queued"},
+            {"$set": {"status": "sending", "started_at": claimed, "updated_at": claimed}},
+        )
+        if not claim.modified_count:
+            continue
+        sent = int(job.get("sent", 0) or 0)
+        failed = int(job.get("failed", 0) or 0)
+        skipped = int(job.get("skipped", 0) or 0)
+        try:
+            campaign = None
+            if job.get("campaign_id"):
+                campaign = db.campaigns.find_one({"_id": job["campaign_id"], "approval_status": "approved"})
+            if job.get("campaign_id") and not campaign:
+                db.marketing_message_jobs.update_one({"_id": job["_id"], "status": "sending"}, {"$set": {"status": "blocked", "last_error": "Linked campaign is missing or is no longer approved.", "updated_at": now()}})
+                continue
+            if campaign:
+                campaign_start = parse_offer_datetime(campaign.get("start_at"))
+                campaign_end = parse_offer_datetime(campaign.get("end_at"))
+                dispatch_time = now()
+                if (campaign_start and dispatch_time < campaign_start) or (campaign_end and dispatch_time > campaign_end):
+                    db.marketing_message_jobs.update_one({"_id": job["_id"], "status": "sending"}, {"$set": {"status": "blocked", "last_error": "Linked campaign is outside its active dates at dispatch time.", "updated_at": now()}})
+                    continue
+            recipient_ids = job.get("customer_ids", [])
+            cursor = int(job.get("cursor", 0) or 0)
+            batch_ids = recipient_ids[cursor:cursor + 25]
+            overrides = job.get("message_overrides") if isinstance(job.get("message_overrides"), dict) else {}
+            for user_id in batch_ids:
+                try:
+                    customer = db.users.find_one({"_id": user_id, "role": "customer"})
+                except Exception:
+                    customer = None
+                if not customer or not customer.get("marketing_opt_in"):
+                    skipped += 1
+                    continue
+                base_message = overrides.get(str(customer["_id"]), job.get("message", ""))
+                rendered = _render_custom_marketing_text(base_message, customer, campaign)
+                for channel in (["email", "whatsapp"] if job.get("channel") == "both" else [job.get("channel")]):
+                    contact = str(customer.get("email") or "").strip() if channel == "email" else str(customer.get("phone") or "").strip()
+                    if not contact:
+                        skipped += 1
+                        continue
+                    log = {
+                        "job_id": job["_id"], "customer_id": customer["_id"], "channel": channel,
+                        "status": "sending", "created_at": now(), "updated_at": now(),
+                    }
+                    log_result = db.marketing_delivery_logs.insert_one(log)
+                    try:
+                        if channel == "email":
+                            safe_body = html.escape(rendered).replace("\n", "<br>")
+                            unsubscribe_token = marketing_unsubscribe_token_for(customer)
+                            unsubscribe_base = os.getenv("MARKETING_UNSUBSCRIBE_BASE_URL", "https://api.ammahomepickles.in").strip().rstrip("/")
+                            unsubscribe_parts = urlsplit(unsubscribe_base)
+                            if (unsubscribe_parts.scheme.lower() != "https" or unsubscribe_parts.hostname != "api.ammahomepickles.in" or unsubscribe_parts.username or unsubscribe_parts.password or unsubscribe_parts.port not in (None, 443) or unsubscribe_parts.path or unsubscribe_parts.query or unsubscribe_parts.fragment):
+                                raise ValueError("MARKETING_UNSUBSCRIBE_BASE_URL must be https://api.ammahomepickles.in")
+                            unsubscribe_url = html.escape(f"{unsubscribe_base}/api/auth/marketing-unsubscribe?token={unsubscribe_token}", quote=True)
+                            email_html = f"<div style='font-family:Arial,sans-serif;line-height:1.65;white-space:normal'>{safe_body}<p><a href='https://www.ammahomepickles.in'>Shop Amma Home Foods</a></p><small><a href='{unsubscribe_url}'>Unsubscribe from email and WhatsApp marketing</a></small></div>"
+                            subject = _render_custom_marketing_text(job.get("subject", "Amma Home Foods"), customer, campaign)
+                            ok = send_resend_email(contact, subject, email_html, purpose="marketing")
+                        else:
+                            ok = send_evolution_text(contact, rendered + "\n\nAmma Home Foods | https://www.ammahomepickles.in\nUpdate your marketing preferences in your account to stop promotional messages.")
+                        state = "sent" if ok else "failed"
+                        db.marketing_delivery_logs.update_one({"_id": log_result.inserted_id}, {"$set": {"status": state, "updated_at": now(), "error": None if ok else "Provider did not accept the message."}})
+                        if ok: sent += 1
+                        else: failed += 1
+                    except Exception as exc:
+                        db.marketing_delivery_logs.update_one({"_id": log_result.inserted_id}, {"$set": {"status": "failed", "updated_at": now(), "error": type(exc).__name__}})
+                        failed += 1
+            next_cursor = cursor + len(batch_ids)
+            finished = next_cursor >= len(recipient_ids)
+            next_status = ("completed" if failed == 0 else ("failed" if sent == 0 else "completed_with_failures")) if finished else "queued"
+            db.marketing_message_jobs.update_one({"_id": job["_id"], "status": "sending"}, {"$set": {
+                "status": next_status, "cursor": next_cursor, "sent": sent, "failed": failed, "skipped": skipped,
+                "completed_at": now() if finished else None, "updated_at": now(),
+            }})
+        except Exception as exc:
+            db.marketing_message_jobs.update_one({"_id": job["_id"], "status": "sending"}, {"$set": {"status": "needs_review", "last_error": f"Processing stopped: {type(exc).__name__}", "updated_at": now()}})
+            print("CUSTOM MARKETING JOB ERROR:", type(exc).__name__)
+
+
 def marketing_email_scheduler_loop():
     while True:
         try:
@@ -1845,6 +1964,9 @@ def marketing_email_scheduler_loop():
                 broadcast_enabled = os.getenv("MARKETING_BROADCAST_SCHEDULER_ENABLED", "true").strip().lower() == "true"
                 if broadcast_enabled:
                     run_due_campaign_broadcasts()
+                custom_enabled = os.getenv("CUSTOM_MARKETING_SCHEDULER_ENABLED", "true").strip().lower() == "true"
+                if custom_enabled:
+                    run_due_custom_marketing_messages()
         except Exception as exc:
             print("MARKETING SCHEDULER ERROR:", str(exc))
         # Short polling interval for one-off scheduled broadcasts. Render free services
@@ -7875,6 +7997,8 @@ def startup():
     db.campaign_email_schedules.create_index([("campaign_id", ASCENDING)], unique=True)
     db.campaign_email_schedules.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])
     db.campaign_broadcast_schedules.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])
+    db.marketing_message_jobs.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])
+    db.marketing_delivery_logs.create_index([("job_id", ASCENDING), ("customer_id", ASCENDING), ("channel", ASCENDING)])
     db.campaign_email_deliveries.create_index(
     [("campaign_id", ASCENDING), ("recipient_email", ASCENDING)], unique=True,)
     db.campaign_email_deliveries.create_index([("status", ASCENDING), ("updated_at", ASCENDING)])
@@ -7948,6 +8072,20 @@ class BroadcastIn(BaseModel):
 class BroadcastScheduleIn(BaseModel):
     campaign_id: str
     channel: str
+    scheduled_at: str
+
+
+class CustomMarketingMessageIn(BaseModel):
+    customer_ids: list[str] = Field(min_length=1, max_length=2000)
+    channel: Literal["whatsapp", "email", "both"]
+    subject: str = Field(default="Amma Home Foods update", max_length=180)
+    message: str = Field(min_length=1, max_length=5000)
+    campaign_id: Optional[str] = None
+    scheduled_at: Optional[str] = None
+    message_overrides: dict[str, str] = Field(default_factory=dict)
+
+
+class CustomMarketingRescheduleIn(BaseModel):
     scheduled_at: str
 
 FESTIVALS_2026=[
@@ -8444,6 +8582,122 @@ def schedule_campaign_broadcast(x: BroadcastScheduleIn, u=Depends(admin_user)):
 @app.get("/api/admin/campaigns/broadcast/schedules")
 def list_campaign_broadcast_schedules(u=Depends(admin_user)):
     return [clean_doc(x) for x in db.campaign_broadcast_schedules.find({"created_by": u["_id"]}).sort("scheduled_at", DESCENDING).limit(100)]
+
+
+# ---------- INDEPENDENT CUSTOMER MARKETING ----------
+@app.get("/api/admin/marketing/customers")
+def marketing_customers(q: str = "", limit: int = 2000, u=Depends(admin_user)):
+    """Return a bounded customer audience list; no credentials or private addresses are exposed."""
+    limit = max(1, min(int(limit), 2000))
+    query = {"role": "customer"}
+    customers = list(db.users.find(query, {"name": 1, "email": 1, "phone": 1, "marketing_opt_in": 1, "created_at": 1}).sort("created_at", DESCENDING).limit(2000))
+    needle = q.strip().lower()
+    if needle:
+        customers = [c for c in customers if needle in " ".join([str(c.get("name") or ""), str(c.get("email") or ""), str(c.get("phone") or "")]).lower()]
+    return [{"id": str(c["_id"]), "name": c.get("name") or "Customer", "email": c.get("email") or "", "phone": c.get("phone") or "", "marketing_opt_in": bool(c.get("marketing_opt_in")), "created_at": c.get("created_at")} for c in customers[:limit]]
+
+
+@app.post("/api/admin/marketing/messages")
+def create_custom_marketing_message(x: CustomMarketingMessageIn, u=Depends(admin_user)):
+    from bson import ObjectId
+    ids = list(dict.fromkeys(x.customer_ids))
+    try:
+        object_ids = [ObjectId(value) for value in ids]
+    except Exception:
+        raise HTTPException(400, "One or more selected customer IDs are invalid")
+    if x.campaign_id:
+        try: campaign_oid = ObjectId(x.campaign_id)
+        except Exception: raise HTTPException(400, "Invalid campaign ID")
+        campaign = db.campaigns.find_one({"_id": campaign_oid, "approval_status": "approved"})
+        if not campaign: raise HTTPException(400, "Select an approved active campaign")
+    else:
+        campaign_oid = None
+        campaign = None
+    eligible = list(db.users.find({"_id": {"$in": object_ids}, "role": "customer", "marketing_opt_in": True}, {"_id": 1, "email": 1, "phone": 1}))
+    if not eligible:
+        raise HTTPException(400, "None of the selected customers currently have marketing consent")
+    if x.channel in {"email", "both"} and not any(str(c.get("email") or "").strip() for c in eligible):
+        raise HTTPException(400, "Selected eligible customers do not have email addresses")
+    if x.channel in {"whatsapp", "both"} and not any(str(c.get("phone") or "").strip() for c in eligible):
+        raise HTTPException(400, "Selected eligible customers do not have phone numbers")
+    scheduled_at = now()
+    if x.scheduled_at:
+        try: scheduled_at = datetime.fromisoformat(x.scheduled_at.replace("Z", "+00:00"))
+        except ValueError: raise HTTPException(400, "scheduled_at must be an ISO-8601 date/time")
+        if scheduled_at.tzinfo is None: scheduled_at = scheduled_at.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+        scheduled_at = scheduled_at.astimezone(timezone.utc)
+        if scheduled_at <= now(): raise HTTPException(400, "Choose a future send time")
+    if campaign:
+        campaign_start = parse_offer_datetime(campaign.get("start_at"))
+        campaign_end = parse_offer_datetime(campaign.get("end_at"))
+        if (campaign_start and scheduled_at < campaign_start) or (campaign_end and scheduled_at > campaign_end):
+            raise HTTPException(400, "The selected campaign is not active at the requested send time. Choose a send time within its campaign dates.")
+    eligible_ids = {str(c["_id"]) for c in eligible}
+    if any(key not in eligible_ids for key in x.message_overrides):
+        raise HTTPException(400, "A personalised message references a customer outside the eligible selection")
+    if any(not isinstance(value, str) or not value.strip() or len(value) > 5000 for value in x.message_overrides.values()):
+        raise HTTPException(400, "Personalised messages must contain 1–5000 characters")
+    job = {
+        "channel": x.channel, "subject": x.subject.strip() or "Amma Home Foods update",
+        "message": x.message.strip(), "message_overrides": x.message_overrides, "campaign_id": campaign_oid,
+        "customer_ids": [c["_id"] for c in eligible], "recipient_count": len(eligible), "cursor": 0,
+        "scheduled_at": scheduled_at, "status": "queued", "sent": 0, "failed": 0, "skipped": 0,
+        "created_by": u["_id"], "created_at": now(), "updated_at": now(),
+    }
+    result = db.marketing_message_jobs.insert_one(job)
+    job["_id"] = result.inserted_id
+    if scheduled_at <= now():
+        threading.Thread(target=run_due_custom_marketing_messages, daemon=True).start()
+    return {"ok": True, "job": clean_doc(job), "message": ("Message queued for immediate processing." if not x.scheduled_at else "Custom message scheduled successfully."), "eligible_recipients": len(eligible)}
+
+
+@app.get("/api/admin/marketing/messages")
+def list_custom_marketing_messages(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.marketing_message_jobs.find({"created_by": u["_id"]}).sort("created_at", DESCENDING).limit(100)]
+
+
+@app.put("/api/admin/marketing/messages/{job_id}/schedule")
+def reschedule_custom_marketing_message(job_id: str, x: CustomMarketingRescheduleIn, u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oidv = ObjectId(job_id)
+    except Exception: raise HTTPException(400, "Invalid message job ID")
+    try: scheduled_at = datetime.fromisoformat(x.scheduled_at.replace("Z", "+00:00"))
+    except ValueError: raise HTTPException(400, "scheduled_at must be an ISO-8601 date/time")
+    if scheduled_at.tzinfo is None: scheduled_at = scheduled_at.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+    scheduled_at = scheduled_at.astimezone(timezone.utc)
+    if scheduled_at <= now(): raise HTTPException(400, "Choose a future send time")
+    job = db.marketing_message_jobs.find_one({"_id": oidv, "created_by": u["_id"], "status": "queued"})
+    if not job: raise HTTPException(409, "Only queued messages can be rescheduled")
+    if job.get("campaign_id"):
+        campaign = db.campaigns.find_one({"_id": job["campaign_id"], "approval_status": "approved"})
+        if not campaign: raise HTTPException(400, "Linked campaign is no longer approved")
+        start = parse_offer_datetime(campaign.get("start_at")); end = parse_offer_datetime(campaign.get("end_at"))
+        if (start and scheduled_at < start) or (end and scheduled_at > end): raise HTTPException(400, "Choose a time within the linked campaign dates")
+    db.marketing_message_jobs.update_one({"_id": oidv, "created_by": u["_id"], "status": "queued"}, {"$set": {"scheduled_at": scheduled_at, "updated_at": now()}})
+    return {"ok": True, "message": "Scheduled message updated.", "scheduled_at": scheduled_at.isoformat()}
+
+
+@app.delete("/api/admin/marketing/messages/{job_id}")
+def cancel_custom_marketing_message(job_id: str, u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oidv = ObjectId(job_id)
+    except Exception: raise HTTPException(400, "Invalid message job ID")
+    result = db.marketing_message_jobs.update_one({"_id": oidv, "created_by": u["_id"], "status": "queued"}, {"$set": {"status": "cancelled", "cancelled_at": now(), "updated_at": now()}})
+    if not result.modified_count: raise HTTPException(409, "Only queued messages can be cancelled")
+    return {"ok": True, "message": "Scheduled message cancelled."}
+
+
+@app.get("/api/admin/marketing/messages/{job_id}/deliveries")
+def custom_marketing_deliveries(job_id: str, u=Depends(admin_user)):
+    from bson import ObjectId
+    try: oidv = ObjectId(job_id)
+    except Exception: raise HTTPException(400, "Invalid message job ID")
+    job = db.marketing_message_jobs.find_one({"_id": oidv, "created_by": u["_id"]})
+    if not job: raise HTTPException(404, "Message job not found")
+    rows = list(db.marketing_delivery_logs.find({"job_id": oidv}).sort("created_at", DESCENDING).limit(5000))
+    customer_ids = list({r.get("customer_id") for r in rows if r.get("customer_id")})
+    users = {str(c["_id"]): c for c in db.users.find({"_id": {"$in": customer_ids}}, {"name": 1, "email": 1, "phone": 1})}
+    return [{**clean_doc(r), "customer": {"name": users.get(str(r.get("customer_id")), {}).get("name", "Customer"), "email": users.get(str(r.get("customer_id")), {}).get("email", ""), "phone": users.get(str(r.get("customer_id")), {}).get("phone", "")}} for r in rows]
 
 
 # Optional external festival feed. It only creates drafts; it never auto-publishes.
