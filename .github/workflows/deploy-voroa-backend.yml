@@ -1,0 +1,20 @@
+﻿name: Deploy Amma Home Foods Backend to Voroa
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/deploy-voroa-backend.yml"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Voroa backend deployment
+        env:
+          VOROA_DEPLOY_HOOK: ${{ secrets.VOROA_DEPLOY_HOOK }}
+        run: |
+          test -n "$VOROA_DEPLOY_HOOK"
+          curl --fail --silent --show-error --request POST "$VOROA_DEPLOY_HOOK"
