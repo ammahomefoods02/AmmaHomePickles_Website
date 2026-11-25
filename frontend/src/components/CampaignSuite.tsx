@@ -1435,9 +1435,8 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
   const activeCampaigns = campaigns.filter((c) => {
     if (c.approval_status !== "approved") return false;
     const now = Date.now();
-    const start = c.start_at ? new Date(c.start_at).getTime() : 0;
     const end = c.end_at ? new Date(c.end_at).getTime() : Number.POSITIVE_INFINITY;
-    return now >= start && now <= end;
+    return end >= now;
   });
   useEffect(() => {
     if (mode !== "campaign" || !chosenCampaign) return;
