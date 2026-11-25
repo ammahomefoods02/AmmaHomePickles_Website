@@ -1396,6 +1396,12 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
   const [campaignId, setCampaignId] = useState("");
   const [subject, setSubject] = useState("Amma Home Foods – A special update");
   const [message, setMessage] = useState("Hello {{customer_name}}, discover traditional homemade favourites from Amma Home Foods. Shop: {{website_url}}");
+  const [imageUrl, setImageUrl] = useState("");
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [ctaText, setCtaText] = useState("Shop Amma Home Foods");
+  const [ctaLink, setCtaLink] = useState("https://www.ammahomepickles.in");
+  const [previewTab, setPreviewTab] = useState<"email" | "whatsapp">("email");
+  useEffect(() => { setPreviewTab(channel === "whatsapp" ? "whatsapp" : "email"); }, [channel]);
   const [messageOverrides, setMessageOverrides] = useState<Record<string, string>>({});
   const [editingCustomerId, setEditingCustomerId] = useState("");
   const [overrideDraft, setOverrideDraft] = useState("");
@@ -1440,12 +1446,45 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
   });
   useEffect(() => {
     if (mode !== "campaign" || !chosenCampaign) return;
-    const parts = [chosenCampaign.announcement, chosenCampaign.hero_title, chosenCampaign.hero_subtitle, chosenCampaign.offer_text, chosenCampaign.cta_link ? `Shop: ${chosenCampaign.cta_link.startsWith("http") ? chosenCampaign.cta_link : `https://www.ammahomepickles.in${chosenCampaign.cta_link.startsWith("/") ? "" : "/"}${chosenCampaign.cta_link}`}` : "https://www.ammahomepickles.in"]
+    const rawCampaignLink = String(chosenCampaign.cta_link || "/pickles").trim();
+    const normalizedPath = rawCampaignLink
+      .replace(/^https?:\/\/(?:www\.)?ammahomepickles\.in/i, "")
+      .replace(/^\/?(?:www\.)?ammahomepickles\.in\/?/i, "/");
+    const normalizedCampaignLink = /^https?:\/\//i.test(rawCampaignLink)
+      ? rawCampaignLink
+      : `https://www.ammahomepickles.in${normalizedPath.startsWith("/") ? normalizedPath : `/${normalizedPath}`}`;
+    const parts = [chosenCampaign.announcement, chosenCampaign.offer_text]
       .map((part: any) => String(part || "").trim()).filter(Boolean);
     if (parts.length) setMessage(parts.join("\n\n"));
     setSubject(`${chosenCampaign.event || chosenCampaign.name} — Amma Home Foods`);
+    setImageUrl(chosenCampaign.hero_image || "");
+    setCtaText(chosenCampaign.cta_text || "Shop Festival Specials");
+    setCtaLink(normalizedCampaignLink);
   }, [campaignId, mode]);
-  const renderPreview = (value: string) => value.replaceAll("{{customer_name}}", "Customer Name").replaceAll("{{campaign_name}}", chosenCampaign?.name || "Amma Home Foods").replaceAll("{{website_url}}", "https://www.ammahomepickles.in").replaceAll("{{order_count}}", "2");
+  const renderPreview = (value: string) => value.replaceAll("{{customer_name}}", selectedEligible[0]?.name || "Customer Name").replaceAll("{{campaign_name}}", chosenCampaign?.name || "Amma Home Foods").replaceAll("{{website_url}}", "https://www.ammahomepickles.in").replaceAll("{{order_count}}", "2");
+
+  const uploadMessageImage = async (file?: File) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) { setNotice("Choose an image file."); return; }
+    if (file.size > 8 * 1024 * 1024) { setNotice("Image must be 8 MB or smaller."); return; }
+    setUploadBusy(true); setNotice("Uploading message image...");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const token = localStorage.getItem("token");
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const csrf = sessionStorage.getItem("ahf:csrf");
+      if (csrf) headers["X-CSRF-Token"] = csrf;
+      const response = await fetch(`${API}/admin/campaigns/media`, { method: "POST", body: form, headers, credentials: "include" });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.detail || "Image upload failed.");
+      if (!data?.url) throw new Error("Upload completed but no image URL was returned.");
+      setImageUrl(data.url);
+      setNotice("Message image uploaded and added to the preview.");
+    } catch (e: any) { setNotice(e.message || "Could not upload image."); }
+    finally { setUploadBusy(false); }
+  };
 
   const submit = async () => {
     if (!selectedIds.length) { setNotice("Select at least one customer."); return; }
@@ -1463,6 +1502,9 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
           channel,
           subject,
           message,
+          image_url: imageUrl,
+          cta_text: ctaText,
+          cta_link: ctaLink,
           message_overrides: Object.fromEntries(Object.entries(messageOverrides).filter(([id]) => selectedIds.includes(id))),
           campaign_id: mode === "campaign" ? campaignId : null,
           scheduled_at: scheduleIso,
@@ -1532,6 +1574,22 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
           <label className="full"><span>Message content</span><textarea rows={6} maxLength={5000} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Write your personalised message..."/></label>
         </div>
         <div className="mk-token-help"><strong>Personalisation fields</strong><code>{"{{customer_name}}"}</code><code>{"{{campaign_name}}"}</code><code>{"{{order_count}}"}</code><code>{"{{website_url}}"}</code></div>
+
+        <div className="mk-message-media-editor">
+          <div className="mk-message-media-heading">
+            <div><span>CAMPAIGN CREATIVE</span><strong>Hero image & call to action</strong><small>Campaign image loads automatically. Upload a custom image to override it for this message.</small></div>
+            <label className="mk-secondary-btn mk-upload-message-image">
+              <Upload size={15}/>{uploadBusy ? "Uploading..." : imageUrl ? "Replace image" : "Upload image"}
+              <input type="file" accept="image/*" disabled={uploadBusy} onChange={(e) => { void uploadMessageImage(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }}/>
+            </label>
+          </div>
+          {imageUrl ? <div className="mk-message-image-current"><img src={imageUrl} alt="Selected campaign message image"/><div><strong>Image attached</strong><small>Cloud-hosted image · shared with selected channels</small><button type="button" className="mk-text-button" onClick={() => setImageUrl("")}>Remove image</button></div></div> : <div className="mk-message-image-empty"><ImageIcon size={22}/><span>No image selected</span><small>Upload an image or choose a campaign to use its hero creative.</small></div>}
+          <div className="mk-form-grid mk-cta-fields">
+            <label><span>CTA button label</span><input value={ctaText} maxLength={80} onChange={(e) => setCtaText(e.target.value)} placeholder="Shop Festival Specials"/></label>
+            <label><span>CTA destination URL</span><input value={ctaLink} maxLength={2048} onChange={(e) => setCtaLink(e.target.value)} placeholder="https://www.ammahomepickles.in"/></label>
+          </div>
+        </div>
+
         <div className="mk-individual-editor">
           <div><strong>Individual customer message</strong><small>Optionally replace the shared message for a particular selected customer.</small></div>
           <select value={editingCustomerId} onChange={(e) => setEditingCustomerId(e.target.value)}>
@@ -1544,7 +1602,42 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
           </>}
           <small>{Object.keys(messageOverrides).filter((id) => selectedIds.includes(id)).length} individual message overrides saved for this selection.</small>
         </div>
-        <div className="mk-message-preview"><span>LIVE PREVIEW · EXAMPLE RECIPIENT</span>{channel !== "whatsapp" && <strong>{subject}</strong>}<p>{renderPreview(message)}</p></div>
+
+        <div className="mk-message-preview mk-premium-message-preview">
+          <div className="mk-preview-head"><div><span>LIVE CREATIVE PREVIEW</span><strong>Review how your message appears</strong></div><div className="mk-preview-tabs"><button type="button" className={previewTab === "email" ? "active" : ""} onClick={() => setPreviewTab("email")}><Mail size={14}/> Email</button><button type="button" className={previewTab === "whatsapp" ? "active" : ""} onClick={() => setPreviewTab("whatsapp")}><MessageCircle size={14}/> WhatsApp</button></div></div>
+          {previewTab === "email" ? (
+            <div className="mk-email-preview-frame">
+              <div className="mk-email-preview-toolbar"><span/><span/><span/><small>EMAIL PREVIEW · DESKTOP</small></div>
+              <div className="mk-email-preview-subjectbar"><small>SUBJECT</small><strong>{subject || "A special update from Amma Home Foods"}</strong><span>From: Amma Home Foods Offers</span></div>
+              <div className="mk-email-preview-paper">
+                <header><strong>Amma Home Foods</strong><small>AUTHENTIC TASTE · PURE LOVE</small></header>
+                {imageUrl && <img className="mk-email-preview-hero" src={imageUrl} alt="Email campaign hero"/>}
+                <div className="mk-email-preview-content">
+                  {chosenCampaign && <small>DEAR {(selectedEligible[0]?.name || "CUSTOMER").toUpperCase()},</small>}
+                  {chosenCampaign?.hero_subtitle && <p className="mk-email-preview-subtitle">{chosenCampaign.hero_subtitle}</p>}
+                  <h3>{chosenCampaign?.hero_title || subject || "A special update from Amma Home Foods"}</h3>
+                  <p>{renderPreview(message)}</p>
+                  {ctaText && ctaLink && <a className="mk-email-preview-cta" href={ctaLink} target="_blank" rel="noreferrer">{ctaText} <span>→</span></a>}
+                  <p className="mk-email-preview-signoff">Thank you for being part of the Amma Home Foods family.<br/><strong>With love, Team Amma Home Foods</strong></p>
+                </div>
+                <footer>You are receiving this message because you opted in to marketing updates from Amma Home Foods.<br/>Unsubscribe and preference links are included in the delivered email.</footer>
+              </div>
+            </div>
+          ) : (
+            <div className="mk-whatsapp-preview-stage">
+              <div className="mk-whatsapp-preview-top"><div className="mk-whatsapp-avatar">A</div><div><strong>Amma Home Foods</strong><small>Business account</small></div></div>
+              <div className="mk-whatsapp-bubble">
+                {imageUrl && <img src={imageUrl} alt="WhatsApp campaign image"/>}
+                {mode === "campaign" && <strong className="mk-whatsapp-campaign-title">{chosenCampaign?.hero_title || subject}</strong>}
+                <p>{renderPreview(message)}</p>
+                {ctaLink && <a href={ctaLink} target="_blank" rel="noreferrer">{ctaText || "Shop Amma Home Foods"}<span>↗</span></a>}
+                <small>12:30 <span>✓✓</span></small>
+              </div>
+              <div className="mk-whatsapp-preview-note">Actual delivery uses your connected WhatsApp provider’s supported media format.</div>
+            </div>
+          )}
+        </div>
+
       </section>
 
       <section className="mk-panel">

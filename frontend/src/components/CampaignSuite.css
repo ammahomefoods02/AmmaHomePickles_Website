@@ -1730,3 +1730,369 @@ html.ahf-festival-live[data-ahf-festival="diwali"] body{background-image:radial-
   font-size: 11px;
   line-height: 1.6;
 }
+
+
+/* Premium custom-message creative editor and channel previews */
+.mk-message-media-editor {
+  margin-top: 20px;
+  padding: 20px;
+  border: 1px solid #e8e1d4;
+  border-radius: 16px;
+  background: linear-gradient(145deg, #fffdf8, #f8f4eb);
+}
+.mk-message-media-heading,
+.mk-message-image-current,
+.mk-preview-head,
+.mk-email-preview-paper header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.mk-message-media-heading > div,
+.mk-message-image-current > div,
+.mk-preview-head > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.mk-message-media-heading > div > span,
+.mk-preview-head > div:first-child > span {
+  color: #a27b3b;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.5px;
+}
+.mk-message-media-heading strong,
+.mk-preview-head > div:first-child > strong {
+  color: #243b2d;
+  font-size: 15px;
+}
+.mk-message-media-heading small,
+.mk-message-image-current small {
+  color: #7b8179;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.mk-upload-message-image {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mk-upload-message-image input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.mk-message-image-current {
+  justify-content: flex-start;
+  margin-top: 16px;
+  padding: 10px;
+  border-radius: 12px;
+  background: #fff;
+  border: 1px solid #eee5d7;
+}
+.mk-message-image-current img {
+  width: 112px;
+  height: 74px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+.mk-message-image-current > div { flex: 1; }
+.mk-message-image-current strong { color: #284c37; font-size: 13px; }
+.mk-text-button {
+  align-self: flex-start;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #a43b35;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mk-message-image-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  margin-top: 16px;
+  padding: 24px 14px;
+  border: 1px dashed #d8cdb9;
+  border-radius: 12px;
+  color: #8c7a5d;
+  text-align: center;
+}
+.mk-message-image-empty span { color: #445348; font-size: 13px; font-weight: 700; }
+.mk-message-image-empty small { color: #85877f; font-size: 12px; }
+.mk-cta-fields { margin-top: 16px; }
+.mk-premium-message-preview {
+  margin-top: 20px;
+  overflow: hidden;
+  border: 1px solid #e6e0d5;
+  border-radius: 16px;
+  background: #f8f6f1;
+}
+.mk-preview-head {
+  flex-wrap: wrap;
+  padding: 18px 20px;
+  border-bottom: 1px solid #e9e3d9;
+  background: #fffdf8;
+}
+.mk-preview-tabs {
+  display: flex;
+  gap: 5px;
+  padding: 4px;
+  border: 1px solid #e8e2d7;
+  border-radius: 10px;
+  background: #f5f1e9;
+}
+.mk-preview-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 11px;
+  border: 0;
+  border-radius: 7px;
+  color: #667066;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mk-preview-tabs button.active {
+  color: #245b3c;
+  background: #fff;
+  box-shadow: 0 1px 4px #1f2e1b14;
+}
+.mk-email-preview-frame { padding: 18px; }
+.mk-email-preview-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 11px 14px;
+  border: 1px solid #e3ddd2;
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  background: #fff;
+}
+.mk-email-preview-toolbar > span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d8d1c5;
+}
+.mk-email-preview-toolbar small {
+  margin-left: auto;
+  color: #999184;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+.mk-email-preview-paper {
+  max-width: 600px;
+  margin: 0 auto;
+  overflow: hidden;
+  border: 1px solid #e8dfd0;
+  border-radius: 0 0 14px 14px;
+  background: #fffdf7;
+  box-shadow: 0 12px 28px #473b2510;
+}
+.mk-email-preview-paper header {
+  flex-direction: column;
+  gap: 5px;
+  padding: 20px 16px 17px;
+  border-bottom: 1px solid #eee5d7;
+  text-align: center;
+}
+.mk-email-preview-paper header strong {
+  color: #225c3c;
+  font-family: Georgia, serif;
+  font-size: 23px;
+}
+.mk-email-preview-paper header small {
+  color: #a87a30;
+  font-size: 9px;
+  letter-spacing: 1.6px;
+}
+.mk-email-preview-hero {
+  display: block;
+  width: calc(100% - 32px);
+  max-height: 300px;
+  margin: 16px;
+  object-fit: cover;
+  border-radius: 12px;
+}
+.mk-email-preview-content { padding: 10px 20px 24px; }
+.mk-email-preview-content > small {
+  color: #9a793e;
+  font-size: 10px;
+  letter-spacing: 1px;
+}
+.mk-email-preview-content h3 {
+  margin: 10px 0 12px;
+  color: #a52a2a;
+  font-family: Georgia, serif;
+  font-size: 25px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.mk-email-preview-content > p {
+  color: #35453b;
+  font-size: 13px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mk-email-preview-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin: 14px 0 5px;
+  padding: 13px 20px;
+  border-radius: 8px;
+  color: #fffdf7 !important;
+  background: #225c3c;
+  font-size: 12px;
+  font-weight: 800;
+  text-decoration: none !important;
+}
+.mk-email-preview-signoff { margin-top: 22px !important; font-size: 12px !important; }
+.mk-email-preview-paper footer {
+  padding: 16px 18px;
+  color: #827b6e;
+  background: #f0e9dc;
+  font-size: 10px;
+  line-height: 1.7;
+  text-align: center;
+}
+.mk-whatsapp-preview-stage {
+  max-width: 440px;
+  margin: 18px auto;
+  overflow: hidden;
+  border: 1px solid #d6e1d5;
+  border-radius: 14px;
+  background: #e9e4d8;
+}
+.mk-whatsapp-preview-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 15px;
+  color: #fff;
+  background: #176b5b;
+}
+.mk-whatsapp-avatar {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: #176b5b;
+  background: #f5ead2;
+  font-weight: 800;
+}
+.mk-whatsapp-preview-top > div:last-child { display: flex; flex-direction: column; gap: 3px; }
+.mk-whatsapp-preview-top strong { font-size: 13px; }
+.mk-whatsapp-preview-top small { font-size: 10px; opacity: .8; }
+.mk-whatsapp-bubble {
+  max-width: calc(100% - 32px);
+  margin: 16px;
+  padding: 8px;
+  border-radius: 4px 13px 13px 13px;
+  background: #fff;
+  box-shadow: 0 1px 2px #00000012;
+}
+.mk-whatsapp-bubble img {
+  display: block;
+  width: 100%;
+  max-height: 230px;
+  object-fit: cover;
+  border-radius: 7px;
+}
+.mk-whatsapp-bubble p {
+  margin: 10px 5px;
+  color: #25352b;
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mk-whatsapp-bubble a {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 4px 3px;
+  padding: 10px 8px;
+  border-top: 1px solid #edf0eb;
+  color: #168c7b;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.mk-whatsapp-bubble > small {
+  display: block;
+  color: #849187;
+  font-size: 10px;
+  text-align: right;
+}
+.mk-whatsapp-bubble > small span { color: #36a8d4; }
+.mk-whatsapp-preview-note {
+  padding: 0 16px 15px;
+  color: #7b8179;
+  font-size: 10px;
+  line-height: 1.5;
+  text-align: center;
+}
+@media (max-width: 640px) {
+  .mk-message-media-editor { padding: 14px; }
+  .mk-message-media-heading { align-items: flex-start; flex-direction: column; }
+  .mk-preview-head { align-items: flex-start; flex-direction: column; padding: 14px; }
+  .mk-email-preview-frame { padding: 10px; }
+  .mk-email-preview-content { padding: 10px 14px 20px; }
+  .mk-email-preview-content h3 { font-size: 22px; }
+  .mk-message-image-current img { width: 82px; height: 62px; }
+}
+
+
+.mk-email-preview-subtitle {
+  margin: 7px 0 0 !important;
+  color: #667267 !important;
+  font-size: 12px !important;
+  line-height: 1.55 !important;
+}
+.mk-whatsapp-campaign-title {
+  display: block;
+  margin: 10px 5px 0;
+  color: #263b2d;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.mk-email-preview-subjectbar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px 16px;
+  border: 1px solid #e3ddd2;
+  background: #fff;
+}
+.mk-email-preview-subjectbar small {
+  color: #9a793e;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+.mk-email-preview-subjectbar strong {
+  color: #334237;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.mk-email-preview-subjectbar span {
+  color: #8a8e86;
+  font-size: 10px;
+}

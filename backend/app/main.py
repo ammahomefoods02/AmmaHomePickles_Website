@@ -1901,6 +1901,21 @@ def run_due_custom_marketing_messages():
             cursor = int(job.get("cursor", 0) or 0)
             batch_ids = recipient_ids[cursor:cursor + 25]
             overrides = job.get("message_overrides") if isinstance(job.get("message_overrides"), dict) else {}
+            message_image = job.get("image_url")
+            if message_image is None and campaign:
+                message_image = campaign.get("hero_image") or ""
+            if message_image:
+                image_parts = urlsplit(str(message_image).strip())
+                if image_parts.scheme != "https" or image_parts.hostname not in {"res.cloudinary.com", "cloudinary.com"} or image_parts.username or image_parts.password or image_parts.port:
+                    message_image = ""
+            cta_text = str(job.get("cta_text") or (campaign or {}).get("cta_text") or "Shop Amma Home Foods").strip()
+            cta_link = str(job.get("cta_link") or (campaign or {}).get("cta_link") or "https://www.ammahomepickles.in").strip()
+            if cta_link.startswith("/"):
+                cta_link = "https://www.ammahomepickles.in" + cta_link
+            cta_parts = urlsplit(cta_link)
+            if cta_parts.scheme != "https" or cta_parts.hostname not in {"ammahomepickles.in", "www.ammahomepickles.in", "wa.me", "www.whatsapp.com"} or cta_parts.username or cta_parts.password or cta_parts.port:
+                cta_text = "Shop Amma Home Foods"
+                cta_link = "https://www.ammahomepickles.in"
             for user_id in batch_ids:
                 try:
                     customer = db.users.find_one({"_id": user_id, "role": "customer"})
@@ -1922,19 +1937,41 @@ def run_due_custom_marketing_messages():
                     }
                     log_result = db.marketing_delivery_logs.insert_one(log)
                     try:
+                        rendered_subject = _render_custom_marketing_text(job.get("subject", "Amma Home Foods"), customer, campaign)
                         if channel == "email":
                             safe_body = html.escape(rendered).replace("\n", "<br>")
+                            safe_title = html.escape(str((campaign or {}).get("hero_title") or rendered_subject))
+                            safe_customer_name = html.escape(str(customer.get("name") or "Customer"))
+                            greeting_markup = f"<p style='font-size:14px;color:#35453b;margin:0 0 14px'>Dear {safe_customer_name},</p>" if campaign else ""
+                            safe_subtitle = html.escape(str((campaign or {}).get("hero_subtitle") or "Authentic homemade flavours, made for your celebrations."))
+                            safe_cta_text = html.escape(cta_text)
+                            safe_cta_link = html.escape(cta_link, quote=True)
+                            hero_markup = f"<tr><td style='padding:20px 20px 0'><img src='{html.escape(str(message_image), quote=True)}' alt='Amma Home Foods festive collection' width='560' style='display:block;width:100%;max-width:560px;height:auto;border-radius:14px;border:0'/></td></tr>" if message_image else ""
                             unsubscribe_token = marketing_unsubscribe_token_for(customer)
                             unsubscribe_base = os.getenv("MARKETING_UNSUBSCRIBE_BASE_URL", "https://api.ammahomepickles.in").strip().rstrip("/")
                             unsubscribe_parts = urlsplit(unsubscribe_base)
                             if (unsubscribe_parts.scheme.lower() != "https" or unsubscribe_parts.hostname != "api.ammahomepickles.in" or unsubscribe_parts.username or unsubscribe_parts.password or unsubscribe_parts.port not in (None, 443) or unsubscribe_parts.path or unsubscribe_parts.query or unsubscribe_parts.fragment):
                                 raise ValueError("MARKETING_UNSUBSCRIBE_BASE_URL must be https://api.ammahomepickles.in")
                             unsubscribe_url = html.escape(f"{unsubscribe_base}/api/auth/marketing-unsubscribe?token={unsubscribe_token}", quote=True)
-                            email_html = f"<div style='font-family:Arial,sans-serif;line-height:1.65;white-space:normal'>{safe_body}<p><a href='https://www.ammahomepickles.in'>Shop Amma Home Foods</a></p><small><a href='{unsubscribe_url}'>Unsubscribe from email and WhatsApp marketing</a></small></div>"
-                            subject = _render_custom_marketing_text(job.get("subject", "Amma Home Foods"), customer, campaign)
-                            ok = send_resend_email(contact, subject, email_html, purpose="marketing")
+                            email_html = f"""<!doctype html><html><body style="margin:0;padding:0;background:#f4f0e7;font-family:Arial,Helvetica,sans-serif;color:#26362d">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f4f0e7;padding:28px 10px"><tr><td align="center">
+<table role="presentation" width="600" cellspacing="0" cellpadding="0" style="width:100%;max-width:600px;background:#fffdf7;border:1px solid #e9e0cf;border-radius:18px;overflow:hidden">
+<tr><td align="center" style="padding:24px 20px 18px;border-bottom:1px solid #eee5d7"><div style="font-size:23px;font-weight:700;color:#225c3c;letter-spacing:.2px">Amma Home Foods</div><div style="margin-top:6px;font-size:10px;letter-spacing:2px;color:#a87a30">AUTHENTIC TASTE · PURE LOVE</div></td></tr>
+{hero_markup}
+<tr><td style="padding:24px 20px 28px"><div style="font-size:11px;letter-spacing:1.5px;color:#9a793e;text-transform:uppercase">{safe_subtitle}</div><h1 style="font-family:Georgia,serif;font-size:30px;line-height:1.2;color:#a52a2a;margin:10px 0 16px">{safe_title}</h1>{greeting_markup}<div style="font-size:15px;line-height:1.8;color:#35453b">{safe_body}</div>
+<div style="text-align:center;padding:24px 0 10px"><a href="{safe_cta_link}" style="display:inline-block;background:#225c3c;color:#fffdf7;text-decoration:none;font-weight:700;font-size:14px;padding:15px 26px;border-radius:8px">{safe_cta_text} &nbsp;→</a></div>
+<p style="font-size:13px;line-height:1.7;color:#526157;margin:20px 0 0">Thank you for being part of the Amma Home Foods family.<br/><strong>With love,<br/>Team Amma Home Foods</strong></p></td></tr>
+<tr><td align="center" style="padding:18px 20px;background:#f0e9dc;font-size:11px;line-height:1.7;color:#7d786d">You are receiving this festival email because you opted in to marketing updates from Amma Home Foods.<br/><a href="{unsubscribe_url}" style="color:#5d6e5f;text-decoration:underline">Unsubscribe from email and WhatsApp marketing</a></td></tr>
+</table></td></tr></table></body></html>"""
+                            ok = send_resend_email(contact, rendered_subject, email_html, purpose="marketing")
                         else:
-                            ok = send_evolution_text(contact, rendered + "\n\nAmma Home Foods | https://www.ammahomepickles.in\nUpdate your marketing preferences in your account to stop promotional messages.")
+                            whatsapp_text = rendered_subject[:160] + "\n\n" + rendered[:3200].rstrip() + "\n\n" + cta_text[:80] + ": " + cta_link[:300] + "\n\nAmma Home Foods | Update your marketing preferences in your account to stop promotional messages."
+                            if message_image:
+                                # WhatsApp image captions have a tighter limit than plain text; preserve CTA.
+                                whatsapp_caption = rendered_subject[:120] + "\n\n" + rendered[:500].rstrip() + "\n\n" + cta_text[:80] + ": " + cta_link[:220] + "\n\nAmma Home Foods"
+                                ok = send_evolution_image_url(contact, str(message_image), whatsapp_caption[:1024])
+                            else:
+                                ok = send_evolution_text(contact, whatsapp_text[:4096])
                         state = "sent" if ok else "failed"
                         db.marketing_delivery_logs.update_one({"_id": log_result.inserted_id}, {"$set": {"status": state, "updated_at": now(), "error": None if ok else "Provider did not accept the message."}})
                         if ok: sent += 1
@@ -8082,6 +8119,9 @@ class CustomMarketingMessageIn(BaseModel):
     channel: Literal["whatsapp", "email", "both"]
     subject: str = Field(default="Amma Home Foods update", max_length=180)
     message: str = Field(min_length=1, max_length=5000)
+    image_url: Optional[str] = Field(default=None, max_length=2048)
+    cta_text: str = Field(default="Shop Amma Home Foods", max_length=80)
+    cta_link: str = Field(default="https://www.ammahomepickles.in", max_length=2048)
     campaign_id: Optional[str] = None
     scheduled_at: Optional[str] = None
     message_overrides: dict[str, str] = Field(default_factory=dict)
@@ -8615,6 +8655,18 @@ def create_custom_marketing_message(x: CustomMarketingMessageIn, u=Depends(admin
     else:
         campaign_oid = None
         campaign = None
+    try:
+        if x.image_url:
+            image_parts = urlsplit(x.image_url.strip())
+            image_port = image_parts.port
+            if image_parts.scheme != "https" or image_parts.hostname not in {"res.cloudinary.com", "cloudinary.com"} or image_parts.username or image_parts.password or image_port:
+                raise HTTPException(400, "Message images must be secure Cloudinary URLs. Upload the image from this screen.")
+        cta_parts = urlsplit(x.cta_link.strip())
+        cta_port = cta_parts.port
+        if cta_parts.scheme != "https" or cta_parts.hostname not in {"ammahomepickles.in", "www.ammahomepickles.in", "wa.me", "www.whatsapp.com"} or cta_parts.username or cta_parts.password or cta_port:
+            raise HTTPException(400, "CTA destination must be a secure Amma Home Foods or WhatsApp link.")
+    except ValueError:
+        raise HTTPException(400, "Image or CTA URL is invalid.")
     eligible = list(db.users.find({"_id": {"$in": object_ids}, "role": "customer", "marketing_opt_in": True}, {"_id": 1, "email": 1, "phone": 1}))
     if not eligible:
         raise HTTPException(400, "None of the selected customers currently have marketing consent")
@@ -8642,6 +8694,8 @@ def create_custom_marketing_message(x: CustomMarketingMessageIn, u=Depends(admin
     job = {
         "channel": x.channel, "subject": x.subject.strip() or "Amma Home Foods update",
         "message": x.message.strip(), "message_overrides": x.message_overrides, "campaign_id": campaign_oid,
+        "image_url": x.image_url, "cta_text": x.cta_text.strip() or "Shop Amma Home Foods",
+        "cta_link": x.cta_link.strip(),
         "customer_ids": [c["_id"] for c in eligible], "recipient_count": len(eligible), "cursor": 0,
         "scheduled_at": scheduled_at, "status": "queued", "sent": 0, "failed": 0, "skipped": 0,
         "created_by": u["_id"], "created_at": now(), "updated_at": now(),
