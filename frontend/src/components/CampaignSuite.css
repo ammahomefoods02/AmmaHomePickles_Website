@@ -1506,3 +1506,227 @@ html.ahf-festival-live[data-ahf-festival="diwali"] body{background-image:radial-
 @media(max-width:640px){.mk-custom-summary{grid-template-columns:1fr 1fr}.mk-custom-summary>div:last-child{grid-column:1/-1}.mk-message-job{align-items:flex-start;flex-direction:column}.mk-message-job>div:last-child{justify-content:flex-start}}
 .mk-reschedule-inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:0 0 12px;border-bottom:1px solid #edf0e9}.mk-reschedule-inline input{padding:8px 10px;border:1px solid #d8ded8;border-radius:9px;background:#fff;color:#24372b;font:inherit}
 .mk-individual-editor{display:grid;gap:10px;margin-top:16px;padding:15px;border:1px solid #e3e9df;border-radius:13px;background:#fbfcf9}.mk-individual-editor>div:first-child{display:grid;gap:4px}.mk-individual-editor>div:first-child strong{font-size:13px;color:#294b35}.mk-individual-editor small{font-size:11px;color:#748078}.mk-individual-editor select,.mk-individual-editor textarea{width:100%;padding:10px 12px;border:1px solid #dfe5dc;border-radius:9px;background:#fff;color:#24372b;font:inherit}
+
+/* ============================================================
+   CAMPAIGN ARTWORK + PREMIUM FESTIVE SCROLL EXPERIENCE
+   ============================================================ */
+.mk-festival-hero.has-artwork {
+  min-height: clamp(620px, 58vw, 820px);
+  background-size: cover, cover, cover !important;
+  background-position: center, center, center 44% !important;
+  isolation: isolate;
+}
+.mk-festival-hero.has-artwork::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 78% 18%, rgba(255,222,151,.19), transparent 34%),
+    linear-gradient(180deg, rgba(4,18,12,.08), transparent 35%, rgba(4,18,12,.22));
+}
+.mk-festival-hero.has-artwork .mk-hero-inner {
+  grid-template-columns: minmax(0, 1fr);
+  padding-top: clamp(82px, 10vw, 140px);
+  padding-bottom: clamp(82px, 10vw, 140px);
+}
+.mk-festival-hero.has-artwork .mk-hero-copy {
+  max-width: min(760px, 72vw);
+  padding: clamp(22px, 3vw, 38px);
+  border: 1px solid rgba(255,255,255,.18);
+  border-radius: 28px;
+  background: linear-gradient(135deg, rgba(5,24,15,.52), rgba(5,24,15,.16));
+  box-shadow: 0 24px 90px rgba(0,0,0,.16), inset 0 1px rgba(255,255,255,.13);
+  backdrop-filter: blur(9px) saturate(1.12);
+}
+.mk-festival-hero.has-artwork .mk-hero-grid { opacity: .035; }
+.mk-festival-hero.has-artwork .mk-hero-orb { opacity: .36; }
+.mk-hero-offer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 100%;
+  margin: 18px 0 0;
+  padding: 10px 15px;
+  border: 1px solid rgba(255,226,157,.42);
+  border-radius: 999px;
+  background: linear-gradient(110deg, rgba(238,195,98,.22), rgba(255,255,255,.08));
+  color: #ffe5a7;
+  box-shadow: 0 0 26px rgba(230,180,73,.13), inset 0 1px rgba(255,255,255,.14);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .045em;
+  backdrop-filter: blur(12px);
+}
+.mk-hero-offer-pill span { overflow-wrap: anywhere; }
+.mk-festival-hero.has-artwork .mk-hero-copy h1 {
+  max-width: 760px;
+  text-wrap: balance;
+  text-shadow: 0 5px 34px rgba(0,0,0,.52), 0 1px 2px rgba(0,0,0,.5);
+}
+.mk-festival-hero.has-artwork .mk-hero-copy > p {
+  text-shadow: 0 2px 14px rgba(0,0,0,.48);
+}
+.mk-festival-hero.has-artwork .mk-countdown-card {
+  border-color: rgba(255,232,176,.5);
+  background: rgba(7,22,14,.58);
+  box-shadow: 0 18px 55px rgba(0,0,0,.2), inset 0 1px rgba(255,255,255,.16);
+}
+
+.mk-offer-ribbon {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(18px, 3vw, 38px);
+  overflow: hidden;
+  padding: clamp(30px, 5vw, 64px) clamp(22px, 7vw, 110px);
+  color: #fff7e4;
+  background:
+    radial-gradient(ellipse at 82% 0%, rgba(235,197,112,.23), transparent 34%),
+    linear-gradient(112deg, #102f20, #1c4931 58%, #102f20);
+}
+.mk-offer-ribbon::before,
+.mk-offer-ribbon::after {
+  content: "✦";
+  position: absolute;
+  z-index: -1;
+  color: rgba(245,213,140,.18);
+  font-size: clamp(90px, 17vw, 230px);
+  line-height: 1;
+  pointer-events: none;
+}
+.mk-offer-ribbon::before { top: -42%; right: 7%; transform: rotate(14deg); }
+.mk-offer-ribbon::after { bottom: -68%; left: 28%; font-size: clamp(70px, 12vw, 160px); }
+.mk-offer-ribbon-glow {
+  position: absolute;
+  z-index: -1;
+  width: 360px;
+  height: 360px;
+  right: 18%;
+  top: 50%;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  background: rgba(222,176,81,.17);
+  filter: blur(70px);
+  pointer-events: none;
+}
+.mk-offer-ribbon-mark {
+  width: 62px;
+  height: 62px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(245,220,158,.48);
+  border-radius: 50%;
+  color: #f4d58c;
+  background: rgba(255,255,255,.07);
+  box-shadow: 0 0 35px rgba(232,190,95,.16), inset 0 0 0 7px rgba(255,255,255,.035);
+}
+.mk-offer-ribbon-copy { min-width: 0; }
+.mk-offer-ribbon-copy > span {
+  color: #e5c77f;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: .2em;
+}
+.mk-offer-ribbon-copy h2 {
+  margin: 9px 0 8px;
+  color: #fff7e4;
+  font-family: "Playfair Display", Georgia, serif;
+  font-size: clamp(26px, 3.6vw, 44px);
+  line-height: 1.08;
+  text-wrap: balance;
+}
+.mk-offer-ribbon-copy p { margin: 0; color: rgba(255,247,228,.72); font-size: 12px; line-height: 1.7; }
+.mk-offer-ribbon-cta {
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 19px;
+  border: 1px solid rgba(255,255,255,.25);
+  border-radius: 999px;
+  color: #203322;
+  background: linear-gradient(135deg, #f5dda0, #c89f49);
+  box-shadow: 0 12px 32px rgba(0,0,0,.18), inset 0 1px rgba(255,255,255,.7);
+  font-size: 11px;
+  font-weight: 900;
+  white-space: nowrap;
+  transition: transform .2s ease, box-shadow .2s ease;
+}
+.mk-offer-ribbon-cta:hover { transform: translateY(-2px); box-shadow: 0 16px 38px rgba(0,0,0,.25); }
+.mk-offer-ribbon.theme-christmas {
+  background:
+    radial-gradient(ellipse at 82% 0%, rgba(238,209,151,.2), transparent 34%),
+    linear-gradient(112deg, #102d25, #174d3a 55%, #351b25);
+}
+.mk-offer-ribbon.theme-diwali {
+  background:
+    radial-gradient(ellipse at 82% 0%, rgba(249,181,67,.25), transparent 34%),
+    linear-gradient(112deg, #21183c, #4a2b56 55%, #25152d);
+}
+.mk-offer-ribbon.theme-bathukamma { background: linear-gradient(112deg, #3b1f38, #784b6a 55%, #321b34); }
+.mk-offer-ribbon.theme-dasara { background: linear-gradient(112deg, #3a1b16, #7a3b2a 55%, #311713); }
+.mk-offer-ribbon.theme-ganesh { background: linear-gradient(112deg, #3d2a14, #765021 55%, #32200f); }
+.mk-offer-ribbon.theme-kartika { background: linear-gradient(112deg, #102a20, #24513a 55%, #11261e); }
+
+/* Christmas receives subtle snow/star glints instead of diya decorations. */
+.ahf-global-festive-layer.theme-christmas .ahf-festive-diya { display: none; }
+.ahf-christmas-flake {
+  position: absolute;
+  color: rgba(255,239,199,.75);
+  text-shadow: 0 0 18px rgba(244,207,126,.9), 0 0 36px rgba(255,255,255,.3);
+  animation: ahfChristmasDrift 13s ease-in-out infinite;
+}
+.ahf-christmas-flake.flake-a { top: 15%; left: 8%; font-size: 21px; animation-delay: -3s; }
+.ahf-christmas-flake.flake-b { top: 37%; right: 7%; font-size: 28px; animation-delay: -8s; }
+.ahf-christmas-flake.flake-c { bottom: 20%; left: 16%; font-size: 17px; animation-delay: -5s; }
+.ahf-christmas-flake.flake-d { bottom: 12%; right: 18%; font-size: 14px; animation-delay: -10s; }
+@keyframes ahfChristmasDrift {
+  0%, 100% { transform: translate3d(0,0,0) rotate(0); opacity: .18; }
+  50% { transform: translate3d(8px,-18px,0) rotate(35deg); opacity: .78; }
+}
+
+.mk-campaign-image-preview img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 320px;
+  object-fit: cover;
+  border: 1px solid #e4e7df;
+  border-radius: 14px;
+  background: #f2f3ee;
+}
+.mk-campaign-image-preview small { display: block; margin-top: 8px; line-height: 1.55; }
+
+@media (max-width: 850px) {
+  .mk-festival-hero.has-artwork { min-height: 620px; background-position: center, center, 58% center !important; }
+  .mk-festival-hero.has-artwork .mk-hero-inner { padding: 78px 24px 70px; }
+  .mk-festival-hero.has-artwork .mk-hero-copy { max-width: min(720px, 92vw); }
+  .mk-offer-ribbon { grid-template-columns: auto minmax(0,1fr); }
+  .mk-offer-ribbon-cta { grid-column: 2; justify-self: start; }
+}
+@media (max-width: 600px) {
+  .mk-festival-hero.has-artwork { min-height: 640px; background-position: center, center, 62% center !important; }
+  .mk-festival-hero.has-artwork .mk-hero-inner { padding: 54px 12px 56px; }
+  .mk-festival-hero.has-artwork .mk-hero-copy { max-width: 100%; padding: 22px 17px; border-radius: 22px; background: linear-gradient(135deg, rgba(5,24,15,.72), rgba(5,24,15,.42)); }
+  .mk-hero-offer-pill { align-items: flex-start; border-radius: 16px; font-size: 10px; line-height: 1.45; }
+  .mk-offer-ribbon { grid-template-columns: 1fr; gap: 15px; padding: 32px 20px; }
+  .mk-offer-ribbon-mark { width: 48px; height: 48px; }
+  .mk-offer-ribbon-cta { grid-column: auto; justify-self: stretch; white-space: normal; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ahf-christmas-flake { animation: none !important; }
+}
+.mk-campaign-offer-note {
+  padding: 11px 13px;
+  border: 1px solid #e8e4d5;
+  border-radius: 10px;
+  background: #faf8f0;
+  color: #77745f;
+  font-size: 11px;
+  line-height: 1.6;
+}

@@ -8039,6 +8039,8 @@ class CampaignIn(BaseModel):
     featured_category:str=""
     show_countdown:bool=True
     show_announcement:bool=True
+    show_offer:bool=True
+    show_festive_effects:bool=True
     theme:str="festival"
     sections:list[str]=["announcement","hero","countdown","offer","products","contact"]
 

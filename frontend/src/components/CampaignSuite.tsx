@@ -180,14 +180,26 @@ export function GlobalFestiveEffects() {
     return () => { root.classList.remove("ahf-festival-live"); delete root.dataset.ahfFestival; };
   }, [live, campaign?._id, campaign?.theme, campaign?.event_slug, campaign?.event]);
   if (!live) return null;
-  return <div className="ahf-global-festive-layer" aria-hidden="true">
+  const theme = festivalTheme(campaign);
+  return <div className={`ahf-global-festive-layer theme-${theme}`} aria-hidden="true">
     <span className="ahf-festive-glow ahf-glow-a" />
     <span className="ahf-festive-glow ahf-glow-b" />
     <span className="ahf-festive-spark ahf-spark-a">✦</span>
     <span className="ahf-festive-spark ahf-spark-b">✧</span>
     <span className="ahf-festive-spark ahf-spark-c">✦</span>
-    <span className="ahf-festive-diya ahf-diya-left">🪔</span>
-    <span className="ahf-festive-diya ahf-diya-right">🪔</span>
+    {theme === "christmas" ? (
+      <>
+        <span className="ahf-christmas-flake flake-a">❄</span>
+        <span className="ahf-christmas-flake flake-b">✧</span>
+        <span className="ahf-christmas-flake flake-c">❄</span>
+        <span className="ahf-christmas-flake flake-d">✦</span>
+      </>
+    ) : (
+      <>
+        <span className="ahf-festive-diya ahf-diya-left">🪔</span>
+        <span className="ahf-festive-diya ahf-diya-right">🪔</span>
+      </>
+    )}
   </div>;
 }
 
@@ -305,131 +317,23 @@ export function CampaignExperience({
     return { price: sale, regular: live ? regular : sale, saved: live ? regular - sale : 0, percent: live && regular ? Math.round((regular-sale)*100/regular) : 0, live };
   };
 
-  return (
-    <section className={`premium-campaign premium-campaign-v2 campaign-${theme}`}>
-      {campaign.show_announcement !== false && (
-        <div className="mk-public-marquee">
-          <div className="mk-marquee-track">
-            <span>✦ {campaign.announcement || `${eventName} Specials are now live`}</span>
-            <b>•</b>
-            <span>{campaign.offer_text || "Authentic homemade favourites for your celebration"}</span>
-            <b>•</b>
-            <span>Free assistance on WhatsApp · +91 90104 20155</span>
-            <b>•</b>
-            <span>Shop Festival Collection</span>
-            <b>•</b>
+  const offerSection = campaign.show_offer !== false && campaign.offer_text ? (
+    <section className={`mk-offer-ribbon theme-${theme}`}>
+          <div className="mk-offer-ribbon-glow" aria-hidden="true" />
+          <div className="mk-offer-ribbon-mark"><Sparkles size={22} /></div>
+          <div className="mk-offer-ribbon-copy">
+            <span>THE {eventName.toUpperCase()} EDITION</span>
+            <h2>{campaign.offer_text}</h2>
+            <p>Thoughtfully prepared festive favourites from our kitchen to your table.</p>
           </div>
-        </div>
-      )}
+          <Link to={campaign.cta_link || categoryLink} className="mk-offer-ribbon-cta" onClick={() => track("cta_click")}>
+            {campaign.cta_text || "Explore the collection"} <ChevronRight size={17} />
+          </Link>
+        </section>
+  ) : null;
 
-      <section
-        className="mk-festival-hero"
-        style={
-          campaign.hero_image
-            ? {
-                backgroundImage: `linear-gradient(90deg, rgba(5,25,16,.97) 0%, rgba(5,25,16,.84) 38%, rgba(5,25,16,.34) 75%, rgba(5,25,16,.18) 100%), url("${campaign.hero_image}")`,
-              }
-            : undefined
-        }
-      >
-        <div className="mk-hero-orb orb-one" />
-        <div className="mk-hero-orb orb-two" />
-        <div className="mk-hero-grid" />
-
-        <div className="mk-hero-inner">
-          <motion.div
-            className="mk-hero-copy"
-            initial={{ opacity: 0, y: 18 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6 }}
-          >
-            <span className="mk-public-kicker">✦ SHUBH {eventName.toUpperCase()} ✦</span>
-            <h1>{campaign.hero_title || `${eventName} Specials`}</h1>
-            <p>
-              {campaign.hero_subtitle ||
-                "Bring home authentic homemade flavours, crafted with care for every family celebration."}
-            </p>
-
-            <div className="mk-hero-proof">
-              <span><i>✓</i> Homemade</span>
-              <span><i>✓</i> Freshly packed</span>
-              <span><i>✓</i> Premium ingredients</span>
-            </div>
-
-            <div className="mk-hero-actions">
-              <Link
-                to={categoryLink}
-                className="mk-btn mk-btn-gold"
-                onClick={() => track("cta_click")}
-              >
-                Shop Festival Specials <ChevronRight size={17} />
-              </Link>
-              <a
-                href={whatsappUrl(orderMessage)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mk-btn mk-btn-glass"
-                onClick={() => track("contact_click")}
-              >
-                Order on WhatsApp <Send size={16} />
-              </a>
-            </div>
-
-            {campaign.show_countdown !== false && remaining && (
-              <div className="mk-countdown-card">
-                <div>
-                  <Clock3 size={16} />
-                  <span>{countdownLabel}</span>
-                </div>
-                <strong>{remaining}</strong>
-                <small>Days&nbsp;&nbsp; Hours&nbsp;&nbsp; Minutes&nbsp;&nbsp; Seconds</small>
-              </div>
-            )}
-          </motion.div>
-
-          <motion.div
-            className="mk-hero-offer"
-            initial={{ opacity: 0, scale: 0.94, rotate: 1 }}
-            animate={{ opacity: 1, scale: 1, rotate: 1 }}
-            transition={{ duration: 0.7, delay: 0.1 }}
-          >
-            <div className="mk-offer-top">
-              <span>FESTIVE COLLECTION</span>
-              <b>LIMITED-TIME OFFERS</b>
-            </div>
-            <div className="mk-offer-seal">✦</div>
-            <small>CELEBRATE • SHARE • ENJOY</small>
-            <h3>{campaign.offer_text || "Authentic taste for every celebration"}</h3>
-            <p>Traditional recipes · Carefully prepared · Packed with care</p>
-            <a
-              href={whatsappUrl(orderMessage)}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => track("contact_click")}
-              className="mk-offer-link"
-            >
-              Order your celebration pack <ChevronRight size={15} />
-            </a>
-          </motion.div>
-        </div>
-      </section>
-
-      <section className="mk-trust-row">
-        {[
-          ["🌾", "Traditional recipes", "Authentic homemade flavour"],
-          ["🥣", "Small-batch preparation", "Made with care"],
-          ["📦", "Hygienic packing", "Packed fresh for orders"],
-          ["💬", "Easy WhatsApp ordering", "+91 90104 20155"],
-        ].map(([icon, title, sub]) => (
-          <div key={title}>
-            <span>{icon}</span>
-            <div><strong>{title}</strong><small>{sub}</small></div>
-          </div>
-        ))}
-      </section>
-
-      {products.length > 0 && (
-        <section className="mk-products">
+  const productsSection = products.length > 0 ? (
+    <section className="mk-products">
           <SectionTitle
             eyebrow={`✦ ${eventName.toUpperCase()} COLLECTION`}
             title={campaign.featured_category === "Pindi Vantalu" ? "Festival Favourites" : `${eventName} Collection`}
@@ -492,9 +396,10 @@ export function CampaignExperience({
             })}
           </div>
         </section>
-      )}
+  ) : null;
 
-      <section className="mk-campaign-contact">
+  const contactSection = (
+    <section className="mk-campaign-contact">
         <div className="mk-contact-inner">
           <div>
             <span>NEED HELP WITH YOUR ORDER?</span>
@@ -515,6 +420,118 @@ export function CampaignExperience({
           </div>
         </div>
       </section>
+  );
+
+  const sectionOrder = Array.isArray(campaign.sections) ? campaign.sections : ["offer", "products", "contact"];
+  const visibleSections: string[] = Array.from(new Set((sectionOrder as unknown[]).filter((key): key is string => typeof key === "string" && ["offer", "products", "contact"].includes(key))));
+
+  return (
+    <section className={`premium-campaign premium-campaign-v2 campaign-${theme}`}>
+      {campaign.show_announcement !== false && (
+        <div className="mk-public-marquee">
+          <div className="mk-marquee-track">
+            <span>✦ {campaign.announcement || `${eventName} Specials are now live`}</span>
+            <b>•</b>
+            <span>{campaign.show_offer !== false ? (campaign.offer_text || "Authentic homemade favourites for your celebration") : (campaign.announcement || `${eventName} Specials`)}</span>
+            <b>•</b>
+            <span>Free assistance on WhatsApp · +91 90104 20155</span>
+            <b>•</b>
+            <span>Shop Festival Collection</span>
+            <b>•</b>
+          </div>
+        </div>
+      )}
+
+      <section
+        className={`mk-festival-hero ${campaign.hero_image ? "has-artwork" : ""}`}
+        style={
+          campaign.hero_image
+            ? {
+                backgroundImage: `linear-gradient(90deg, rgba(5,20,13,.78) 0%, rgba(5,20,13,.52) 42%, rgba(5,20,13,.10) 78%), linear-gradient(0deg, rgba(5,20,13,.30), transparent 55%), url(${JSON.stringify(campaign.hero_image)})`,
+              }
+            : undefined
+        }
+      >
+        <div className="mk-hero-orb orb-one" />
+        <div className="mk-hero-orb orb-two" />
+        <div className="mk-hero-grid" />
+
+        <div className="mk-hero-inner">
+          <motion.div
+            className="mk-hero-copy"
+            initial={{ opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.6 }}
+          >
+            <span className="mk-public-kicker">✦ {campaign.eyebrow || `SHUBH ${eventName.toUpperCase()}`} ✦</span>
+            {campaign.show_offer !== false && campaign.offer_text && (
+              <div className="mk-hero-offer-pill"><Sparkles size={14} /> <span>{campaign.offer_text}</span></div>
+            )}
+            <h1>{campaign.hero_title || `${eventName} Specials`}</h1>
+            <p>
+              {campaign.hero_subtitle ||
+                "Bring home authentic homemade flavours, crafted with care for every family celebration."}
+            </p>
+
+            <div className="mk-hero-proof">
+              <span><i>✓</i> Homemade</span>
+              <span><i>✓</i> Freshly packed</span>
+              <span><i>✓</i> Premium ingredients</span>
+            </div>
+
+            <div className="mk-hero-actions">
+              <Link
+                to={campaign.cta_link || categoryLink}
+                className="mk-btn mk-btn-gold"
+                onClick={() => track("cta_click")}
+              >
+                {campaign.cta_text || "Shop Festival Specials"} <ChevronRight size={17} />
+              </Link>
+              <a
+                href={whatsappUrl(orderMessage)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mk-btn mk-btn-glass"
+                onClick={() => track("contact_click")}
+              >
+                Order on WhatsApp <Send size={16} />
+              </a>
+            </div>
+
+            {campaign.show_countdown !== false && remaining && (
+              <div className="mk-countdown-card">
+                <div>
+                  <Clock3 size={16} />
+                  <span>{countdownLabel}</span>
+                </div>
+                <strong>{remaining}</strong>
+                <small>Days&nbsp;&nbsp; Hours&nbsp;&nbsp; Minutes&nbsp;&nbsp; Seconds</small>
+              </div>
+            )}
+          </motion.div>
+
+        </div>
+      </section>
+
+      <section className="mk-trust-row">
+        {[
+          ["🌾", "Traditional recipes", "Authentic homemade flavour"],
+          ["🥣", "Small-batch preparation", "Made with care"],
+          ["📦", "Hygienic packing", "Packed fresh for orders"],
+          ["💬", "Easy WhatsApp ordering", "+91 90104 20155"],
+        ].map(([icon, title, sub]) => (
+          <div key={title}>
+            <span>{icon}</span>
+            <div><strong>{title}</strong><small>{sub}</small></div>
+          </div>
+        ))}
+      </section>
+
+      {visibleSections.map((key) => (
+        <React.Fragment key={key}>
+          {key === "offer" ? offerSection : key === "products" ? productsSection : key === "contact" ? contactSection : null}
+        </React.Fragment>
+      ))}
 
       <section className="mk-campaign-footer">
         <div className="mk-footer-brand">
@@ -603,8 +620,9 @@ export function CampaignStudio() {
       show_countdown: true,
       show_announcement: true,
       show_festive_effects: true,
+      show_offer: true,
       featured_category: "Pindi Vantalu",
-      sections: ["announcement", "hero", "countdown", "offer", "products", "contact"],
+      sections: ["offer", "products", "contact"],
     });
     setTab("editor");
   };
@@ -1089,7 +1107,7 @@ function AIStudio({ ai, setAi, result, busy, onGenerate, onImage, onUse }: any) 
 
 function CampaignEditor({ value, setValue, save, busy, onBack }: any) {
   const [drag, setDrag] = useState<number | null>(null);
-  const sections = value.sections || [];
+  const sections = (value.sections || ["offer", "products", "contact"]).filter((s: string) => ["offer", "products", "contact"].includes(s));
 
   const move = (from: number, to: number) => {
     const a = [...sections];
@@ -1142,17 +1160,19 @@ function CampaignEditor({ value, setValue, save, busy, onBack }: any) {
             {field("eyebrow", "Eyebrow", "text", "SHUBH DEEPAVALI")}
             {field("hero_title", "Hero title", "text", "Celebrate with Amma Home Foods")}
             <label className="full"><span>Hero subtitle</span><textarea rows={3} value={value.hero_subtitle ?? ""} onChange={(e) => setValue({ ...value, hero_subtitle: e.target.value })} /></label>
-            {field("offer_text", "Offer / promotion", "text", "10% OFF festival favourites")}
+            {field("offer_text", "Offer / promotion", "text", "Festive favourites for a limited time")}
+            <label className="mk-toggle-field"><span>Campaign offer section</span><span className="mk-toggle-line"><input type="checkbox" checked={value.show_offer !== false} onChange={(e) => setValue({ ...value, show_offer: e.target.checked })} /> Show offer ribbon on the campaign page</span></label>
+            <div className="mk-campaign-offer-note full">Offer headline is promotional display text only. Set actual discounts in the Offers workspace or product offer pricing; checkout applies server-validated discounts.</div>
             <label className="full"><span>Scrolling announcement</span><input value={value.announcement ?? ""} onChange={(e) => setValue({ ...value, announcement: e.target.value })} /></label>
-            {field("hero_image", "Cloudinary hero image URL")}
-            {value.hero_image && <div className="mk-campaign-image-preview full"><img src={value.hero_image} alt="Campaign hero preview" style={{display:"block",width:"100%",maxHeight:260,objectFit:"cover",borderRadius:12,border:"1px solid #e4e7df"}} /><small>Preview of the image used by this campaign. Upload from Media first, then paste its Cloudinary URL here.</small></div>}
+            {field("hero_image", "Cloudinary campaign artwork URL", "url", "https://res.cloudinary.com/.../image/upload/...")}
+            {value.hero_image && <div className="mk-campaign-image-preview full"><img src={value.hero_image} alt="Campaign hero preview" /><small>This artwork fills the campaign hero. Use a high-resolution landscape image (ideally 16:9) with the main subject toward the right and open space on the left for campaign text. Upload in Media, then paste its secure Cloudinary URL here.</small></div>}
             {field("cta_text", "Shop CTA label", "text", "Shop Festival Specials")}
             {field("cta_link", "Shop CTA link", "text", "/pindi-vantalu")}
           </div>
         </section>
 
         <section className="mk-panel full">
-          <div className="mk-panel-head"><div><span>03 · HOMEPAGE EXPERIENCE</span><h3>Section order</h3></div><small>Drag or use arrows to reorder</small></div>
+          <div className="mk-panel-head"><div><span>03 · CAMPAIGN PAGE LAYOUT</span><h3>Scroll section sequence</h3></div><small>Reorder the offer, product collection and contact sections customers see below the hero</small></div>
           <div className="mk-section-list">
             {sections.map((s: string, i: number) => (
               <div
