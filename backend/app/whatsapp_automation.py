@@ -975,6 +975,23 @@ def install_whatsapp_automation(
             raise HTTPException(401, "Invalid webhook token.")
         try:
             payload = await request.json()
+            def safe_shape(value, depth=0):
+                if depth >= 6:
+                    return type(value).__name__
+                if isinstance(value, dict):
+                    return {
+                        str(k): safe_shape(v, depth + 1)
+                        for k, v in list(value.items())[:40]
+                    }
+                if isinstance(value, list):
+                    return [safe_shape(value[0], depth + 1)] if value else []
+                return type(value).__name__
+
+            print(
+                "EVOLUTION_GO_WEBHOOK_SHAPE",
+                "event=", payload.get("event") or payload.get("type"),
+                "shape=", safe_shape(payload)
+            )
         except Exception:
             raise HTTPException(400, "Invalid webhook JSON.")
         parsed = parse_incoming(payload if isinstance(payload, dict) else {})
