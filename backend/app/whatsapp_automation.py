@@ -758,8 +758,12 @@ def install_whatsapp_automation(
                 raise HTTPException(502, f"Evolution Go status returned HTTP {response.status_code}.")
             body = response.json() if response.content else {}
             data = body.get("data") if isinstance(body, dict) else {}
-            status = str((data or {}).get("status") or body.get("status") or "unknown")
-            return {"ok": True, "connected": status.lower() in {"open", "connected", "ready"}, "status": status}
+            raw_status = str((data or {}).get("status") or body.get("status") or "").strip().lower()
+            connected_value = (data or {}).get("connected", (data or {}).get("Connected", False))
+            logged_in_value = (data or {}).get("loggedIn", (data or {}).get("logged_in", (data or {}).get("LoggedIn", False)))
+            connected = raw_status in {"open", "connected", "ready"} or (connected_value is True and logged_in_value is True)
+            status = "connected" if connected else (raw_status or "unknown")
+            return {"ok": True, "connected": connected, "status": status}
         except requests.RequestException:
             raise HTTPException(502, "Could not reach Evolution Go. Check the backend URL and service health.")
 
