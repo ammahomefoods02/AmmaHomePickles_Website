@@ -1328,6 +1328,18 @@ def send_order_confirmation_whatsapp(order) -> bool:
         }},
     )
     order["whatsapp_confirmation_sent"] = True
+    try:
+        db.whatsapp_messages.update_one(
+            {"order_id": order_id, "source": "order_confirmation"},
+            {"$set": {
+                "order_id": order_id, "phone": phone, "direction": "outbound",
+                "message": whatsapp_order_confirmation_caption(order),
+                "sent": True, "source": "order_confirmation", "created_at": now(),
+            }},
+            upsert=True,
+        )
+    except Exception as log_error:
+        print("WHATSAPP ORDER LOG ERROR:", type(log_error).__name__)
     return True
 
 
@@ -1507,6 +1519,19 @@ def send_order_status_whatsapp(order, status: str) -> bool:
                 }
             },
         )
+        try:
+            db.whatsapp_messages.update_one(
+                {"order_id": order["_id"], "source": "order_status", "status": clean_status},
+                {"$set": {
+                    "order_id": order["_id"], "phone": phone, "direction": "outbound",
+                    "message": whatsapp_status_caption(order, clean_status),
+                    "sent": True, "source": "order_status", "status": clean_status,
+                    "created_at": now(),
+                }},
+                upsert=True,
+            )
+        except Exception as log_error:
+            print("WHATSAPP STATUS LOG ERROR:", type(log_error).__name__)
     return sent
 
 def get_resend_sender(purpose: str = "accounts") -> str:
@@ -2507,7 +2532,10 @@ def _process_notification_job(job: dict) -> bool:
         if typ == "admin_order_alert":
             return send_admin_order_alert_html(order)
         email_ok = True
-        if not order.get("confirmation_email_sent"):
+        if not order.get("email"):
+            # WhatsApp guest orders may intentionally omit email; do not retry an absent channel.
+            email_ok = True
+        elif not order.get("confirmation_email_sent"):
             result = send_email(order, payload.get("email_kind", "order_confirmation"))
             email_ok = bool(result.get("sent"))
             if not email_ok:
@@ -2519,6 +2547,9 @@ def _process_notification_job(job: dict) -> bool:
         whatsapp_ok = send_order_confirmation_whatsapp(order)
 
         sms_ok = order.get("order_confirmation_sms_sent") is True
+        if not sms_ok and not os.getenv("TEXTBEE_API_KEY", "").strip():
+            # SMS is optional; WhatsApp and email remain the primary order channels.
+            sms_ok = True
         if not sms_ok:
             sms_ok = send_order_sms(order, str(order.get("status") or "confirmed"))
             if sms_ok:
@@ -2531,6 +2562,14 @@ def _process_notification_job(job: dict) -> bool:
                 )
 
         return email_ok and whatsapp_ok and sms_ok
+    if typ in {"whatsapp_inbound", "event_admin_alert"}:
+        handler = WHATSAPP_AUTOMATION_HANDLERS.get(
+            "process_whatsapp_inbound_job" if typ == "whatsapp_inbound" else "process_event_admin_alert_job"
+        )
+        if not callable(handler):
+            print("NOTIFICATION JOB FAILED: automation handler unavailable", repr(typ))
+            return False
+        return bool(handler(payload))
     if typ == "security_alert":
         event = payload.get("event") or {}
         body = "\n".join([
@@ -6362,7 +6401,8 @@ def admin_status(oid:str,x:StatusIn,u=Depends(admin_user)):
         }
     )
     o=db.orders.find_one({"_id":o["_id"]})
-    send_email(o, f"order_{x.status}")
+    if o.get("email"):
+        send_email(o, f"order_{x.status}")
     send_order_status_whatsapp(o, x.status)
     send_order_sms(o, x.status)
     return clean_doc(o)
@@ -6415,7 +6455,8 @@ def cod_collected(oid: str, u=Depends(admin_user)):
 
     o = db.orders.find_one({"_id": o["_id"]})
 
-    send_email(o, "payment_confirmation")
+    if o.get("email"):
+        send_email(o, "payment_confirmation")
 
     # COD collection is a meaningful customer-facing order update.
     try:
@@ -8026,6 +8067,14 @@ def startup():
     db.orders.create_index([("awb",ASCENDING)])
     db.notification_jobs.create_index([("status",ASCENDING),("next_attempt_at",ASCENDING)])
     db.notification_jobs.create_index([("dedupe_key",ASCENDING)], unique=True, sparse=True)
+    db.whatsapp_inbound_messages.create_index([("message_id", ASCENDING)], unique=True, sparse=True)
+    db.whatsapp_inbound_messages.create_index([("status", ASCENDING), ("received_at", DESCENDING)])
+    db.whatsapp_messages.create_index([("phone", ASCENDING), ("created_at", DESCENDING)])
+    db.whatsapp_messages.create_index([("provider_message_id", ASCENDING)], unique=True, sparse=True)
+    db.whatsapp_sessions.create_index([("phone", ASCENDING)], unique=True)
+    db.event_orders.create_index([("event_number", ASCENDING)], unique=True, sparse=True)
+    db.event_orders.create_index([("status", ASCENDING), ("event_date", ASCENDING)])
+    db.orders.create_index([("whatsapp_checkout_id", ASCENDING)], unique=True, sparse=True)
     db.security_events.create_index([("created_at",DESCENDING)])
     db.security_alert_dedup.create_index([("sent_at",DESCENDING)])
     db.rate_limits.create_index([("reset_at",ASCENDING)], expireAfterSeconds=3600)
@@ -8832,3 +8881,28 @@ def push_unsubscribe(subscription: dict):
         "ok": True,
         "removed": result.deleted_count > 0
     }
+
+
+# ---------- WHATSAPP ORDERING + EVENT ORDER MANAGER ----------
+WHATSAPP_AUTOMATION_HANDLERS = {}
+try:
+    try:
+        from .whatsapp_automation import install_whatsapp_automation
+    except ImportError:
+        from app.whatsapp_automation import install_whatsapp_automation
+    WHATSAPP_AUTOMATION_HANDLERS = install_whatsapp_automation(
+        app,
+        db=db,
+        admin_user=admin_user,
+        now=now,
+        normalize_mobile=normalize_indian_mobile,
+        product_variants=product_catalog_variants,
+        variant_price=variant_price_snapshot,
+        order_number=order_number,
+        enqueue_job=enqueue_job,
+        send_text=send_evolution_text,
+        send_notification_email=send_notification_email,
+        clean_doc=clean_doc,
+    )
+except Exception as automation_install_error:
+    print("WHATSAPP AUTOMATION ROUTE INSTALL ERROR:", type(automation_install_error).__name__)

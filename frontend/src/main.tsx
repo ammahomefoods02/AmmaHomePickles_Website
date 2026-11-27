@@ -81,6 +81,7 @@ import ResetPassword from "./pages/ResetPassword";
 import PasswordSuccess from "./pages/PasswordSuccess";
 import SEO from "./components/SEO";
 import { CampaignExperience, CampaignStudio, GlobalFestiveEffects, PushOptIn } from "./components/CampaignSuite";
+import WhatsAppAutomationPanel from "./components/admin/WhatsAppAutomation";
 
 const API = (
   import.meta.env.VITE_API_URL || "http://localhost:8000/api"
@@ -5450,6 +5451,7 @@ function Admin() {
     items: [
       ["messages", "Messages", MessagesSquare],
       ["emails", "Emails", Mail],
+      ["automation", "WhatsApp & Events", MessageCircle],
     ],
   },
   {
@@ -6698,6 +6700,10 @@ function Admin() {
   </section>
 )}
 
+          {tab === "automation" && (
+            <WhatsAppAutomationPanel api={api} />
+          )}
+
           {tab === "emails" && (
             <section className="accountcard">
               <div className="sectionbar">
@@ -6793,6 +6799,9 @@ function OrderRow({
         </small>
         <small>
           {o.created_at ? formatIST(o.created_at) : ""}
+        </small>
+        <small>
+          {o.source === "whatsapp" ? "WhatsApp order" : o.source ? String(o.source).replaceAll("_", " ") : "Website order"}
         </small>
       </div>
       <span>{formatINR(Number(o.total || 0))}</span>
