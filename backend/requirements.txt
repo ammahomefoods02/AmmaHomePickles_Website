@@ -22,3 +22,4 @@ pyotp>=2.9.0
 qrcode[pil]>=8.0
 
 redis>=5.0.0
+firebase-admin>=6.5.0,<8.0.0
