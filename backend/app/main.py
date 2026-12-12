@@ -6473,13 +6473,13 @@ def email_logs(u=Depends(admin_user)):
 def admin_products(u=Depends(admin_user)):
     return [clean_doc(x) for x in db.products.find({}).sort("created_at",DESCENDING)]
     # ---------- ADMIN DATABASE COLLECTIONS ----------
+# Collections containing authentication credentials, OTP challenges, or
+# server-side sessions are intentionally unavailable through the generic
+# Admin collection browser. Sanitizing individual fields is not sufficient
+# protection for these security-critical records.
 ADMIN_COLLECTIONS = {
     "addresses",
-    "admins",
     "messages",
-    "password_otps",
-    "sessions",
-    "signup_otps",
     "users",
     "settings",
     "security_events",
