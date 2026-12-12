@@ -29,6 +29,7 @@ import cloudinary.uploader
 import pyotp
 import qrcode
 from app.response_sanitization import clean_doc
+from app.admin_auth_challenges import challenge_record_id, challenge_is_active, consume_challenge
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
@@ -290,12 +291,25 @@ def _set_session_cookie(response, token: str, expires: datetime):
 
 
 def temporary_token_for(user, purpose: str, minutes: int = 10):
-    return jwt.encode({
+    payload = {
         "sub": str(user["_id"]),
         "role": user.get("role", "customer"),
         "purpose": purpose,
         "exp": datetime.now(timezone.utc) + timedelta(minutes=minutes),
-    }, JWT_SECRET, algorithm="HS256")
+    }
+    if purpose == "admin_2fa_challenge":
+        # Store only a hash of the challenge ID. Multiple browser logins can
+        # have independent challenges, and each challenge can be consumed once.
+        jti = secrets.token_urlsafe(32)
+        expires_at = now() + timedelta(minutes=minutes)
+        db.admin_auth_challenges.insert_one({
+            "_id": challenge_record_id(jti),
+            "user_id": str(user["_id"]),
+            "expires_at": expires_at,
+            "created_at": now(),
+        })
+        payload["jti"] = jti
+    return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
 
 def decode_temporary_token(token: str, purpose: str):
     try:
@@ -2856,6 +2870,10 @@ def _admin_from_temp(token: str, purpose: str):
         u = None
     if not u:
         raise HTTPException(401, "Admin account not found")
+    if purpose == "admin_2fa_challenge" and not challenge_is_active(
+        db.admin_auth_challenges, payload.get("jti"), u["_id"], now()
+    ):
+        raise HTTPException(401, "Invalid or expired security session")
     return u
 
 def _qr_data_uri(otpauth_url: str) -> str:
@@ -2915,6 +2933,11 @@ def admin_2fa_verify(x: Admin2FAVerifyIn, request: Request, response: Response):
     if not valid:
         security_event("admin_2fa_failed", request, f"Invalid authenticator code for {u.get('email','admin')}", "critical", f"admin2fa:{request_ip(request)}:{u['_id']}")
         raise HTTPException(401, "Invalid authenticator code")
+    challenge_payload = decode_temporary_token(x.challenge_token, "admin_2fa_challenge")
+    if not consume_challenge(
+        db.admin_auth_challenges, challenge_payload.get("jti"), u["_id"], now()
+    ):
+        raise HTTPException(401, "Invalid or already used security session")
     db.users.update_one({"_id":u["_id"]}, {"$set":{"last_login":now(),"admin_2fa_last_verified_at":now()}})
     latest = db.users.find_one({"_id":u["_id"]})
     try:
@@ -8040,6 +8063,7 @@ def startup():
     db.rate_limits.create_index([("reset_at",ASCENDING)], expireAfterSeconds=3600)
     db.sessions.create_index([("token_hash", ASCENDING)], unique=True)
     db.sessions.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0)
+    db.admin_auth_challenges.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0)
     db.campaign_email_schedules.create_index([("campaign_id", ASCENDING)], unique=True)
     db.campaign_email_schedules.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])
     db.campaign_broadcast_schedules.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])
