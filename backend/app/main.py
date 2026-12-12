@@ -1615,6 +1615,15 @@ def send_order_status_android_push(order: dict, status: str) -> tuple[int, int]:
         if not token:
             failed += 1
             continue
+        already_sent = db.android_push_deliveries.find_one({
+            "order_id": order.get("_id"),
+            "status": str(status),
+            "device_id": device["_id"],
+            "kind": "order_status",
+            "delivery_status": "sent",
+        })
+        if already_sent:
+            continue
         try:
             messaging.send(messaging.Message(
                 notification=messaging.Notification(
@@ -1634,7 +1643,7 @@ def send_order_status_android_push(order: dict, status: str) -> tuple[int, int]:
             sent += 1
             db.android_push_deliveries.insert_one({
                 "user_id": user_id, "order_id": order.get("_id"),
-                "status": str(status), "kind": "order_status",
+                "device_id": device["_id"], "status": str(status), "kind": "order_status",
                 "delivery_status": "sent", "created_at": now(),
             })
         except Exception as exc:
@@ -1644,7 +1653,7 @@ def send_order_status_android_push(order: dict, status: str) -> tuple[int, int]:
                 db.android_push_tokens.delete_one({"_id": device["_id"]})
             db.android_push_deliveries.insert_one({
                 "user_id": user_id, "order_id": order.get("_id"),
-                "status": str(status), "kind": "order_status",
+                "device_id": device["_id"], "status": str(status), "kind": "order_status",
                 "delivery_status": "failed", "error_type": type(exc).__name__,
                 "created_at": now(),
             })
