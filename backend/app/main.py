@@ -3659,8 +3659,7 @@ def gallery():
     return result
 @app.get("/api/products/{pid}")
 def product(pid:str):
-    try: x=db.products.find_one({"_id":__import__("bson").ObjectId(pid)})
-    except: x=None
+    x = find_product_by_reference(pid, active_only=False)
     if not x: raise HTTPException(404,"Product not found")
     return clean_doc(x)
 
@@ -5819,6 +5818,42 @@ def expire_abandoned_razorpay_orders():
             pass
 
     return len(expired)
+def find_product_by_reference(reference: str, active_only: bool = True):
+    """Resolve catalogue references sent by web/mobile clients: Mongo ID or product slug."""
+    value = str(reference or "").strip()
+    if not value:
+        return None
+
+    filters = {"is_active": True} if active_only else {}
+    try:
+        from bson import ObjectId
+        product = db.products.find_one({"_id": ObjectId(value), **filters})
+        if product:
+            return product
+    except Exception:
+        pass
+
+    # Prefer an explicitly stored slug when the product has one.
+    product = db.products.find_one({"slug": value.lower(), **filters})
+    if product:
+        return product
+
+    # Older catalogue records may not store a slug. Match a slug derived from
+    # the product name so existing carts containing values like "chicken-pickle"
+    # remain orderable without changing any stored product or order records.
+    target = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+    if not target:
+        return None
+    for candidate in db.products.find(filters):
+        stored_slug = str(candidate.get("slug") or "").strip().lower()
+        name_slug = re.sub(
+            r"[^a-z0-9]+", "-", str(candidate.get("name") or "").lower()
+        ).strip("-")
+        if target == stored_slug or target == name_slug:
+            return candidate
+    return None
+
+
 @app.post("/api/pricing/quote")
 def pricing_quote(x: PricingQuoteIn):
     if not x.items:
@@ -5829,7 +5864,7 @@ def pricing_quote(x: PricingQuoteIn):
     product_discount = 0.0
     for it in x.items:
         try:
-            product = db.products.find_one({"_id": __import__("bson").ObjectId(it.product_id), "is_active": True})
+            product = find_product_by_reference(it.product_id, active_only=True)
         except Exception:
             product = None
         if not product:
@@ -5870,7 +5905,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
     if not x.items: raise HTTPException(400,"Cart is empty")
     items=[]; subtotal=0.0; regular_subtotal=0.0; product_discount=0.0
     for it in x.items:
-        try: p=db.products.find_one({"_id":__import__("bson").ObjectId(it.product_id),"is_active":True})
+        try: p=find_product_by_reference(it.product_id, active_only=True)
         except: p=None
         if not p: raise HTTPException(400,"Product unavailable")
         variant=next((v for v in product_catalog_variants(p) if str(v.get("weight"))==str(it.weight)),None)
