@@ -104,6 +104,7 @@ app.add_middleware(CORSMiddleware, allow_origins=[
     "https://app.ammahomepickles.in",
     "http://localhost:5173",
     "https://localhost",
+    "capacitor://localhost",
 ], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 def _public_catalog_cache_invalidate():
@@ -248,7 +249,9 @@ IS_PRODUCTION = BACKEND_URL.startswith("https://") and os.getenv("ENVIRONMENT", 
 SESSION_COOKIE_NAME = "__Host-ahf_session" if IS_PRODUCTION else "ahf_session"
 SESSION_IDLE_MINUTES = 30
 SESSION_MAX_DAYS = int(os.getenv("SESSION_MAX_DAYS", "7"))
-ALLOWED_AUTH_ORIGINS = {FRONTEND_URL.rstrip("/"), "https://ammahomepickles.in", "https://www.ammahomepickles.in", "https://ammahomepickles-website.pages.dev", "https://app.ammahomepickles.in", "http://localhost:5173", "https://localhost"}
+MOBILE_ACCESS_DAYS = max(1, min(int(os.getenv("MOBILE_ACCESS_DAYS", "30")), 90))
+MOBILE_APP_ORIGINS = {"https://localhost", "capacitor://localhost"}
+ALLOWED_AUTH_ORIGINS = {FRONTEND_URL.rstrip("/"), "https://ammahomepickles.in", "https://www.ammahomepickles.in", "https://ammahomepickles-website.pages.dev", "https://app.ammahomepickles.in", "http://localhost:5173", "https://localhost", "capacitor://localhost"}
 
 
 def _hash_secret(value: str) -> str:
@@ -274,12 +277,47 @@ def _require_allowed_auth_origin(request: Request):
         raise HTTPException(403, "Request origin is not allowed.")
 
 
-def _issue_login_session(response: Response, user: dict) -> dict:
-    """Create a revocable server-side session and set its browser cookie."""
+def _issue_mobile_access_token(user: dict) -> str:
+    """Issue a revocable, short-lived bearer token only for the native app."""
+    created = now()
+    expires = created + timedelta(days=MOBILE_ACCESS_DAYS)
+    token = jwt.encode({
+        "sub": str(user["_id"]),
+        "role": "customer",
+        "purpose": "mobile_access",
+        "aud": "amma-home-foods-android",
+        "iss": "amma-home-foods-api",
+        "jti": secrets.token_urlsafe(24),
+        "iat": created,
+        "exp": expires,
+    }, JWT_SECRET, algorithm="HS256")
+    db.sessions.insert_one({
+        "user_id": str(user["_id"]),
+        "role": "customer",
+        "token_hash": _hash_secret(token),
+        "mobile_bearer": True,
+        "created_at": created,
+        "last_activity_at": created,
+        "expires_at": expires,
+        "revoked_at": None,
+    })
+    return token
+
+
+def _issue_login_session(
+    response: Response,
+    user: dict,
+    request: Optional[Request] = None,
+) -> dict:
+    """Create a browser session and, for native app origins, a revocable bearer session."""
     csrf_token = secrets.token_urlsafe(32)
     raw_token, expires = _create_server_session(str(user["_id"]), user.get("role", "customer"), csrf_token)
     _set_session_cookie(response, raw_token, expires)
-    return {"user": clean_doc(user), "csrf_token": csrf_token}
+    result = {"user": clean_doc(user), "csrf_token": csrf_token}
+    origin = (request.headers.get("origin", "") if request else "").rstrip("/")
+    if str(user.get("role") or "customer").lower() == "customer" and origin in MOBILE_APP_ORIGINS:
+        result["access_token"] = _issue_mobile_access_token(user)
+    return result
 
 
 def _set_session_cookie(response, token: str, expires: datetime):
@@ -363,6 +401,47 @@ def validate_marketing_cta_url(value: str) -> Optional[str]:
         return None
 
 def auth(request: Request, authorization: Optional[str] = Header(None)):
+    # Native Android/iOS requests use a scoped bearer token because WebView
+    # cookie policies can prevent the website's cross-site session cookie.
+    if authorization and authorization.startswith("Bearer "):
+        bearer = authorization[7:].strip()
+        if bearer:
+            try:
+                payload = jwt.decode(
+                    bearer,
+                    JWT_SECRET,
+                    algorithms=["HS256"],
+                    audience="amma-home-foods-android",
+                    issuer="amma-home-foods-api",
+                )
+            except Exception:
+                if IS_PRODUCTION:
+                    raise HTTPException(401, "Invalid or expired mobile session")
+            else:
+                if payload.get("purpose") != "mobile_access" or payload.get("role") != "customer":
+                    raise HTTPException(401, "Invalid mobile session")
+                try:
+                    mobile_session = db.sessions.find_one({
+                        "token_hash": _hash_secret(bearer),
+                        "mobile_bearer": True,
+                        "revoked_at": None,
+                        "expires_at": {"$gt": now()},
+                    })
+                    user_id = __import__("bson").ObjectId(payload["sub"])
+                except Exception:
+                    mobile_session = None
+                    user_id = None
+                if not mobile_session or user_id is None:
+                    raise HTTPException(401, "Mobile session has expired or signed out")
+                user = db.users.find_one({"_id": user_id})
+                if not user or str(user.get("role") or "customer").lower() != "customer":
+                    raise HTTPException(401, "Customer account not found")
+                db.sessions.update_one(
+                    {"_id": mobile_session["_id"], "revoked_at": None},
+                    {"$set": {"last_activity_at": now()}},
+                )
+                return user
+
     raw_session = request.cookies.get(SESSION_COOKIE_NAME) or request.cookies.get("ahf_session")
     if raw_session:
         try:
@@ -2044,7 +2123,9 @@ def signup_request_otp(x: Signup):
         raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
 
     # Existing account
-    if db.users.find_one({"email": email}):
+    if db.users.find_one({"email": email}) or db.users.find_one({
+        "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}
+    }):
         raise HTTPException(
             status_code=409,
             detail="An account with this email already exists. Please login."
@@ -2310,7 +2391,7 @@ def signup_verify_otp(x: SignupOTPVerify, request: Request, response: Response):
     except Exception as exc:
         print("SIGNUP WELCOME NOTIFICATION ERROR:", str(exc))
 
-    session_result = _issue_login_session(response, user)
+    session_result = _issue_login_session(response, user, request)
     return {"ok": True, "message": "Account created successfully.", **session_result}
 
 
@@ -2694,8 +2775,8 @@ def login(x: Login, request: Request, response: Response):
     _require_allowed_auth_origin(request)
     email = str(x.email).strip().lower()
 
-    user = db.users.find_one({
-        "email": email
+    user = db.users.find_one({"email": email}) or db.users.find_one({
+        "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}
     })
 
     if not user:
@@ -2753,7 +2834,7 @@ def login(x: Login, request: Request, response: Response):
             "user": clean_doc(user),
         }
 
-    return _issue_login_session(response, user)
+    return _issue_login_session(response, user, request)
 
 
 # =========================================================
@@ -2791,8 +2872,8 @@ def google(x: GoogleLogin, request: Request, response: Response):
 
     # IMPORTANT:
     # Find the existing MongoDB account first.
-    u = db.users.find_one({
-        "email": email
+    u = db.users.find_one({"email": email}) or db.users.find_one({
+        "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}
     })
 
     if u:
@@ -2847,7 +2928,7 @@ def google(x: GoogleLogin, request: Request, response: Response):
             "user": clean_doc(u),
         }
 
-    return _issue_login_session(response, u)
+    return _issue_login_session(response, u, request)
 
 # =========================================================
 # ADMIN AUTHENTICATOR (GOOGLE AUTHENTICATOR / TOTP)
@@ -2908,7 +2989,7 @@ def admin_2fa_enable(x: Admin2FAEnableIn, request: Request, response: Response):
     db.users.update_one({"_id":u["_id"]}, {"$set":{"admin_2fa_enabled":True,"admin_2fa_secret":secret,"admin_2fa_recovery_hashes":recovery_hashes,"admin_2fa_enabled_at":now()}, "$unset":{"admin_2fa_pending_secret":"","admin_2fa_setup_started_at":""}})
     latest = db.users.find_one({"_id":u["_id"]})
     security_event("admin_2fa_enabled", request, "Authenticator-based admin 2FA enabled", "info", f"admin2fa-enabled:{u['_id']}")
-    return {"ok":True, **_issue_login_session(response, latest), "recovery_codes":recovery_codes,"warning":"Save these recovery codes securely. They are shown only once."}
+    return {"ok":True, **_issue_login_session(response, latest, request), "recovery_codes":recovery_codes,"warning":"Save these recovery codes securely. They are shown only once."}
 
 @app.post("/api/auth/admin/2fa/verify")
 def admin_2fa_verify(x: Admin2FAVerifyIn, request: Request, response: Response):
@@ -2944,7 +3025,7 @@ def admin_2fa_verify(x: Admin2FAVerifyIn, request: Request, response: Response):
         notify_account_change(latest, "Admin login successful", "Your administrator account completed a successful authenticator verification.")
     except Exception as exc:
         print("ADMIN LOGIN NOTIFICATION ERROR:", str(exc))
-    return _issue_login_session(response, latest)
+    return _issue_login_session(response, latest, request)
 
 @app.post("/api/auth/csrf/recover")
 def recover_csrf(request: Request):
@@ -3190,6 +3271,14 @@ def update_account_phone(x: PhoneUpdateIn, u=Depends(auth)):
 
 @app.post("/api/auth/logout")
 def logout(request: Request, response: Response, u=Depends(auth)):
+    authorization = request.headers.get("authorization", "")
+    if authorization.startswith("Bearer "):
+        bearer = authorization[7:].strip()
+        if bearer:
+            db.sessions.update_one(
+                {"token_hash": _hash_secret(bearer), "mobile_bearer": True, "revoked_at": None},
+                {"$set": {"revoked_at": now()}},
+            )
     raw_session = request.cookies.get(SESSION_COOKIE_NAME) or request.cookies.get("ahf_session")
     if raw_session:
         db.sessions.update_one({"token_hash": _hash_secret(raw_session), "revoked_at": None}, {"$set": {"revoked_at": now()}})
@@ -6148,24 +6237,25 @@ def verify_payment(
 @app.get("/api/orders/mine")
 def my_orders(u=Depends(auth)):
     query = {
-        "user_id": u["_id"],
-        "$or": [
-            # COD orders are valid immediately
+        "$and": [
             {
-                "payment_method": "cod",
-                "status": {
-                    "$nin": ["cancelled", "payment_failed"]
-                }
+                # Support both current ObjectId references and legacy string IDs.
+                "user_id": {"$in": [u["_id"], str(u["_id"])]},
             },
-
-            # Razorpay orders are visible ONLY after
-            # successful backend payment verification
             {
-                "payment_method": "razorpay",
-                "payment_status": "paid",
-                "status": {
-                    "$nin": ["cancelled", "payment_failed"]
-                }
+                "$or": [
+                    # COD orders are valid immediately.
+                    {
+                        "payment_method": "cod",
+                        "status": {"$nin": ["cancelled", "payment_failed"]},
+                    },
+                    # Razorpay orders are visible only after verified payment.
+                    {
+                        "payment_method": "razorpay",
+                        "payment_status": "paid",
+                        "status": {"$nin": ["cancelled", "payment_failed"]},
+                    },
+                ],
             },
         ],
     }
