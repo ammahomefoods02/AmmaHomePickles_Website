@@ -3852,6 +3852,8 @@ def addresses(u=Depends(auth)):
 @app.post("/api/addresses")
 def add_address(x:Address,u=Depends(auth)):
     d=x.model_dump(); d["user_id"]=u["_id"]; d["created_at"]=now()
+    if d.get("is_default"):
+        db.addresses.update_many({"user_id":u["_id"]},{"$set":{"is_default":False}})
     r=db.addresses.insert_one(d); d["_id"]=r.inserted_id
     try:
         notify_account_change(u, "Address saved successfully", "A new delivery address was added to your Amma Home Foods account.")
@@ -3870,6 +3872,11 @@ def edit_address(aid:str,x:Address,u=Depends(auth)):
         raise HTTPException(404, "Address not found")
 
     changes = x.model_dump(exclude_unset=True)
+    if changes.get("is_default") is True:
+        db.addresses.update_many(
+            {"user_id": u["_id"], "_id": {"$ne": address_id}},
+            {"$set": {"is_default": False}},
+        )
     db.addresses.update_one(
         {"_id": address_id, "user_id": u["_id"]},
         {"$set": {**changes, "updated_at": now()}},
