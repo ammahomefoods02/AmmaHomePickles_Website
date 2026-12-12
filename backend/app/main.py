@@ -5932,8 +5932,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
     }
 
     if x.payment_method == "cod":
-        enqueue_job("order_confirmation", {"order_id": str(d["_id"]), "email_kind": "order_confirmation"}, dedupe_key=f"order-confirmation:{d["_id"]}")
-        enqueue_job("admin_order_alert", {"order_id": str(d["_id"])}, dedupe_key=f"admin-order-alert:{d["_id"]}")
+        enqueue_job("order_confirmation", {"order_id": str(d["_id"]), "email_kind": "order_confirmation"}, dedupe_key=f"order-confirmation:{d['_id']}")
+        enqueue_job("admin_order_alert", {"order_id": str(d["_id"])}, dedupe_key=f"admin-order-alert:{d['_id']}")
         email_result = {"queued": True}
     else:
         email_result = {"sent": False, "reason": "waiting_for_payment"}
@@ -6113,8 +6113,8 @@ def verify_payment(
     # ---------------------------------------------
     # 6. QUEUE CUSTOMER + ADMIN CONFIRMATIONS
     # ---------------------------------------------
-    enqueue_job("order_confirmation", {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"}, dedupe_key=f"order-confirmation:{order["_id"]}")
-    enqueue_job("admin_order_alert", {"order_id": str(order["_id"])}, dedupe_key=f"admin-order-alert:{order["_id"]}")
+    enqueue_job("order_confirmation", {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"}, dedupe_key=f"order-confirmation:{order['_id']}")
+    enqueue_job("admin_order_alert", {"order_id": str(order["_id"])}, dedupe_key=f"admin-order-alert:{order['_id']}")
 
     return {
         "verified": True,
