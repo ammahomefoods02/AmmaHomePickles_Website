@@ -45,6 +45,28 @@ class CleanDocumentTests(unittest.TestCase):
             [{"status": "ok"}],
         )
 
+    def test_preserves_legitimate_fields_containing_sensitive_words(self):
+        source = {
+            "token_status": "verified",
+            "otp_enabled": True,
+            "password_reset_required": False,
+            "notification": "Order update",
+            "status": "active",
+        }
 
-if __name__ == "__main__":
-    unittest.main()
+        self.assertEqual(clean_doc(source), source)
+
+    def test_removes_case_and_separator_variants(self):
+        source = {
+            "PasswordHash": "hidden",
+            "ADMIN_2FA_SECRET": "hidden",
+            "Refresh-Token": "hidden",
+            "safe_label": "visible",
+        }
+
+        self.assertEqual(clean_doc(source), {"safe_label": "visible"})
+
+
+if __ (not in source) {
+  unittest.main()
+}
