@@ -3,27 +3,30 @@ import re
 from datetime import datetime
 
 
-_PRIVATE_RESPONSE_KEY_PARTS = (
-    "password",
-    "passwd",
-    "passphrase",
-    "secret",
-    "otp",
-    "token",
-    "credential",
-    "privatekey",
-    "apikey",
-    "authorization",
-    "cookie",
-    "csrfhash",
-    "sessionhash",
-    "recoverycode",
-)
+# Match complete normalized field names rather than arbitrary substrings. This
+# avoids dropping legitimate fields such as token_status or otp_enabled.
+_PRIVATE_RESPONSE_KEYS = frozenset({
+    "password", "passwordhash", "hashedpassword", "passwd", "passphrase",
+    "secret", "admin2fasecret", "twofactorsecret", "totpsecret",
+    "apisecret", "razorpaykeysecret", "webhooksecret", "vapidprivatekey",
+    "otp", "otpcode", "otphash", "verificationcode",
+    "emailverificationcode", "phoneverificationcode",
+    "token", "accesstoken", "refreshtoken", "sessiontoken", "tokenhash",
+    "setuptoken", "challengetoken", "resettoken", "csrftoken",
+    "credential", "credentials", "privatekey", "apikey",
+    "authorization", "cookie", "auth",
+    "csrfhash", "csrfhashes", "sessionhash", "sessionhashes",
+    "recoverycode", "recoverycodes", "recoverycodehashes",
+})
+
+
+def _normalized_key(key):
+    return re.sub(r"[^a-z0-9]", "", str(key).lower())
 
 
 def _is_private_response_key(key):
-    normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
-    return any(part in normalized for part in _PRIVATE_RESPONSE_KEY_PARTS)
+    """Return True only for explicitly identified credential/secret fields."""
+    return _normalized_key(key) in _PRIVATE_RESPONSE_KEYS
 
 
 def clean_doc(obj):
