@@ -2336,8 +2336,10 @@ def signup_verify_otp(x: SignupOTPVerify, request: Request, response: Response):
             detail="OTP has expired"
         )
 
-    # Check again immediately before account creation.
-    if db.users.find_one({"email": email}):
+    # Check again immediately before account creation, including legacy mixed-case emails.
+    if db.users.find_one({"email": email}) or db.users.find_one({
+        "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}
+    }):
         db.signup_otps.delete_one({
             "_id": record["_id"]
         })
