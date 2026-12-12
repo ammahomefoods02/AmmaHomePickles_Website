@@ -6493,34 +6493,13 @@ def admin_collection(collection: str, u=Depends(admin_user)):
 
     docs = list(db[collection].find({}).sort("_id", DESCENDING))
 
-    # Never expose authentication secrets to the dashboard.
-    if collection in {"users", "admins"}:
-        for d in docs:
-            d.pop("password_hash", None)
-            d.pop("password", None)
-            d.pop("token", None)
-            d.pop("access_token", None)
-            d.pop("refresh_token", None)
-
-    if collection in {"password_otps", "signup_otps"}:
-        for d in docs:
-            d.pop("otp", None)
-            d.pop("otp_hash", None)
-            d.pop("code", None)
-            d.pop("token", None)
-
-    if collection == "sessions":
-        for d in docs:
-            d.pop("session", None)
-            d.pop("session_data", None)
-            d.pop("token", None)
-            d.pop("access_token", None)
-
+    # The allowlist above excludes authentication collections entirely.
+    # All remaining documents still pass through recursive field sanitization.
     if collection == "notification_jobs":
-        for d in docs:
-            d.pop("payload", None)
+        for document in docs:
+            document.pop("payload", None)
 
-    return [clean_doc(x) for x in docs]
+    return [clean_doc(document) for document in docs]
 
 def verify_razorpay_webhook_signature(raw, signature, secret):
     if not secret:
