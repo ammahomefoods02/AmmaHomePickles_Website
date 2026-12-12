@@ -28,6 +28,7 @@ import cloudinary
 import cloudinary.uploader
 import pyotp
 import qrcode
+from app.response_sanitization import clean_doc
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
@@ -238,7 +239,7 @@ def now_ist_text(value=None):
 
     return str(value)
 def oid(s): return str(s)
-from app.response_sanitization import clean_doc
+
 def token_for(user):
     return jwt.encode({"sub":str(user["_id"]), "role":user.get("role","customer"), "exp":datetime.now(timezone.utc)+timedelta(minutes=int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES","10080")))}, JWT_SECRET, algorithm="HS256")
 
