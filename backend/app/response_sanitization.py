@@ -3,20 +3,25 @@ import re
 from datetime import datetime
 
 
-# Match complete normalized field names rather than arbitrary substrings. This
-# avoids dropping legitimate fields such as token_status or otp_enabled.
+# Normalize punctuation/case, then match known credential field names. A small
+# set of suffix/pattern checks catches versioned or scoped secret fields while
+# leaving ordinary status/metadata fields such as token_status intact.
 _PRIVATE_RESPONSE_KEYS = frozenset({
     "password", "passwordhash", "hashedpassword", "passwd", "passphrase",
-    "secret", "admin2fasecret", "twofactorsecret", "totpsecret",
+    "secret", "secretkey", "clientsecret", "clientsecretkey",
+    "admin2fasecret", "admin2fapendingsecret", "twofactorsecret", "totpsecret",
     "apisecret", "razorpaykeysecret", "webhooksecret", "vapidprivatekey",
     "otp", "otpcode", "otphash", "verificationcode",
     "emailverificationcode", "phoneverificationcode",
     "token", "accesstoken", "refreshtoken", "sessiontoken", "tokenhash",
-    "setuptoken", "challengetoken", "resettoken", "csrftoken",
+    "setuptoken", "challengetoken", "resettoken", "passwordresettoken",
+    "csrftoken", "googleidtoken", "idtoken", "oauthaccesstoken",
+    "oauthrefreshtoken",
     "credential", "credentials", "privatekey", "apikey",
     "authorization", "cookie", "auth",
     "csrfhash", "csrfhashes", "sessionhash", "sessionhashes",
     "recoverycode", "recoverycodes", "recoverycodehashes",
+    "admin2farecoveryhashes", "admin2farecoverycodes",
 })
 
 
@@ -25,8 +30,17 @@ def _normalized_key(key):
 
 
 def _is_private_response_key(key):
-    """Return True only for explicitly identified credential/secret fields."""
-    return _normalized_key(key) in _PRIVATE_RESPONSE_KEYS
+    """Return True for explicitly identified credentials and secret material."""
+    normalized = _normalized_key(key)
+    return (
+        normalized in _PRIVATE_RESPONSE_KEYS
+        or normalized.endswith("secret")
+        or normalized.endswith("privatekey")
+        or normalized.endswith("tokenhash")
+        or normalized.endswith("csrfhash")
+        or normalized.endswith("sessionhash")
+        or normalized.endswith("recoverycodehashes")
+    )
 
 
 def clean_doc(obj):
