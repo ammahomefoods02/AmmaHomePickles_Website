@@ -584,6 +584,10 @@ class Address(BaseModel):
     city: str
     state: str = "Telangana"
     pincode: str
+    landmark: str = ""
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    is_default: bool = False
 
 
 class ProductIn(BaseModel):
