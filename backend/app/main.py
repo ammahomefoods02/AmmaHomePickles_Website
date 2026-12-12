@@ -5780,7 +5780,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
         if not c:
             raise HTTPException(400, "Coupon not found or inactive")
         if subtotal < float(c.get("min_subtotal", 0)):
-            raise HTTPException(400, f"Minimum order value is ₹{float(c.get("min_subtotal",0)):.0f}")
+            raise HTTPException(400, f"Minimum order value is ₹{float(c.get('min_subtotal', 0)):.0f}")
         if int(c.get("used_count",0)) >= int(c.get("max_uses",1)):
             raise HTTPException(400, "Coupon usage limit reached")
         if c.get("starts_at") and str(c["starts_at"]) > now().isoformat():
