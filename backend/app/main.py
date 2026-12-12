@@ -1563,11 +1563,103 @@ def whatsapp_status_caption(order, status: str) -> str:
     )
 
 
+_firebase_admin_lock = threading.Lock()
+_firebase_admin_app = None
+
+
+def _firebase_messaging():
+    """Return Firebase Messaging only when the private service-account setting is present."""
+    global _firebase_admin_app
+    raw = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+    if not raw:
+        raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is not configured")
+    with _firebase_admin_lock:
+        import firebase_admin
+        from firebase_admin import credentials, messaging
+        if _firebase_admin_app is None:
+            try:
+                _firebase_admin_app = firebase_admin.get_app()
+            except ValueError:
+                try:
+                    service_account_info = json.loads(raw)
+                except Exception as exc:
+                    raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON") from exc
+                _firebase_admin_app = firebase_admin.initialize_app(
+                    credentials.Certificate(service_account_info)
+                )
+    return messaging
+
+
+def send_order_status_android_push(order: dict, status: str) -> tuple[int, int]:
+    """Send status updates only to signed-in users who opted in to order notifications."""
+    user_id = order.get("user_id")
+    if not user_id:
+        return (0, 0)
+    devices = list(db.android_push_tokens.find({
+        "user_id": user_id,
+        "order_updates_opt_in": True,
+    }))
+    if not devices:
+        return (0, 0)
+    try:
+        messaging = _firebase_messaging()
+    except Exception as exc:
+        print("ANDROID ORDER PUSH CONFIG ERROR:", type(exc).__name__)
+        return (0, len(devices))
+    content = whatsapp_status_content(order, status)
+    sent = 0
+    failed = 0
+    track_url = whatsapp_track_url(order)
+    for device in devices:
+        token = str(device.get("token") or "")
+        if not token:
+            failed += 1
+            continue
+        try:
+            messaging.send(messaging.Message(
+                notification=messaging.Notification(
+                    title=f"Amma Home Foods — {content['title']}",
+                    body=content["message"],
+                ),
+                data={
+                    "type": "order_status",
+                    "status": str(status),
+                    "order_id": str(order.get("_id", "")),
+                    "order_number": str(order.get("order_number", "")),
+                    "url": track_url,
+                },
+                token=token,
+                android=messaging.AndroidConfig(priority="high"),
+            ))
+            sent += 1
+            db.android_push_deliveries.insert_one({
+                "user_id": user_id, "order_id": order.get("_id"),
+                "status": str(status), "kind": "order_status",
+                "delivery_status": "sent", "created_at": now(),
+            })
+        except Exception as exc:
+            failed += 1
+            error_code = getattr(exc, "code", "")
+            if str(error_code).upper().endswith("UNREGISTERED"):
+                db.android_push_tokens.delete_one({"_id": device["_id"]})
+            db.android_push_deliveries.insert_one({
+                "user_id": user_id, "order_id": order.get("_id"),
+                "status": str(status), "kind": "order_status",
+                "delivery_status": "failed", "error_type": type(exc).__name__,
+                "created_at": now(),
+            })
+    return (sent, failed)
+
+
 def send_order_status_whatsapp(order, status: str) -> bool:
-    """Send one branded image notification per distinct order status."""
+    """Send order status through opted-in Android devices and existing WhatsApp channel."""
     clean_status = str(status or "").strip().lower()
     if not clean_status:
         return False
+    try:
+        send_order_status_android_push(order, clean_status)
+    except Exception as exc:
+        print("ANDROID ORDER PUSH ERROR:", type(exc).__name__)
     if order.get("whatsapp_last_status_sent") == clean_status:
         return True
 
@@ -8279,6 +8371,16 @@ class BroadcastIn(BaseModel):
     campaign_id:str
     channel:str
 
+class AndroidPushRegistrationIn(BaseModel):
+    token: str = Field(min_length=20, max_length=4096)
+    order_updates_opt_in: bool = False
+    marketing_opt_in: bool = False
+
+
+class AndroidPushTokenIn(BaseModel):
+    token: str = Field(min_length=20, max_length=4096)
+
+
 class BroadcastScheduleIn(BaseModel):
     campaign_id: str
     channel: str
@@ -8514,7 +8616,7 @@ def validate_coupon(code:str,subtotal:float):
 def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
     c=db.campaigns.find_one({"_id":__import__("bson").ObjectId(x.campaign_id)})
     if not c: raise HTTPException(404,"Campaign not found")
-    if x.channel not in {"whatsapp","email","instagram","push","sms"}: raise HTTPException(400,"Unsupported channel")
+    if x.channel not in {"whatsapp","email","instagram","push","android_push","sms"}: raise HTTPException(400,"Unsupported channel")
     if c.get("approval_status")!="approved": raise HTTPException(400,"Approve the campaign before broadcasting")
     subject=f"{c.get('event') or c.get('name')} — Amma Home Foods"
     cta_link_raw = str(c.get("cta_link") or "https://www.ammahomepickles.in/").strip()
@@ -8640,6 +8742,42 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
             rr=requests.post(f"https://graph.facebook.com/v20.0/{account_id}/media_publish",params={"creation_id":creation,"access_token":token},timeout=30)
             rr.raise_for_status(); sent=1
         except Exception as e: raise HTTPException(502,f"Instagram publish failed: {e}")
+    elif x.channel=="android_push":
+        # Android marketing campaigns are sent only to users who explicitly opted in.
+        devices = list(db.android_push_tokens.find({"consent": True, "marketing_opt_in": True}))
+        if devices:
+            try:
+                messaging = _firebase_messaging()
+            except Exception as exc:
+                raise HTTPException(503, f"Firebase Android push is not configured: {type(exc).__name__}")
+            hero_image = str(c.get("hero_image") or "").strip()
+            push_title = str(c.get("hero_title") or c.get("name") or "Amma Home Foods")
+            push_body = str(c.get("offer_text") or c.get("announcement") or "Discover our latest offers.")
+            for device in devices:
+                token = str(device.get("token") or "")
+                if not token:
+                    failed += 1
+                    continue
+                try:
+                    notification_args = {"title": push_title, "body": push_body}
+                    if hero_image.startswith("https://"):
+                        notification_args["image"] = hero_image
+                    messaging.send(messaging.Message(
+                        notification=messaging.Notification(**notification_args),
+                        data={
+                            "type": "marketing_campaign",
+                            "campaign_id": str(c["_id"]),
+                            "url": cta_link,
+                        },
+                        token=token,
+                        android=messaging.AndroidConfig(priority="high"),
+                    ))
+                    sent += 1
+                except Exception as exc:
+                    failed += 1
+                    if str(getattr(exc, "code", "")).upper().endswith("UNREGISTERED"):
+                        db.android_push_tokens.delete_one({"_id": device["_id"]})
+                    print("ANDROID CAMPAIGN PUSH ERROR:", type(exc).__name__)
     else:
         # Push delivery is enabled when pywebpush/VAPID settings are installed.
         try:
@@ -8766,8 +8904,8 @@ def schedule_campaign_broadcast(x: BroadcastScheduleIn, u=Depends(admin_user)):
         campaign_oid = ObjectId(x.campaign_id)
     except Exception:
         raise HTTPException(400, "Invalid campaign ID")
-    if x.channel not in {"whatsapp", "email", "push", "sms"}:
-        raise HTTPException(400, "Scheduling is supported for WhatsApp, email, SMS and browser push")
+    if x.channel not in {"whatsapp", "email", "push", "android_push", "sms"}:
+        raise HTTPException(400, "Scheduling is supported for WhatsApp, email, SMS, browser push and Android push")
     campaign = db.campaigns.find_one({"_id": campaign_oid})
     if not campaign:
         raise HTTPException(404, "Campaign not found")
@@ -8959,6 +9097,36 @@ def ai_image(prompt:str,u=Depends(admin_user)):
             return {"ok":True,"url":result.get("secure_url"),"public_id":result.get("public_id")}
         raise ValueError("Unsupported image response")
     except Exception as e: raise HTTPException(502,f"AI image generation failed: {e}")
+
+@app.post("/api/push/android/register")
+def register_android_push(x: AndroidPushRegistrationIn, u=Depends(auth)):
+    token = x.token.strip()
+    if not x.order_updates_opt_in and not x.marketing_opt_in:
+        db.android_push_tokens.delete_one({"token": token, "user_id": u["_id"]})
+        return {"ok": True, "registered": False, "message": "Android push preferences disabled."}
+    db.android_push_tokens.update_one(
+        {"token": token},
+        {"$set": {
+            "token": token,
+            "user_id": u["_id"],
+            "order_updates_opt_in": bool(x.order_updates_opt_in),
+            "marketing_opt_in": bool(x.marketing_opt_in),
+            "consent": True,
+            "updated_at": now(),
+        }, "$setOnInsert": {"created_at": now()}},
+        upsert=True,
+    )
+    return {"ok": True, "registered": True}
+
+
+@app.post("/api/push/android/unregister")
+def unregister_android_push(x: AndroidPushTokenIn, u=Depends(auth)):
+    result = db.android_push_tokens.delete_one({
+        "token": x.token.strip(),
+        "user_id": u["_id"],
+    })
+    return {"ok": True, "removed": result.deleted_count > 0}
+
 
 @app.post("/api/push/subscribe")
 def push_subscribe(subscription: dict):
