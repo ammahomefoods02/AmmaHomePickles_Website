@@ -238,7 +238,27 @@ def now_ist_text(value=None):
 
     return str(value)
 def oid(s): return str(s)
+# Database documents can contain authentication material that must never be
+# cross the API boundary, including in admin-only views or nested documents.
+_PRIVATE_RESPONSE_KEY_PARTS = (
+    "password", "passwd", "passphrase", "secret", "otp", "token",
+    "credential", "privatekey", "apikey", "authorization", "cookie",
+    "csrfhash", "sessionhash", "recoverycode",
+)
+
+
+def _is_private_response_key(key):
+    normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
+    return any(part in normalized for part in _PRIVATE_RESPONSE_KEY_PARTS)
+
+
 def clean_doc(obj):
+    """Convert MongoDB values and recursively omit private credential fields.
+
+    This is a final response-boundary safeguard for every endpoint that serializes
+    database documents. Explicit response values such as the freshly generated
+    top-level csrf_token are not passed through this function and remain usable.
+    """
     from bson import ObjectId
     from datetime import datetime
 
@@ -249,7 +269,11 @@ def clean_doc(obj):
         return obj.isoformat()
 
     if isinstance(obj, dict):
-        return {str(k): clean_doc(v) for k, v in obj.items()}
+        return {
+            str(k): clean_doc(v)
+            for k, v in obj.items()
+            if not _is_private_response_key(k)
+        }
 
     if isinstance(obj, list):
         return [clean_doc(v) for v in obj]
