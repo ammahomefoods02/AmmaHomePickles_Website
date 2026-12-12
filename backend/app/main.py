@@ -249,7 +249,7 @@ IS_PRODUCTION = BACKEND_URL.startswith("https://") and os.getenv("ENVIRONMENT", 
 SESSION_COOKIE_NAME = "__Host-ahf_session" if IS_PRODUCTION else "ahf_session"
 SESSION_IDLE_MINUTES = 30
 SESSION_MAX_DAYS = int(os.getenv("SESSION_MAX_DAYS", "7"))
-MOBILE_ACCESS_DAYS = max(1, min(int(os.getenv("MOBILE_ACCESS_DAYS", "30")), 90))
+MOBILE_ACCESS_DAYS = max(1, min(int(os.getenv("MOBILE_ACCESS_DAYS", "7")), 7))
 MOBILE_APP_ORIGINS = {"https://localhost", "capacitor://localhost"}
 ALLOWED_AUTH_ORIGINS = {FRONTEND_URL.rstrip("/"), "https://ammahomepickles.in", "https://www.ammahomepickles.in", "https://ammahomepickles-website.pages.dev", "https://app.ammahomepickles.in", "http://localhost:5173", "https://localhost", "capacitor://localhost"}
 
