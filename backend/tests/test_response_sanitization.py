@@ -11,6 +11,8 @@ class CleanDocumentTests(unittest.TestCase):
             "name": "Customer",
             "password_hash": "hash",
             "admin_2fa_secret": "totp-secret",
+            "admin_2fa_pending_secret": "pending-secret",
+            "admin_2fa_recovery_hashes": ["recovery-hash"],
             "recovery_code_hashes": ["recovery-hash"],
             "profile": {
                 "email": "customer@example.com",
