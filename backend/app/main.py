@@ -28,6 +28,8 @@ import cloudinary
 import cloudinary.uploader
 import pyotp
 import qrcode
+from app.response_sanitization import clean_doc
+from app.admin_auth_challenges import challenge_record_id, challenge_is_active, consume_challenge
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
@@ -238,26 +240,6 @@ def now_ist_text(value=None):
 
     return str(value)
 def oid(s): return str(s)
-def clean_doc(obj):
-    from bson import ObjectId
-    from datetime import datetime
-
-    if isinstance(obj, ObjectId):
-        return str(obj)
-
-    if isinstance(obj, datetime):
-        return obj.isoformat()
-
-    if isinstance(obj, dict):
-        return {str(k): clean_doc(v) for k, v in obj.items()}
-
-    if isinstance(obj, list):
-        return [clean_doc(v) for v in obj]
-
-    if isinstance(obj, tuple):
-        return [clean_doc(v) for v in obj]
-
-    return obj
 
 def token_for(user):
     return jwt.encode({"sub":str(user["_id"]), "role":user.get("role","customer"), "exp":datetime.now(timezone.utc)+timedelta(minutes=int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES","10080")))}, JWT_SECRET, algorithm="HS256")
@@ -309,12 +291,25 @@ def _set_session_cookie(response, token: str, expires: datetime):
 
 
 def temporary_token_for(user, purpose: str, minutes: int = 10):
-    return jwt.encode({
+    payload = {
         "sub": str(user["_id"]),
         "role": user.get("role", "customer"),
         "purpose": purpose,
         "exp": datetime.now(timezone.utc) + timedelta(minutes=minutes),
-    }, JWT_SECRET, algorithm="HS256")
+    }
+    if purpose == "admin_2fa_challenge":
+        # Store only a hash of the challenge ID. Multiple browser logins can
+        # have independent challenges, and each challenge can be consumed once.
+        jti = secrets.token_urlsafe(32)
+        expires_at = now() + timedelta(minutes=minutes)
+        db.admin_auth_challenges.insert_one({
+            "_id": challenge_record_id(jti),
+            "user_id": str(user["_id"]),
+            "expires_at": expires_at,
+            "created_at": now(),
+        })
+        payload["jti"] = jti
+    return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
 
 def decode_temporary_token(token: str, purpose: str):
     try:
@@ -2875,6 +2870,10 @@ def _admin_from_temp(token: str, purpose: str):
         u = None
     if not u:
         raise HTTPException(401, "Admin account not found")
+    if purpose == "admin_2fa_challenge" and not challenge_is_active(
+        db.admin_auth_challenges, payload.get("jti"), u["_id"], now()
+    ):
+        raise HTTPException(401, "Invalid or expired security session")
     return u
 
 def _qr_data_uri(otpauth_url: str) -> str:
@@ -2934,6 +2933,11 @@ def admin_2fa_verify(x: Admin2FAVerifyIn, request: Request, response: Response):
     if not valid:
         security_event("admin_2fa_failed", request, f"Invalid authenticator code for {u.get('email','admin')}", "critical", f"admin2fa:{request_ip(request)}:{u['_id']}")
         raise HTTPException(401, "Invalid authenticator code")
+    challenge_payload = decode_temporary_token(x.challenge_token, "admin_2fa_challenge")
+    if not consume_challenge(
+        db.admin_auth_challenges, challenge_payload.get("jti"), u["_id"], now()
+    ):
+        raise HTTPException(401, "Invalid or already used security session")
     db.users.update_one({"_id":u["_id"]}, {"$set":{"last_login":now(),"admin_2fa_last_verified_at":now()}})
     latest = db.users.find_one({"_id":u["_id"]})
     try:
@@ -5799,7 +5803,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
         if not c:
             raise HTTPException(400, "Coupon not found or inactive")
         if subtotal < float(c.get("min_subtotal", 0)):
-            raise HTTPException(400, f"Minimum order value is ₹{float(c.get("min_subtotal",0)):.0f}")
+            raise HTTPException(400, f"Minimum order value is ₹{float(c.get('min_subtotal', 0)):.0f}")
         if int(c.get("used_count",0)) >= int(c.get("max_uses",1)):
             raise HTTPException(400, "Coupon usage limit reached")
         if c.get("starts_at") and str(c["starts_at"]) > now().isoformat():
@@ -5951,8 +5955,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
     }
 
     if x.payment_method == "cod":
-        enqueue_job("order_confirmation", {"order_id": str(d["_id"]), "email_kind": "order_confirmation"}, dedupe_key=f"order-confirmation:{d["_id"]}")
-        enqueue_job("admin_order_alert", {"order_id": str(d["_id"])}, dedupe_key=f"admin-order-alert:{d["_id"]}")
+        enqueue_job("order_confirmation", {"order_id": str(d["_id"]), "email_kind": "order_confirmation"}, dedupe_key=f"order-confirmation:{d['_id']}")
+        enqueue_job("admin_order_alert", {"order_id": str(d["_id"])}, dedupe_key=f"admin-order-alert:{d['_id']}")
         email_result = {"queued": True}
     else:
         email_result = {"sent": False, "reason": "waiting_for_payment"}
@@ -6132,8 +6136,8 @@ def verify_payment(
     # ---------------------------------------------
     # 6. QUEUE CUSTOMER + ADMIN CONFIRMATIONS
     # ---------------------------------------------
-    enqueue_job("order_confirmation", {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"}, dedupe_key=f"order-confirmation:{order["_id"]}")
-    enqueue_job("admin_order_alert", {"order_id": str(order["_id"])}, dedupe_key=f"admin-order-alert:{order["_id"]}")
+    enqueue_job("order_confirmation", {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"}, dedupe_key=f"order-confirmation:{order['_id']}")
+    enqueue_job("admin_order_alert", {"order_id": str(order["_id"])}, dedupe_key=f"admin-order-alert:{order['_id']}")
 
     return {
         "verified": True,
@@ -6492,13 +6496,13 @@ def email_logs(u=Depends(admin_user)):
 def admin_products(u=Depends(admin_user)):
     return [clean_doc(x) for x in db.products.find({}).sort("created_at",DESCENDING)]
     # ---------- ADMIN DATABASE COLLECTIONS ----------
+# Collections containing authentication credentials, OTP challenges, or
+# server-side sessions are intentionally unavailable through the generic
+# Admin collection browser. Sanitizing individual fields is not sufficient
+# protection for these security-critical records.
 ADMIN_COLLECTIONS = {
     "addresses",
-    "admins",
     "messages",
-    "password_otps",
-    "sessions",
-    "signup_otps",
     "users",
     "settings",
     "security_events",
@@ -6512,34 +6516,13 @@ def admin_collection(collection: str, u=Depends(admin_user)):
 
     docs = list(db[collection].find({}).sort("_id", DESCENDING))
 
-    # Never expose authentication secrets to the dashboard.
-    if collection in {"users", "admins"}:
-        for d in docs:
-            d.pop("password_hash", None)
-            d.pop("password", None)
-            d.pop("token", None)
-            d.pop("access_token", None)
-            d.pop("refresh_token", None)
-
-    if collection in {"password_otps", "signup_otps"}:
-        for d in docs:
-            d.pop("otp", None)
-            d.pop("otp_hash", None)
-            d.pop("code", None)
-            d.pop("token", None)
-
-    if collection == "sessions":
-        for d in docs:
-            d.pop("session", None)
-            d.pop("session_data", None)
-            d.pop("token", None)
-            d.pop("access_token", None)
-
+    # The allowlist above excludes authentication collections entirely.
+    # All remaining documents still pass through recursive field sanitization.
     if collection == "notification_jobs":
-        for d in docs:
-            d.pop("payload", None)
+        for document in docs:
+            document.pop("payload", None)
 
-    return [clean_doc(x) for x in docs]
+    return [clean_doc(document) for document in docs]
 
 def verify_razorpay_webhook_signature(raw, signature, secret):
     if not secret:
@@ -8080,6 +8063,7 @@ def startup():
     db.rate_limits.create_index([("reset_at",ASCENDING)], expireAfterSeconds=3600)
     db.sessions.create_index([("token_hash", ASCENDING)], unique=True)
     db.sessions.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0)
+    db.admin_auth_challenges.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0)
     db.campaign_email_schedules.create_index([("campaign_id", ASCENDING)], unique=True)
     db.campaign_email_schedules.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])
     db.campaign_broadcast_schedules.create_index([("status", ASCENDING), ("scheduled_at", ASCENDING)])
