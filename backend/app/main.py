@@ -6177,6 +6177,10 @@ def create_order(x:OrderIn,u=Depends(auth)):
 
     r = db.orders.insert_one(d)
     d["_id"] = r.inserted_id
+    try:
+        send_order_status_android_push(d, d["status"])
+    except Exception as exc:
+        print("ANDROID ORDER CREATED PUSH ERROR:", type(exc).__name__)
     if coupon_snapshot:
         db.coupons.update_one({"code": coupon_code}, {"$inc":{"used_count":1}})
 
