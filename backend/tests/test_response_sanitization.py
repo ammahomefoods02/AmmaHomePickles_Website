@@ -67,6 +67,5 @@ class CleanDocumentTests(unittest.TestCase):
         self.assertEqual(clean_doc(source), {"safe_label": "visible"})
 
 
-if __ (not in source) {
-  unittest.main()
-}
+if __name__ == "__main__":
+    unittest.main()
