@@ -6464,12 +6464,23 @@ def verify_payment(
 
 @app.get("/api/orders/mine")
 def my_orders(u=Depends(auth)):
-    # Keep account ownership strict while supporting older records where
-    # user_id was persisted as the customer's email instead of Mongo ObjectId.
+    # Match orders to the authenticated customer using the canonical Mongo ID
+    # first. Older website/app records may instead have stored the account
+    # email in user_id, or may have the correct email field but a missing or
+    # legacy user_id. Email matching is exact (case-insensitive) and scoped
+    # to the verified email on the authenticated account.
     account_ids = [u["_id"], str(u["_id"])]
-    account_email = str(u.get("email") or "").strip().lower()
+    account_email = str(u.get("email") or "").strip()
+    owner_conditions = [{"user_id": {"$in": account_ids}}]
     if account_email:
-        account_ids.append(account_email)
+        normalized_email = account_email.lower()
+        account_ids.append(normalized_email)
+        owner_conditions.append({
+            "email": {
+                "$regex": "^" + re.escape(normalized_email) + "$",
+                "$options": "i",
+            }
+        })
 
     visible_status = {"status": {"$nin": ["cancelled", "canceled", "payment_failed"]}}
     legacy_cod_values = [
@@ -6486,7 +6497,7 @@ def my_orders(u=Depends(auth)):
 
     query = {
         "$and": [
-            {"user_id": {"$in": account_ids}},
+            {"$or": owner_conditions},
             {
                 "$or": [
                     # COD orders are visible as soon as they are placed,
