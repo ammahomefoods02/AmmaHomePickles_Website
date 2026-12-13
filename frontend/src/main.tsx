@@ -5326,11 +5326,7 @@ function Admin() {
         e,
         deliveryData,
         addresses,
-        admins,
         messages,
-        password_otps,
-        sessions,
-        signup_otps,
         users,
       ] = await Promise.all([
         api("/admin/stats"),
@@ -5340,11 +5336,7 @@ function Admin() {
         api("/admin/email-logs"),
         api("/admin/delivery-settings"),
         api("/admin/collection/addresses"),
-        api("/admin/collection/admins"),
         api("/admin/collection/messages"),
-        api("/admin/collection/password_otps"),
-        api("/admin/collection/sessions"),
-        api("/admin/collection/signup_otps"),
         api("/admin/collection/users"),
       ]);
 
@@ -5359,11 +5351,11 @@ function Admin() {
 });
       setAdminCollections({
         addresses: Array.isArray(addresses) ? addresses : [],
-        admins: Array.isArray(admins) ? admins : [],
+        admins: [],
         messages: Array.isArray(messages) ? messages : [],
-        password_otps: Array.isArray(password_otps) ? password_otps : [],
-        sessions: Array.isArray(sessions) ? sessions : [],
-        signup_otps: Array.isArray(signup_otps) ? signup_otps : [],
+        password_otps: [],
+        sessions: [],
+        signup_otps: [],
         users: Array.isArray(users) ? users : [],
       });
     } catch (error) {
@@ -5458,15 +5450,6 @@ function Admin() {
     title: "ACCOUNTS",
     items: [
       ["users", "Users", UsersRound],
-      ["admins", "Admins", ShieldCheck],
-    ],
-  },
-  {
-    title: "SYSTEM",
-    items: [
-      ["sessions", "Sessions", Monitor],
-      ["password_otps", "Password OTPs", KeyRound],
-      ["signup_otps", "Signup OTPs", UserPlus],
     ],
   },
 ];
@@ -5489,26 +5472,6 @@ function Admin() {
       title: "Customer Accounts",
       collection: "users",
       data: adminCollections.users,
-    },
-    admins: {
-      title: "Admin Accounts",
-      collection: "admins",
-      data: adminCollections.admins,
-    },
-    sessions: {
-      title: "Active Sessions",
-      collection: "sessions",
-      data: adminCollections.sessions,
-    },
-    password_otps: {
-      title: "Password OTP Activity",
-      collection: "password_otps",
-      data: adminCollections.password_otps,
-    },
-    signup_otps: {
-      title: "Signup OTP Activity",
-      collection: "signup_otps",
-      data: adminCollections.signup_otps,
     },
   };
 
