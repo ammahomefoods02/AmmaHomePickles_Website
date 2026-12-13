@@ -1391,7 +1391,7 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
   const [customers, setCustomers] = useState<any[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [search, setSearch] = useState("");
-  const [channel, setChannel] = useState<"whatsapp" | "email" | "both">("both");
+  const [channel, setChannel] = useState<"whatsapp" | "email" | "both" | "android_push">("both");
   const [mode, setMode] = useState<"custom" | "campaign">("custom");
   const [campaignId, setCampaignId] = useState("");
   const [subject, setSubject] = useState("Amma Home Foods – A special update");
@@ -1561,16 +1561,16 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
           </table>
           {!customers.length && <EmptyState icon={Users} title="No customers found" text="Try another search or refresh the customer audience."/>}
         </div>
-        <p className="mk-channel-notice">Only customers with current marketing consent can be selected. The backend checks consent again immediately before delivery. Your current account settings store one combined preference covering email and WhatsApp; separate channel-level preferences are not yet available in the customer account screen.</p>
+        <p className="mk-channel-notice">Only customers with current marketing consent can be selected. The backend rechecks consent before delivery. Android Push additionally requires a registered Android device and promotional push consent on that device.</p>
       </section>
 
       <section className="mk-panel">
         <div className="mk-panel-head"><div><span>STEP 02 · COMPOSE</span><h3>Build your message</h3></div></div>
         <div className="mk-form-grid">
-          <label><span>Delivery channel</span><select value={channel} onChange={(e) => setChannel(e.target.value as any)}><option value="both">WhatsApp + Email</option><option value="whatsapp">WhatsApp only</option><option value="email">Email only</option></select></label>
+          <label><span>Delivery channel</span><select value={channel} onChange={(e) => setChannel(e.target.value as any)}><option value="both">WhatsApp + Email</option><option value="whatsapp">WhatsApp only</option><option value="email">Email only</option><option value="android_push">Android App Push Notification</option></select></label>
           <label><span>Message source</span><select value={mode} onChange={(e) => setMode(e.target.value as any)}><option value="custom">Independent custom message</option><option value="campaign">Use approved campaign details</option></select></label>
           {mode === "campaign" && <label className="full"><span>Approved campaign</span><select value={campaignId} onChange={(e) => setCampaignId(e.target.value)}><option value="">Select approved campaign</option>{activeCampaigns.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}</select></label>}
-          {channel !== "whatsapp" && <label className="full"><span>Email subject</span><input value={subject} maxLength={180} onChange={(e) => setSubject(e.target.value)}/></label>}
+          {channel !== "whatsapp" && <label className="full"><span>{channel === "android_push" ? "Notification title" : "Email subject"}</span><input value={subject} maxLength={180} onChange={(e) => setSubject(e.target.value)}/></label>}
           <label className="full"><span>Message content</span><textarea rows={6} maxLength={5000} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Write your personalised message..."/></label>
         </div>
         <div className="mk-token-help"><strong>Personalisation fields</strong><code>{"{{customer_name}}"}</code><code>{"{{campaign_name}}"}</code><code>{"{{order_count}}"}</code><code>{"{{website_url}}"}</code></div>
