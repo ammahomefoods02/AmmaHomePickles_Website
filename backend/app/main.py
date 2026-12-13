@@ -6083,7 +6083,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
         try:
             a = db.addresses.find_one({
                 "_id": __import__("bson").ObjectId(x.address_id),
-                "user_id": u["_id"]
+                "user_id": {"$in": _customer_address_owner_ids(u)}
             })
         except:
             a = None
