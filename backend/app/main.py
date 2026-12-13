@@ -3950,20 +3950,33 @@ def delete_product(pid: str, u=Depends(admin_user)):
         _public_catalog_cache_invalidate()
     return {"ok": True}
 # ---------- ADDRESSES ----------
+def _customer_address_owner_ids(u):
+    # Support records created by older website/app versions that stored the
+    # verified account email or stringified Mongo ID in user_id.
+    values = [u["_id"], str(u["_id"])]
+    email = str(u.get("email") or "").strip().lower()
+    if email:
+        values.append(email)
+    return list(dict.fromkeys(values))
+
 @app.get("/api/addresses")
 def addresses(u=Depends(auth)):
-    return [clean_doc(x) for x in db.addresses.find({"user_id":u["_id"]}).sort("created_at",DESCENDING)]
+    owner_ids = _customer_address_owner_ids(u)
+    return [clean_doc(x) for x in db.addresses.find({"user_id": {"$in": owner_ids}}).sort("created_at", DESCENDING)]
+
 @app.post("/api/addresses")
 def add_address(x:Address,u=Depends(auth)):
     d=x.model_dump(); d["user_id"]=u["_id"]; d["created_at"]=now()
+    owner_ids = _customer_address_owner_ids(u)
     if d.get("is_default"):
-        db.addresses.update_many({"user_id":u["_id"]},{"$set":{"is_default":False}})
+        db.addresses.update_many({"user_id": {"$in": owner_ids}}, {"$set": {"is_default": False}})
     r=db.addresses.insert_one(d); d["_id"]=r.inserted_id
     try:
         notify_account_change(u, "Address saved successfully", "A new delivery address was added to your Amma Home Foods account.")
     except Exception as exc:
         print("ADDRESS ADD NOTIFICATION ERROR:", str(exc))
     return clean_doc(d)
+
 @app.put("/api/addresses/{aid}")
 def edit_address(aid:str,x:Address,u=Depends(auth)):
     try:
@@ -3971,21 +3984,23 @@ def edit_address(aid:str,x:Address,u=Depends(auth)):
     except Exception:
         raise HTTPException(400, "Invalid address ID")
 
-    existing = db.addresses.find_one({"_id": address_id, "user_id": u["_id"]})
+    owner_ids = _customer_address_owner_ids(u)
+    owned_address = {"_id": address_id, "user_id": {"$in": owner_ids}}
+    existing = db.addresses.find_one(owned_address)
     if not existing:
         raise HTTPException(404, "Address not found")
 
     changes = x.model_dump(exclude_unset=True)
     if changes.get("is_default") is True:
         db.addresses.update_many(
-            {"user_id": u["_id"], "_id": {"$ne": address_id}},
+            {"user_id": {"$in": owner_ids}, "_id": {"$ne": address_id}},
             {"$set": {"is_default": False}},
         )
     db.addresses.update_one(
-        {"_id": address_id, "user_id": u["_id"]},
+        owned_address,
         {"$set": {**changes, "updated_at": now()}},
     )
-    updated = db.addresses.find_one({"_id": address_id, "user_id": u["_id"]})
+    updated = db.addresses.find_one(owned_address)
 
     try:
         notify_account_change(
@@ -3997,13 +4012,15 @@ def edit_address(aid:str,x:Address,u=Depends(auth)):
         print("ADDRESS UPDATE NOTIFICATION ERROR:", str(exc))
 
     return clean_doc(updated)
+
 @app.delete("/api/addresses/{aid}")
 def del_address(aid:str,u=Depends(auth)):
     try:
         address_id = __import__("bson").ObjectId(aid)
     except Exception:
         raise HTTPException(400, "Invalid address ID")
-    result = db.addresses.delete_one({"_id": address_id, "user_id": u["_id"]})
+    owner_ids = _customer_address_owner_ids(u)
+    result = db.addresses.delete_one({"_id": address_id, "user_id": {"$in": owner_ids}})
     if result.deleted_count == 0:
         raise HTTPException(404, "Address not found")
     try:
