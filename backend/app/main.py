@@ -581,6 +581,10 @@ class Address(BaseModel):
     name: str
     phone: str = ""
     address: str
+    # Structured fields are optional for compatibility with existing website
+    # addresses that store the complete delivery line in "address".
+    house: str = ""
+    street: str = ""
     city: str
     state: str = "Telangana"
     pincode: str
@@ -6389,36 +6393,47 @@ def verify_payment(
 
 @app.get("/api/orders/mine")
 def my_orders(u=Depends(auth)):
-    query = {
-        "$and": [
-            {
-                # Support both current ObjectId references and legacy string IDs.
-                "user_id": {"$in": [u["_id"], str(u["_id"])]},
-            },
-            {
-                "$or": [
-                    # COD orders are valid immediately.
-                    {
-                        "payment_method": "cod",
-                        "status": {"$nin": ["cancelled", "payment_failed"]},
-                    },
-                    # Razorpay orders are visible only after verified payment.
-                    {
-                        "payment_method": "razorpay",
-                        "payment_status": "paid",
-                        "status": {"$nin": ["cancelled", "payment_failed"]},
-                    },
-                ],
-            },
-        ],
+    # Keep account ownership strict while supporting older records where
+    # user_id was persisted as the customer's email instead of Mongo ObjectId.
+    account_ids = [u["_id"], str(u["_id"])]
+    account_email = str(u.get("email") or "").strip().lower()
+    if account_email:
+        account_ids.append(account_email)
+
+    visible_status = {"status": {"$nin": ["cancelled", "canceled", "payment_failed"]}}
+    legacy_cod_values = [
+        "cod", "COD", "Cash on Delivery", "cash on delivery",
+        "cash_on_delivery", "cash",
+    ]
+    cod_payment_fields = {
+        "$or": [
+            {"payment_method": {"$in": legacy_cod_values}},
+            {"payment": {"$in": legacy_cod_values}},
+            {"paymentMethod": {"$in": legacy_cod_values}},
+        ]
     }
 
-    orders = (
-        db.orders
-        .find(query)
-        .sort("created_at", DESCENDING)
-    )
+    query = {
+        "$and": [
+            {"user_id": {"$in": account_ids}},
+            {
+                "$or": [
+                    # COD orders are visible as soon as they are placed,
+                    # including legacy website/app field names.
+                    {"$and": [cod_payment_fields, visible_status]},
+                    # Online orders must have a confirmed successful payment.
+                    {
+                        "$and": [
+                            {"payment_status": {"$in": ["paid", "success", "completed"]}},
+                            visible_status,
+                        ]
+                    },
+                ]
+            },
+        ]
+    }
 
+    orders = db.orders.find(query).sort("created_at", DESCENDING)
     return [clean_doc(x) for x in orders]
 @app.get("/api/orders/track/{tracking_id}")
 def track(tracking_id: str):
