@@ -4013,33 +4013,56 @@ def _customer_address_owner_ids(u):
         values.append(email)
     return list(dict.fromkeys(values))
 
+
+def _customer_address_owner_query(u):
+    # Legacy email values may have mixed casing. Match only the authenticated
+    # account's exact email (escaped and case-insensitive), never phone/name.
+    conditions = [{"user_id": {"$in": _customer_address_owner_ids(u)}}]
+    email = str(u.get("email") or "").strip()
+    if email:
+        conditions.append({
+            "user_id": {
+                "$regex": "^" + re.escape(email) + "$",
+                "$options": "i",
+            }
+        })
+    return {"$or": conditions}
+
+
 @app.get("/api/addresses")
 def addresses(u=Depends(auth)):
-    owner_ids = _customer_address_owner_ids(u)
-    return [clean_doc(x) for x in db.addresses.find({"user_id": {"$in": owner_ids}}).sort("created_at", DESCENDING)]
+    return [
+        clean_doc(x)
+        for x in db.addresses.find(_customer_address_owner_query(u)).sort("created_at", DESCENDING)
+    ]
+
 
 @app.post("/api/addresses")
-def add_address(x:Address,u=Depends(auth)):
-    d=x.model_dump(); d["user_id"]=u["_id"]; d["created_at"]=now()
-    owner_ids = _customer_address_owner_ids(u)
+def add_address(x: Address, u=Depends(auth)):
+    d = x.model_dump()
+    d["user_id"] = u["_id"]
+    d["created_at"] = now()
+    owner_query = _customer_address_owner_query(u)
     if d.get("is_default"):
-        db.addresses.update_many({"user_id": {"$in": owner_ids}}, {"$set": {"is_default": False}})
-    r=db.addresses.insert_one(d); d["_id"]=r.inserted_id
+        db.addresses.update_many(owner_query, {"$set": {"is_default": False}})
+    r = db.addresses.insert_one(d)
+    d["_id"] = r.inserted_id
     try:
         notify_account_change(u, "Address saved successfully", "A new delivery address was added to your Amma Home Foods account.")
     except Exception as exc:
         print("ADDRESS ADD NOTIFICATION ERROR:", str(exc))
     return clean_doc(d)
 
+
 @app.put("/api/addresses/{aid}")
-def edit_address(aid:str,x:Address,u=Depends(auth)):
+def edit_address(aid: str, x: Address, u=Depends(auth)):
     try:
         address_id = __import__("bson").ObjectId(aid)
     except Exception:
         raise HTTPException(400, "Invalid address ID")
 
-    owner_ids = _customer_address_owner_ids(u)
-    owned_address = {"_id": address_id, "user_id": {"$in": owner_ids}}
+    owner_query = _customer_address_owner_query(u)
+    owned_address = {"_id": address_id, **owner_query}
     existing = db.addresses.find_one(owned_address)
     if not existing:
         raise HTTPException(404, "Address not found")
@@ -4047,7 +4070,7 @@ def edit_address(aid:str,x:Address,u=Depends(auth)):
     changes = x.model_dump(exclude_unset=True)
     if changes.get("is_default") is True:
         db.addresses.update_many(
-            {"user_id": {"$in": owner_ids}, "_id": {"$ne": address_id}},
+            {"$and": [owner_query, {"_id": {"$ne": address_id}}]},
             {"$set": {"is_default": False}},
         )
     db.addresses.update_one(
@@ -4067,21 +4090,24 @@ def edit_address(aid:str,x:Address,u=Depends(auth)):
 
     return clean_doc(updated)
 
+
 @app.delete("/api/addresses/{aid}")
-def del_address(aid:str,u=Depends(auth)):
+def del_address(aid: str, u=Depends(auth)):
     try:
         address_id = __import__("bson").ObjectId(aid)
     except Exception:
         raise HTTPException(400, "Invalid address ID")
-    owner_ids = _customer_address_owner_ids(u)
-    result = db.addresses.delete_one({"_id": address_id, "user_id": {"$in": owner_ids}})
+    result = db.addresses.delete_one({
+        "_id": address_id,
+        **_customer_address_owner_query(u),
+    })
     if result.deleted_count == 0:
         raise HTTPException(404, "Address not found")
     try:
         notify_account_change(u, "Address removed", "A saved delivery address was removed from your account.")
     except Exception as exc:
         print("ADDRESS DELETE NOTIFICATION ERROR:", str(exc))
-    return {"ok":True}
+    return {"ok": True}
 
 # =========================================================
 # EMAIL / PDF / WHATSAPP
