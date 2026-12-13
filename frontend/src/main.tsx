@@ -282,26 +282,41 @@ function showToast(
   );
 }
 function Provider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<UserT | null>(null),
-    [cart, setCart] = useState<CartItem[]>(() =>
-      JSON.parse(localStorage.getItem("cart") || "[]"),
-    );
+  const [user, setUser] = useState<UserT | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cart, setCart] = useState<CartItem[]>(() =>
+    JSON.parse(localStorage.getItem("cart") || "[]"),
+  );
   useEffect(() => {
     let active = true;
-    api("/auth/me").then(async (result: any) => {
-      if (!active) return;
-      if (result?.csrf_token) setCsrfToken(result.csrf_token);
-      if (result?.user && !csrfToken) {
-        try {
-          await api("/auth/csrf/recover", { method: "POST" });
-        } catch {
-          // A later protected action may require signing in again.
+    const restoreSession = async () => {
+      try {
+        const result: any = await api("/auth/me");
+        if (!active) return;
+        if (result?.user && !csrfToken) {
+          try {
+            const recovered: any = await api("/auth/csrf/recover", { method: "POST" });
+            if (typeof recovered?.csrf_token === "string") setCsrfToken(recovered.csrf_token);
+          } catch {
+            // Keep the verified session visible; protected writes can request a fresh login if needed.
+          }
+        } else if (typeof result?.csrf_token === "string") {
+          setCsrfToken(result.csrf_token);
         }
+        if (active) setUser(result?.user || null);
+      } catch {
+        if (active) setUser(null);
+      } finally {
+        if (active) setAuthReady(true);
       }
-      if (active) setUser(result?.user || null);
-    }).catch(() => { if (active) setUser(null); });
+    };
+    void restoreSession();
     const onStorage = (event: StorageEvent) => {
-      if (event.key === "ahf:logout" && event.newValue) { setUser(null); setCsrfToken(null); }
+      if (event.key === "ahf:logout" && event.newValue) {
+        setUser(null);
+        setCsrfToken(null);
+        setAuthReady(true);
+      }
     };
     window.addEventListener("storage", onStorage);
     return () => { active = false; window.removeEventListener("storage", onStorage); };
@@ -359,9 +374,9 @@ function Provider({ children }: { children: React.ReactNode }) {
   }, 0);
   return (
     <AppCtx.Provider
-      value={{ user, setUser, cart, add, remove, qty, total, savings, logout }}
+      value={{ user, setUser, authReady, cart, add, remove, qty, total, savings, logout }}
     >
-      {children}
+      {authReady ? children : <div role="status" aria-live="polite" style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24, color: "#286744", fontWeight: 700 }}>Restoring your Amma Home Foods session…</div>}
     </AppCtx.Provider>
   );
 }
@@ -1780,8 +1795,11 @@ function ProductDetail() {
 }
 
 function Login() {
-  const { setUser } = useApp();
+  const { setUser, user, authReady } = useApp();
   const nav = useNavigate();
+  useEffect(() => {
+    if (authReady && user) nav(user.role === "admin" ? "/admin" : "/account", { replace: true });
+  }, [authReady, user, nav]);
 
   const [mode, setMode] = useState<"login" | "signup">("login");
 
