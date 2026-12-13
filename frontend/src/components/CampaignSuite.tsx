@@ -1518,9 +1518,23 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
   };
 
   const inspectDeliveries = async (jobId: string) => {
-    setActiveJob(jobId);
-    try { setDeliveries((await req(`/admin/marketing/messages/${jobId}/deliveries`)) || []); }
-    catch (e: any) { setNotice(e.message); }
+    setActiveJob((current) => current === jobId ? "" : jobId);
+    setDeliveries([]);
+    try {
+      const rows = await req(`/admin/marketing/messages/${jobId}/deliveries`);
+      setDeliveries(Array.isArray(rows) ? rows : []);
+      if (!Array.isArray(rows) || rows.length === 0) {
+        setNotice("No recipient delivery records were saved for this job. Refresh after the backend diagnostic update is deployed.");
+      }
+    } catch (e: any) {
+      setDeliveries([{
+        _id: `request-error-${jobId}`,
+        status: "error",
+        error: e?.message || "Could not load recipient details.",
+        channel: "diagnostics",
+      }]);
+      setNotice(e?.message || "Could not load recipient details.");
+    }
   };
 
   const cancelJob = async (jobId: string) => {
@@ -1662,7 +1676,7 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
                 </div>
                 <div>
                   <span className={`mk-status ${["completed"].includes(job.status) ? "success" : ["failed", "blocked", "needs_review"].includes(job.status) ? "danger" : "warning"}`}><i />{job.status}</span>
-                  <button className="mk-secondary-btn" type="button" onClick={() => inspectDeliveries(job._id)}>View recipients</button>
+                  <button className="mk-secondary-btn" type="button" aria-expanded={activeJob === job._id} aria-label={activeJob === job._id ? "Hide recipient details" : "View recipient details"} onClick={() => void inspectDeliveries(job._id)}>{activeJob === job._id ? "Hide recipients" : "View recipients"}</button>
                   {job.status === "queued" && <>
                     <button className="mk-secondary-btn" type="button" onClick={() => { setRescheduleJob(job._id); setRescheduleAt(""); }}>Change time</button>
                     <button className="mk-secondary-btn" type="button" onClick={() => cancelJob(job._id)}>Cancel</button>
@@ -1678,7 +1692,7 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
           ))}
           {!jobs.length && <p className="mk-channel-notice">No custom messages have been created yet.</p>}
         </div>
-        {activeJob && <div className="mk-delivery-details"><strong>Recipient delivery details</strong>{deliveries.map((d) => <div key={d._id}><span>{d.customer?.name || "Customer"} · {d.channel}</span><span className={`mk-status ${d.status === "sent" ? "success" : d.status === "failed" ? "danger" : "warning"}`}><i/>{d.status}</span></div>)}</div>}
+        {activeJob && <div className="mk-delivery-details"><strong>Recipient delivery details</strong>{deliveries.map((d) => <div key={d._id}><span>{d.customer?.name || "Customer"} · {d.channel}</span><span className={`mk-status ${d.status === "sent" ? "success" : ["failed", "error"].includes(d.status) ? "danger" : "warning"}`}><i/>{d.status}</span>{d.error && <small className="mk-delivery-reason">{d.error}</small>}</div>)}{!deliveries.length && <p className="mk-channel-notice">No recipient details returned for this job.</p>}</div>}
       </section>
       <p className="mk-channel-notice">Delivery is processed by the backend worker. On a sleeping/free host, scheduled delivery can be delayed until the service wakes. A worker interruption during sending is marked for manual review to avoid accidental duplicate messages.</p>
     </div>
