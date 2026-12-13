@@ -2140,8 +2140,30 @@ def run_due_custom_marketing_messages():
                         skipped += 1
                         continue
                     if channel == "android_push":
-                        push_devices = list(db.android_push_tokens.find({"user_id": customer["_id"], "consent": True, "marketing_opt_in": True}))
+                        # Keep a delivery record even when no eligible device exists.
+                        # This makes skipped push recipients diagnosable in the admin UI
+                        # without exposing the underlying FCM registration token.
+                        registered_devices = list(db.android_push_tokens.find({"user_id": customer["_id"]}, {"consent": 1, "marketing_opt_in": 1}))
+                        push_devices = [
+                            device for device in registered_devices
+                            if device.get("consent") is True and device.get("marketing_opt_in") is True
+                        ]
                         if not push_devices:
+                            if not registered_devices:
+                                skip_reason = "No Android device is registered to this customer account. Open the installed app, sign in to this same customer account, and enable Android notifications."
+                                skip_code = "android_device_not_registered"
+                            elif not any(device.get("consent") is True for device in registered_devices):
+                                skip_reason = "Android promotional push consent is not enabled for this device."
+                                skip_code = "android_push_consent_missing"
+                            else:
+                                skip_reason = "Android promotional marketing consent is not enabled for this device."
+                                skip_code = "android_marketing_consent_missing"
+                            db.marketing_delivery_logs.insert_one({
+                                "job_id": job["_id"], "customer_id": customer["_id"], "channel": channel,
+                                "status": "skipped", "reason_code": skip_code, "error": skip_reason,
+                                "registered_device_count": len(registered_devices),
+                                "eligible_device_count": 0, "created_at": now(), "updated_at": now(),
+                            })
                             skipped += 1
                             continue
                     log = {
