@@ -1510,9 +1510,17 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
           scheduled_at: scheduleIso,
         }),
       });
-      setNotice(`${result.message} Eligible recipients: ${result.eligible_recipients}. Job: ${result.job?.status || "queued"}.`);
+      if (!result?.ok || !result?.job?._id) {
+        throw new Error("The server did not confirm that the message job was created. Refresh Execution History before trying again.");
+      }
+      const successNotice = `${result.message || "Message job created."} Eligible recipients: ${result.eligible_recipients ?? selectedIds.length}. Job: ${result.job.status || "queued"} · ID: ${result.job._id}.`;
       setScheduledAt("");
-      await loadJobs();
+      setNotice(successNotice);
+      try {
+        await loadJobs();
+      } catch (refreshError: any) {
+        setNotice(`${successNotice} Execution History could not refresh: ${refreshError.message || "Please use Refresh jobs."}`);
+      }
     } catch (e: any) { setNotice(e.message || "Could not create message job."); }
     finally { setBusy(false); }
   };
