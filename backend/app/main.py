@@ -2136,9 +2136,14 @@ def run_due_custom_marketing_messages():
                 rendered = _render_custom_marketing_text(base_message, customer, campaign)
                 for channel in (["email", "whatsapp"] if job.get("channel") == "both" else [job.get("channel")]):
                     contact = str(customer.get("email") or "").strip() if channel == "email" else str(customer.get("phone") or "").strip()
-                    if not contact:
+                    if channel != "android_push" and not contact:
                         skipped += 1
                         continue
+                    if channel == "android_push":
+                        push_devices = list(db.android_push_tokens.find({"user_id": customer["_id"], "consent": True, "marketing_opt_in": True}))
+                        if not push_devices:
+                            skipped += 1
+                            continue
                     log = {
                         "job_id": job["_id"], "customer_id": customer["_id"], "channel": channel,
                         "status": "sending", "created_at": now(), "updated_at": now(),
@@ -2146,7 +2151,34 @@ def run_due_custom_marketing_messages():
                     log_result = db.marketing_delivery_logs.insert_one(log)
                     try:
                         rendered_subject = _render_custom_marketing_text(job.get("subject", "Amma Home Foods"), customer, campaign)
-                        if channel == "email":
+                        if channel == "android_push":
+                            messaging = _firebase_messaging()
+                            delivered = 0
+                            for device in push_devices:
+                                token = str(device.get("token") or "").strip()
+                                if not token:
+                                    continue
+                                notification_args = {"title": rendered_subject[:180] or "Amma Home Foods", "body": rendered[:1000]}
+                                if message_image:
+                                    notification_args["image"] = str(message_image)
+                                try:
+                                    messaging.send(messaging.Message(
+                                        notification=messaging.Notification(**notification_args),
+                                        data={"type": "custom_marketing", "url": cta_link},
+                                        token=token,
+                                        android=messaging.AndroidConfig(priority="high"),
+                                    ))
+                                    delivered += 1
+                                except Exception as push_exc:
+                                    if str(getattr(push_exc, "code", "")).upper().endswith("UNREGISTERED"):
+                                        db.android_push_tokens.delete_one({"_id": device["_id"]})
+                                    print("CUSTOM ANDROID PUSH ERROR:", type(push_exc).__name__)
+                            ok = delivered > 0
+                            if not ok:
+                                db.marketing_delivery_logs.update_one({"_id": log_result.inserted_id}, {"$set": {"status": "failed", "updated_at": now(), "error": "No registered device accepted the push."}})
+                                failed += 1
+                                continue
+                        elif channel == "email":
                             safe_body = html.escape(rendered).replace("\n", "<br>")
                             safe_title = html.escape(str((campaign or {}).get("hero_title") or rendered_subject))
                             safe_customer_name = html.escape(str(customer.get("name") or "Customer"))
@@ -8434,7 +8466,7 @@ class BroadcastScheduleIn(BaseModel):
 
 class CustomMarketingMessageIn(BaseModel):
     customer_ids: list[str] = Field(min_length=1, max_length=2000)
-    channel: Literal["whatsapp", "email", "both"]
+    channel: Literal["whatsapp", "email", "both", "android_push"]
     subject: str = Field(default="Amma Home Foods update", max_length=180)
     message: str = Field(min_length=1, max_length=5000)
     image_url: Optional[str] = Field(default=None, max_length=2048)
@@ -9028,6 +9060,11 @@ def create_custom_marketing_message(x: CustomMarketingMessageIn, u=Depends(admin
         raise HTTPException(400, "Selected eligible customers do not have email addresses")
     if x.channel in {"whatsapp", "both"} and not any(str(c.get("phone") or "").strip() for c in eligible):
         raise HTTPException(400, "Selected eligible customers do not have phone numbers")
+    if x.channel == "android_push":
+        push_user_ids = {str(d.get("user_id")) for d in db.android_push_tokens.find({"consent": True, "marketing_opt_in": True}, {"user_id": 1}) if d.get("user_id")}
+        eligible = [c for c in eligible if str(c["_id"]) in push_user_ids]
+        if not eligible:
+            raise HTTPException(400, "No selected customers have a registered Android device with promotional push consent.")
     scheduled_at = now()
     if x.scheduled_at:
         try: scheduled_at = datetime.fromisoformat(x.scheduled_at.replace("Z", "+00:00"))
