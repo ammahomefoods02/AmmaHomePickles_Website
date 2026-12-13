@@ -5317,6 +5317,18 @@ function Admin() {
   const load = async () => {
     setLoading(true);
 
+    // Load each dashboard service independently. A failure in an optional
+    // collection must never prevent orders, products, customers or stats
+    // from rendering.
+    const safeLoad = async <T,>(label: string, request: Promise<T>, fallback: T): Promise<T> => {
+      try {
+        return await request;
+      } catch (error) {
+        console.error(`Admin service failed: ${label}`, error);
+        return fallback;
+      }
+    };
+
     try {
       const [
         s,
@@ -5329,26 +5341,26 @@ function Admin() {
         messages,
         users,
       ] = await Promise.all([
-        api("/admin/stats"),
-        api("/admin/orders"),
-        api("/admin/products"),
-        api("/admin/customers"),
-        api("/admin/email-logs"),
-        api("/admin/delivery-settings"),
-        api("/admin/collection/addresses"),
-        api("/admin/collection/messages"),
-        api("/admin/collection/users"),
+        safeLoad("statistics", api("/admin/stats"), {}),
+        safeLoad("orders", api("/admin/orders"), []),
+        safeLoad("products", api("/admin/products"), []),
+        safeLoad("customers", api("/admin/customers"), []),
+        safeLoad("email logs", api("/admin/email-logs"), []),
+        safeLoad("delivery settings", api("/admin/delivery-settings"), {}),
+        safeLoad("addresses", api("/admin/collection/addresses"), []),
+        safeLoad("messages", api("/admin/collection/messages"), []),
+        safeLoad("users", api("/admin/collection/users"), []),
       ]);
 
-      setStats(s || {});
+      setStats(s && typeof s === "object" ? s : {});
       setOrders(Array.isArray(o) ? o : []);
       setProducts(Array.isArray(p) ? p : []);
       setCustomers(Array.isArray(c) ? c : []);
       setEmails(Array.isArray(e) ? e : []);
       setDeliverySettings({
-  enabled: Boolean(deliveryData?.enabled),
-  charge: Number(deliveryData?.charge || 0),
-});
+        enabled: Boolean(deliveryData?.enabled),
+        charge: Number(deliveryData?.charge || 0),
+      });
       setAdminCollections({
         addresses: Array.isArray(addresses) ? addresses : [],
         admins: [],
@@ -5358,8 +5370,6 @@ function Admin() {
         signup_otps: [],
         users: Array.isArray(users) ? users : [],
       });
-    } catch (error) {
-      console.error("Admin dashboard loading failed:", error);
     } finally {
       setLoading(false);
     }
