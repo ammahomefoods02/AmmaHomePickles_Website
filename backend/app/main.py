@@ -1702,7 +1702,10 @@ def send_order_status_android_push(order: dict, status: str) -> tuple[int, int]:
                     "url": track_url,
                 },
                 token=token,
-                android=messaging.AndroidConfig(priority="high"),
+                android=messaging.AndroidConfig(
+                    priority="high",
+                    notification=messaging.AndroidNotification(channel_id="order_updates"),
+                ),
             ))
             sent += 1
             db.android_push_deliveries.insert_one({
