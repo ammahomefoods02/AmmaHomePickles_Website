@@ -6033,8 +6033,13 @@ STATUS = [
 ]
 def order_number(): return "AHF-"+datetime.now().strftime("%Y%m%d")+"-"+secrets.token_hex(3).upper()
 def expire_abandoned_razorpay_orders():
+    """
+    Expire genuinely abandoned Razorpay checkouts only after checking the
+    provider. A captured payment must always win over the local timeout.
+    Provider/API errors and still-active payment attempts remain pending so
+    the next scheduler pass can safely retry reconciliation.
+    """
     cutoff = now() - timedelta(minutes=30)
-
     expired = list(
         db.orders.find(
             {
@@ -6046,7 +6051,79 @@ def expire_abandoned_razorpay_orders():
         )
     )
 
+    expired_count = 0
     for order in expired:
+        try:
+            rz = razorpay.Client(auth=(
+                os.getenv("RAZORPAY_KEY_ID", ""),
+                os.getenv("RAZORPAY_KEY_SECRET", ""),
+            ))
+            payment_list = rz.order.payments(order.get("razorpay_order_id"))
+            payments = payment_list.get("items", []) if isinstance(payment_list, dict) else []
+        except Exception as exc:
+            print("RAZORPAY TIMEOUT RECONCILIATION ERROR:", type(exc).__name__)
+            # Never convert an order to failed when provider state is unknown.
+            continue
+
+        expected_amount = int(round(float(order.get("total", 0)) * 100))
+        captured = next((
+            payment for payment in payments
+            if payment.get("status") == "captured"
+            and payment.get("order_id") == order.get("razorpay_order_id")
+            and int(payment.get("amount", 0) or 0) == expected_amount
+        ), None)
+
+        if captured:
+            paid_at = now()
+            result = db.orders.update_one(
+                {
+                    "_id": order["_id"],
+                    "payment_method": "razorpay",
+                    "razorpay_order_id": order.get("razorpay_order_id"),
+                    "payment_status": "payment_pending",
+                    "status": "payment_pending",
+                },
+                {
+                    "$set": {
+                        "payment_status": "paid",
+                        "payment_id": captured.get("id"),
+                        "payment_verified_at": paid_at,
+                        "status": "confirmed",
+                        "updated_at": paid_at,
+                    },
+                    "$push": {
+                        "status_history": {
+                            "status": "confirmed",
+                            "at": paid_at,
+                            "source": "razorpay_timeout_reconciliation",
+                        }
+                    },
+                },
+            )
+            latest = db.orders.find_one({"_id": order["_id"]})
+            if latest and latest.get("payment_status") == "paid":
+                if result.modified_count:
+                    try:
+                        send_order_status_android_push(latest, "payment_success")
+                    except Exception as exc:
+                        print("ANDROID TIMEOUT RECOVERY PUSH ERROR:", type(exc).__name__)
+                enqueue_job(
+                    "order_confirmation",
+                    {"order_id": str(latest["_id"]), "email_kind": "payment_confirmation"},
+                    dedupe_key=f"order-confirmation:{latest['_id']}",
+                )
+                enqueue_job(
+                    "admin_order_alert",
+                    {"order_id": str(latest["_id"])},
+                    dedupe_key=f"admin-order-alert:{latest['_id']}",
+                )
+            continue
+
+        # An authorized or newly-created attempt may still be settling/captured.
+        # Keep it pending rather than sending a false payment-failed message.
+        if any(payment.get("status") in {"created", "authorized"} for payment in payments):
+            continue
+
         payment_failed_at = now()
         result = db.orders.update_one(
             {
@@ -6066,7 +6143,7 @@ def expire_abandoned_razorpay_orders():
                     "status_history": {
                         "status": "payment_failed",
                         "at": payment_failed_at,
-                        "source": "payment_timeout",
+                        "source": "payment_timeout_provider_checked",
                     }
                 },
             },
@@ -6074,13 +6151,14 @@ def expire_abandoned_razorpay_orders():
 
         if result.modified_count != 1:
             continue
+        expired_count += 1
         latest = db.orders.find_one({"_id": order["_id"]})
         try:
             send_order_status_whatsapp(latest, "payment_failed")
         except Exception:
             pass
 
-    return len(expired)
+    return expired_count
 def find_product_by_reference(reference: str, active_only: bool = True):
     """Resolve catalogue references sent by web/mobile clients: Mongo ID or product slug."""
     value = str(reference or "").strip()
