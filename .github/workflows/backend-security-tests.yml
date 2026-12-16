@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - security/recursive-response-sanitization
+      - fix/android-customer-notification-feed-2026-12
     paths:
       - "backend/**"
       - ".github/workflows/backend-security-tests.yml"
