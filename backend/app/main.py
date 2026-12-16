@@ -6583,6 +6583,17 @@ def reconcile_razorpay_payment(oid: str, u=Depends(auth)):
     # Idempotent success: a webhook or signature verification may already
     # have confirmed the same order while the app was returning from UPI.
     if order.get("payment_status") == "paid" and order.get("status") == "confirmed":
+        # Stable dedupe keys safely restore confirmation jobs if callbacks raced.
+        enqueue_job(
+            "order_confirmation",
+            {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"},
+            dedupe_key=f"order-confirmation:{order['_id']}",
+        )
+        enqueue_job(
+            "admin_order_alert",
+            {"order_id": str(order["_id"])},
+            dedupe_key=f"admin-order-alert:{order['_id']}",
+        )
         return {"verified": True, "paid": True, "order": clean_doc(order)}
 
     try:
@@ -6650,16 +6661,19 @@ def reconcile_razorpay_payment(oid: str, u=Depends(auth)):
             send_order_status_android_push(order, "payment_success")
         except Exception as exc:
             print("ANDROID RECONCILED PAYMENT PUSH ERROR:", type(exc).__name__)
-        enqueue_job(
-            "order_confirmation",
-            {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"},
-            dedupe_key=f"order-confirmation:{order['_id']}",
-        )
-        enqueue_job(
-            "admin_order_alert",
-            {"order_id": str(order["_id"])},
-            dedupe_key=f"admin-order-alert:{order['_id']}",
-        )
+
+    # Stable dedupe keys make notification enqueueing safe when webhook,
+    # signature verification and app-resume reconciliation race one another.
+    enqueue_job(
+        "order_confirmation",
+        {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"},
+        dedupe_key=f"order-confirmation:{order['_id']}",
+    )
+    enqueue_job(
+        "admin_order_alert",
+        {"order_id": str(order["_id"])},
+        dedupe_key=f"admin-order-alert:{order['_id']}",
+    )
 
     return {"verified": True, "paid": True, "order": clean_doc(order)}
 
