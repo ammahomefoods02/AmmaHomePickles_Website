@@ -1612,6 +1612,9 @@ def record_customer_order_notification(order: dict, status: str, event_key: str 
     elif clean_status == "payment_pending":
         title = "PAYMENT PENDING"
         message = "Your order is saved and is waiting for successful online payment."
+    elif clean_status == "payment_cod_pending":
+        title = "COD PAYMENT PENDING"
+        message = "Cash on Delivery is selected. Pay the delivery amount when your order arrives."
     order_id = str(order.get("_id") or order.get("id") or "")
     order_number = str(order.get("order_number") or order.get("order_id") or "")
     dedupe_key = str(event_key or clean_status)
@@ -6338,6 +6341,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
     d["_id"] = r.inserted_id
     try:
         send_order_status_android_push(d, d["status"])
+        if x.payment_method == "cod":
+            record_customer_order_notification(d, "payment_cod_pending")
     except Exception as exc:
         print("ANDROID ORDER CREATED PUSH ERROR:", type(exc).__name__)
     if coupon_snapshot:
