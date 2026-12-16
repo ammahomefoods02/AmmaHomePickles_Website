@@ -8457,7 +8457,7 @@ def startup():
     db.orders.create_index([("awb",ASCENDING)])
     db.notification_jobs.create_index([("status",ASCENDING),("next_attempt_at",ASCENDING)])
     db.notification_jobs.create_index([("dedupe_key",ASCENDING)], unique=True, sparse=True)
-    db.customer_notifications.create_index([("dedupe_key", ASCENDING)], unique=True)
+    db.customer_notifications.create_index([("dedupe_key", ASCENDING)], unique=True, sparse=True)
     db.customer_notifications.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
     db.whatsapp_inbound_messages.create_index([("message_id", ASCENDING)], unique=True, sparse=True)
     db.whatsapp_inbound_messages.create_index([("status", ASCENDING), ("received_at", DESCENDING)])
