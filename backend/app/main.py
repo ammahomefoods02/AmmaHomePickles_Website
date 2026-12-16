@@ -1594,8 +1594,54 @@ def _firebase_messaging():
     return messaging
 
 
+def record_customer_order_notification(order: dict, status: str, event_key: str = "") -> None:
+    """Persist an idempotent, account-scoped in-app order notification."""
+    user_id = order.get("user_id")
+    if not user_id:
+        return
+    clean_status = str(status or "").strip().lower()
+    if not clean_status:
+        return
+    content = whatsapp_status_content(order, clean_status)
+    title = content.get("title", "ORDER UPDATE")
+    message = content.get("message", "Your order has a new update.")
+    if clean_status == "payment_success":
+        title = "PAYMENT SUCCESSFUL"
+        message = "Your online payment was received successfully. Your order is confirmed."
+    elif clean_status == "payment_pending":
+        title = "PAYMENT PENDING"
+        message = "Your order is saved and is waiting for successful online payment."
+    order_id = str(order.get("_id") or order.get("id") or "")
+    order_number = str(order.get("order_number") or order.get("order_id") or "")
+    dedupe_key = str(event_key or clean_status)
+    if not order_id:
+        return
+    notification_id = f"{order_id}:{dedupe_key}"
+    notification = {
+        "_id": notification_id,
+        "user_id": user_id,
+        "order_id": order_id,
+        "order_number": order_number,
+        "status": clean_status,
+        "title": title.title(),
+        "message": message,
+        "created_at": now(),
+        "read_at": None,
+    }
+    try:
+        db.customer_notifications.update_one(
+            {"_id": notification_id},
+            {"$setOnInsert": notification},
+            upsert=True,
+        )
+    except Exception as exc:
+        # Notification persistence must not interrupt checkout or order updates.
+        print("CUSTOMER IN-APP NOTIFICATION ERROR:", type(exc).__name__)
+
+
 def send_order_status_android_push(order: dict, status: str) -> tuple[int, int]:
-    """Send status updates only to signed-in users who opted in to order notifications."""
+    """Persist the customer feed event, then send push only to opted-in devices."""
+    record_customer_order_notification(order, status)
     user_id = order.get("user_id")
     if not user_id:
         return (0, 0)
@@ -6467,6 +6513,12 @@ def verify_payment(
                 "Order payment state changed; please refresh and check your order"
             )
 
+    # Store and push the successful payment event once payment verification succeeds.
+    try:
+        send_order_status_android_push(order, "payment_success")
+    except Exception as exc:
+        print("ANDROID PAYMENT SUCCESS PUSH ERROR:", type(exc).__name__)
+
     # ---------------------------------------------
     # 5. SHIPROCKET CREATION IS MANUAL
     # ---------------------------------------------
@@ -6526,13 +6578,18 @@ def my_orders(u=Depends(auth)):
             {"$or": owner_conditions},
             {
                 "$or": [
-                    # COD orders are visible as soon as they are placed,
-                    # including legacy website/app field names.
+                    # COD orders are visible as soon as they are placed.
                     {"$and": [cod_payment_fields, visible_status]},
-                    # Online orders must have a confirmed successful payment.
+                    # Online orders remain visible while payment is pending,
+                    # then continue to appear after successful payment.
                     {
                         "$and": [
-                            {"payment_status": {"$in": ["paid", "success", "completed"]}},
+                            {
+                                "$or": [
+                                    {"payment_status": {"$in": ["payment_pending", "pending", "paid", "success", "completed"]}},
+                                    {"status": "payment_pending"},
+                                ]
+                            },
                             visible_status,
                         ]
                     },
@@ -9238,6 +9295,49 @@ def ai_image(prompt:str,u=Depends(admin_user)):
             return {"ok":True,"url":result.get("secure_url"),"public_id":result.get("public_id")}
         raise ValueError("Unsupported image response")
     except Exception as e: raise HTTPException(502,f"AI image generation failed: {e}")
+
+@app.get("/api/notifications/mine")
+def customer_notifications_mine(u=Depends(auth)):
+    if u.get("role") != "customer":
+        raise HTTPException(403, "Customer account required")
+    query = {"user_id": u["_id"]}
+    notifications = [
+        clean_doc(item)
+        for item in db.customer_notifications.find(query).sort("created_at", DESCENDING).limit(100)
+    ]
+    unread_count = db.customer_notifications.count_documents({
+        **query,
+        "$or": [{"read_at": None}, {"read_at": {"$exists": False}}],
+    })
+    return {"notifications": notifications, "unread_count": unread_count}
+
+
+@app.post("/api/notifications/{notification_id}/read")
+def customer_notification_read(notification_id: str, u=Depends(auth)):
+    if u.get("role") != "customer":
+        raise HTTPException(403, "Customer account required")
+    result = db.customer_notifications.update_one(
+        {"_id": notification_id, "user_id": u["_id"]},
+        {"$set": {"read_at": now()}},
+    )
+    if result.matched_count != 1:
+        raise HTTPException(404, "Notification not found")
+    return {"ok": True}
+
+
+@app.post("/api/notifications/read-all")
+def customer_notifications_read_all(u=Depends(auth)):
+    if u.get("role") != "customer":
+        raise HTTPException(403, "Customer account required")
+    result = db.customer_notifications.update_many(
+        {
+            "user_id": u["_id"],
+            "$or": [{"read_at": None}, {"read_at": {"$exists": False}}],
+        },
+        {"$set": {"read_at": now()}},
+    )
+    return {"ok": True, "updated": result.modified_count}
+
 
 @app.post("/api/push/android/register")
 def register_android_push(x: AndroidPushRegistrationIn, u=Depends(auth)):
