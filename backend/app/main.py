@@ -6331,7 +6331,12 @@ def create_order(x:OrderIn,u=Depends(auth)):
             "currency": "INR",
             "receipt": d["order_number"],
             "notes": {
-                "order_number": d["order_number"]
+                "order_number": str(d["order_number"])[:256],
+                "customer_name": str(d.get("customer_name") or "")[:256],
+                "customer_phone": str(d.get("phone") or "")[:256],
+                "customer_email": str(d.get("email") or "")[:256],
+                "delivery_address": ", ".join(str(d.get("shipping", {}).get(k) or "") for k in ("address", "city", "state", "pincode"))[:256],
+                "items_summary": ", ".join(f"{item.get('name', 'Item')} {item.get('weight', '')} x{item.get('quantity', 1)}" for item in d.get("items", []))[:256],
             }
         })
 
@@ -6556,6 +6561,108 @@ def verify_payment(
         "order": clean_doc(order),
         "shiprocket": shiprocket_result,
     }
+
+@app.post("/api/orders/{oid}/reconcile-payment")
+def reconcile_razorpay_payment(oid: str, u=Depends(auth)):
+    """
+    Recover a UPI payment when Android's external-app return callback is
+    incomplete. The server checks Razorpay's authenticated order-payments
+    API; the client cannot mark an order paid by supplying its own status.
+    """
+    try:
+        object_id = __import__("bson").ObjectId(oid)
+    except Exception:
+        raise HTTPException(404, "Order not found")
+
+    order = db.orders.find_one({"_id": object_id, "user_id": u["_id"]})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    if order.get("payment_method") != "razorpay" or not order.get("razorpay_order_id"):
+        raise HTTPException(400, "This is not a Razorpay order")
+
+    # Idempotent success: a webhook or signature verification may already
+    # have confirmed the same order while the app was returning from UPI.
+    if order.get("payment_status") == "paid" and order.get("status") == "confirmed":
+        return {"verified": True, "paid": True, "order": clean_doc(order)}
+
+    try:
+        rz = razorpay.Client(auth=(
+            os.getenv("RAZORPAY_KEY_ID", ""),
+            os.getenv("RAZORPAY_KEY_SECRET", ""),
+        ))
+        payment_list = rz.order.payments(order["razorpay_order_id"])
+        payments = payment_list.get("items", []) if isinstance(payment_list, dict) else []
+    except Exception as exc:
+        print("RAZORPAY PAYMENT RECONCILIATION ERROR:", type(exc).__name__)
+        raise HTTPException(502, "Unable to check payment status with Razorpay. Please retry.")
+
+    expected_amount = int(round(float(order.get("total", 0)) * 100))
+    captured = next((
+        payment for payment in payments
+        if payment.get("status") == "captured"
+        and payment.get("order_id") == order.get("razorpay_order_id")
+        and int(payment.get("amount", 0) or 0) == expected_amount
+    ), None)
+
+    if not captured:
+        return {
+            "verified": False,
+            "paid": False,
+            "status": order.get("payment_status") or "payment_pending",
+            "message": "Razorpay has not confirmed a captured payment yet.",
+        }
+
+    payment_id = captured.get("id")
+    paid_at = now()
+    result = db.orders.update_one(
+        {
+            "_id": order["_id"],
+            "payment_method": "razorpay",
+            "razorpay_order_id": order["razorpay_order_id"],
+            "$or": [
+                {"payment_status": {"$ne": "paid"}},
+                {"status": {"$ne": "confirmed"}},
+            ],
+        },
+        {
+            "$set": {
+                "payment_status": "paid",
+                "payment_id": payment_id,
+                "payment_verified_at": paid_at,
+                "status": "confirmed",
+                "updated_at": paid_at,
+            },
+            "$push": {
+                "status_history": {
+                    "status": "confirmed",
+                    "at": paid_at,
+                    "source": "razorpay_server_reconciliation",
+                }
+            },
+        },
+    )
+    order = db.orders.find_one({"_id": order["_id"]})
+    if not order or order.get("payment_status") != "paid" or order.get("payment_id") != payment_id:
+        raise HTTPException(409, "Payment was captured but the order state needs support review.")
+
+    if result.modified_count:
+        try:
+            send_order_status_android_push(order, "payment_success")
+        except Exception as exc:
+            print("ANDROID RECONCILED PAYMENT PUSH ERROR:", type(exc).__name__)
+        enqueue_job(
+            "order_confirmation",
+            {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"},
+            dedupe_key=f"order-confirmation:{order['_id']}",
+        )
+        enqueue_job(
+            "admin_order_alert",
+            {"order_id": str(order["_id"])},
+            dedupe_key=f"admin-order-alert:{order['_id']}",
+        )
+
+    return {"verified": True, "paid": True, "order": clean_doc(order)}
+
 
 @app.get("/api/orders/mine")
 def my_orders(u=Depends(auth)):
