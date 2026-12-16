@@ -1445,6 +1445,7 @@ def whatsapp_status_content(order, status: str) -> dict:
     content = {
         "pending": ("ORDER RECEIVED", "Your order has been received successfully and is waiting to be processed.", "green"),
         "payment_pending": ("PAYMENT PENDING", "Your order is waiting for successful online payment.", "gold"),
+        "payment_success": ("PAYMENT SUCCESSFUL", "Your online payment was received successfully and your order is confirmed.", "green"),
         "confirmed": ("ORDER CONFIRMED", "Your order is confirmed and has been accepted by Amma Home Foods.", "green"),
         "processing": ("ORDER BEING PREPARED", "Your order is now being freshly prepared and carefully packed.", "green"),
         "packed": ("ORDER PACKED", "Your order has been carefully packed and is ready for shipment.", "green"),
@@ -1594,8 +1595,57 @@ def _firebase_messaging():
     return messaging
 
 
+def record_customer_order_notification(order: dict, status: str, event_key: str = "") -> None:
+    """Persist an idempotent, account-scoped in-app order notification."""
+    user_id = order.get("user_id")
+    if not user_id:
+        return
+    clean_status = str(status or "").strip().lower()
+    if not clean_status:
+        return
+    content = whatsapp_status_content(order, clean_status)
+    title = content.get("title", "ORDER UPDATE")
+    message = content.get("message", "Your order has a new update.")
+    if clean_status == "payment_success":
+        title = "PAYMENT SUCCESSFUL"
+        message = "Your online payment was received successfully. Your order is confirmed."
+    elif clean_status == "payment_pending":
+        title = "PAYMENT PENDING"
+        message = "Your order is saved and is waiting for successful online payment."
+    elif clean_status == "payment_cod_pending":
+        title = "COD PAYMENT PENDING"
+        message = "Cash on Delivery is selected. Pay the delivery amount when your order arrives."
+    order_id = str(order.get("_id") or order.get("id") or "")
+    order_number = str(order.get("order_number") or order.get("order_id") or "")
+    dedupe_key = str(event_key or clean_status)
+    if not order_id:
+        return
+    notification_id = f"{order_id}:{dedupe_key}"
+    notification = {
+        "_id": notification_id,
+        "user_id": user_id,
+        "order_id": order_id,
+        "order_number": order_number,
+        "status": clean_status,
+        "title": title.title(),
+        "message": message,
+        "created_at": now(),
+        "read_at": None,
+    }
+    try:
+        db.customer_notifications.update_one(
+            {"_id": notification_id},
+            {"$setOnInsert": notification},
+            upsert=True,
+        )
+    except Exception as exc:
+        # Notification persistence must not interrupt checkout or order updates.
+        print("CUSTOMER IN-APP NOTIFICATION ERROR:", type(exc).__name__)
+
+
 def send_order_status_android_push(order: dict, status: str) -> tuple[int, int]:
-    """Send status updates only to signed-in users who opted in to order notifications."""
+    """Persist the customer feed event, then send push only to opted-in devices."""
+    record_customer_order_notification(order, status)
     user_id = order.get("user_id")
     if not user_id:
         return (0, 0)
@@ -2282,6 +2332,10 @@ def signup_request_otp(x: Signup):
     name = x.name.strip()
     phone = x.phone.strip()
 
+    # Share one per-email bucket across initial requests and resends. This
+    # prevents alternating the two endpoints to bypass the OTP rate limit.
+    rate_limit_or_429(f"signup-email:{email}", 5, 600)
+
     if not normalize_indian_mobile(phone):
         raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
 
@@ -2620,13 +2674,20 @@ def rate_limit_or_429(key: str, limit: int, window_seconds: int):
 
 def apply_rate_limit(request: Request):
     path = request.url.path.rstrip("/") or "/"
-    rule = RATE_LIMITS.get(path)
+    rate_key_path = path
+    if path in {"/api/auth/signup/request-otp", "/api/auth/signup/resend-otp"}:
+        # Both endpoints share one IP bucket so alternating request/resend
+        # cannot double the allowed OTP sends.
+        rule = (5, 600)
+        rate_key_path = "/api/auth/signup/otp"
+    else:
+        rule = RATE_LIMITS.get(path)
     if not rule and request.method.upper() == "POST" and path.startswith("/api/orders/") and path.endswith("/verify-payment"):
         rule = (10, 60)
     if not rule:
         return
     limit, window = rule
-    rate_limit_or_429(f"ip:{request_ip(request)}:{path}", limit, window)
+    rate_limit_or_429(f"ip:{request_ip(request)}:{rate_key_path}", limit, window)
 
 
 def enqueue_job(job_type: str, payload: dict, delay_seconds: int = 0, dedupe_key: str = ""):
@@ -6270,7 +6331,12 @@ def create_order(x:OrderIn,u=Depends(auth)):
             "currency": "INR",
             "receipt": d["order_number"],
             "notes": {
-                "order_number": d["order_number"]
+                "order_number": str(d["order_number"])[:256],
+                "customer_name": str(d.get("customer_name") or "")[:256],
+                "customer_phone": str(d.get("phone") or "")[:256],
+                "customer_email": str(d.get("email") or "")[:256],
+                "delivery_address": ", ".join(str(d.get("shipping", {}).get(k) or "") for k in ("address", "city", "state", "pincode"))[:256],
+                "items_summary": ", ".join(f"{item.get('name', 'Item')} {item.get('weight', '')} x{item.get('quantity', 1)}" for item in d.get("items", []))[:256],
             }
         })
 
@@ -6278,6 +6344,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
 
     r = db.orders.insert_one(d)
     d["_id"] = r.inserted_id
+    if x.payment_method == "cod":
+        record_customer_order_notification(d, "payment_cod_pending")
     try:
         send_order_status_android_push(d, d["status"])
     except Exception as exc:
@@ -6467,6 +6535,12 @@ def verify_payment(
                 "Order payment state changed; please refresh and check your order"
             )
 
+    # Store and push the successful payment event once payment verification succeeds.
+    try:
+        send_order_status_android_push(order, "payment_success")
+    except Exception as exc:
+        print("ANDROID PAYMENT SUCCESS PUSH ERROR:", type(exc).__name__)
+
     # ---------------------------------------------
     # 5. SHIPROCKET CREATION IS MANUAL
     # ---------------------------------------------
@@ -6487,6 +6561,108 @@ def verify_payment(
         "order": clean_doc(order),
         "shiprocket": shiprocket_result,
     }
+
+@app.post("/api/orders/{oid}/reconcile-payment")
+def reconcile_razorpay_payment(oid: str, u=Depends(auth)):
+    """
+    Recover a UPI payment when Android's external-app return callback is
+    incomplete. The server checks Razorpay's authenticated order-payments
+    API; the client cannot mark an order paid by supplying its own status.
+    """
+    try:
+        object_id = __import__("bson").ObjectId(oid)
+    except Exception:
+        raise HTTPException(404, "Order not found")
+
+    order = db.orders.find_one({"_id": object_id, "user_id": u["_id"]})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    if order.get("payment_method") != "razorpay" or not order.get("razorpay_order_id"):
+        raise HTTPException(400, "This is not a Razorpay order")
+
+    # Idempotent success: a webhook or signature verification may already
+    # have confirmed the same order while the app was returning from UPI.
+    if order.get("payment_status") == "paid" and order.get("status") == "confirmed":
+        return {"verified": True, "paid": True, "order": clean_doc(order)}
+
+    try:
+        rz = razorpay.Client(auth=(
+            os.getenv("RAZORPAY_KEY_ID", ""),
+            os.getenv("RAZORPAY_KEY_SECRET", ""),
+        ))
+        payment_list = rz.order.payments(order["razorpay_order_id"])
+        payments = payment_list.get("items", []) if isinstance(payment_list, dict) else []
+    except Exception as exc:
+        print("RAZORPAY PAYMENT RECONCILIATION ERROR:", type(exc).__name__)
+        raise HTTPException(502, "Unable to check payment status with Razorpay. Please retry.")
+
+    expected_amount = int(round(float(order.get("total", 0)) * 100))
+    captured = next((
+        payment for payment in payments
+        if payment.get("status") == "captured"
+        and payment.get("order_id") == order.get("razorpay_order_id")
+        and int(payment.get("amount", 0) or 0) == expected_amount
+    ), None)
+
+    if not captured:
+        return {
+            "verified": False,
+            "paid": False,
+            "status": order.get("payment_status") or "payment_pending",
+            "message": "Razorpay has not confirmed a captured payment yet.",
+        }
+
+    payment_id = captured.get("id")
+    paid_at = now()
+    result = db.orders.update_one(
+        {
+            "_id": order["_id"],
+            "payment_method": "razorpay",
+            "razorpay_order_id": order["razorpay_order_id"],
+            "$or": [
+                {"payment_status": {"$ne": "paid"}},
+                {"status": {"$ne": "confirmed"}},
+            ],
+        },
+        {
+            "$set": {
+                "payment_status": "paid",
+                "payment_id": payment_id,
+                "payment_verified_at": paid_at,
+                "status": "confirmed",
+                "updated_at": paid_at,
+            },
+            "$push": {
+                "status_history": {
+                    "status": "confirmed",
+                    "at": paid_at,
+                    "source": "razorpay_server_reconciliation",
+                }
+            },
+        },
+    )
+    order = db.orders.find_one({"_id": order["_id"]})
+    if not order or order.get("payment_status") != "paid" or order.get("payment_id") != payment_id:
+        raise HTTPException(409, "Payment was captured but the order state needs support review.")
+
+    if result.modified_count:
+        try:
+            send_order_status_android_push(order, "payment_success")
+        except Exception as exc:
+            print("ANDROID RECONCILED PAYMENT PUSH ERROR:", type(exc).__name__)
+        enqueue_job(
+            "order_confirmation",
+            {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"},
+            dedupe_key=f"order-confirmation:{order['_id']}",
+        )
+        enqueue_job(
+            "admin_order_alert",
+            {"order_id": str(order["_id"])},
+            dedupe_key=f"admin-order-alert:{order['_id']}",
+        )
+
+    return {"verified": True, "paid": True, "order": clean_doc(order)}
+
 
 @app.get("/api/orders/mine")
 def my_orders(u=Depends(auth)):
@@ -6526,13 +6702,18 @@ def my_orders(u=Depends(auth)):
             {"$or": owner_conditions},
             {
                 "$or": [
-                    # COD orders are visible as soon as they are placed,
-                    # including legacy website/app field names.
+                    # COD orders are visible as soon as they are placed.
                     {"$and": [cod_payment_fields, visible_status]},
-                    # Online orders must have a confirmed successful payment.
+                    # Online orders remain visible while payment is pending,
+                    # then continue to appear after successful payment.
                     {
                         "$and": [
-                            {"payment_status": {"$in": ["paid", "success", "completed"]}},
+                            {
+                                "$or": [
+                                    {"payment_status": {"$in": ["payment_pending", "pending", "paid", "success", "completed"]}},
+                                    {"status": "payment_pending"},
+                                ]
+                            },
                             visible_status,
                         ]
                     },
@@ -7021,6 +7202,12 @@ async def razorpay_webhook(
                 or order.get("payment_id") != payment_id
             ):
                 return {"ok": False, "reason": "order_state_conflict"}
+
+        # Persist the same payment event for the app feed and opted-in Android devices.
+        try:
+            send_order_status_android_push(order, "payment_success")
+        except Exception as exc:
+            print("ANDROID WEBHOOK PAYMENT PUSH ERROR:", type(exc).__name__)
 
         # Queue customer and admin notifications after a validated payment.
         # Dedupe keys prevent duplicate notifications across checkout and webhook.
@@ -9238,6 +9425,49 @@ def ai_image(prompt:str,u=Depends(admin_user)):
             return {"ok":True,"url":result.get("secure_url"),"public_id":result.get("public_id")}
         raise ValueError("Unsupported image response")
     except Exception as e: raise HTTPException(502,f"AI image generation failed: {e}")
+
+@app.get("/api/notifications/mine")
+def customer_notifications_mine(u=Depends(auth)):
+    if u.get("role") != "customer":
+        raise HTTPException(403, "Customer account required")
+    query = {"user_id": u["_id"]}
+    notifications = [
+        clean_doc(item)
+        for item in db.customer_notifications.find(query).sort("created_at", DESCENDING).limit(100)
+    ]
+    unread_count = db.customer_notifications.count_documents({
+        **query,
+        "$or": [{"read_at": None}, {"read_at": {"$exists": False}}],
+    })
+    return {"notifications": notifications, "unread_count": unread_count}
+
+
+@app.post("/api/notifications/{notification_id}/read")
+def customer_notification_read(notification_id: str, u=Depends(auth)):
+    if u.get("role") != "customer":
+        raise HTTPException(403, "Customer account required")
+    result = db.customer_notifications.update_one(
+        {"_id": notification_id, "user_id": u["_id"]},
+        {"$set": {"read_at": now()}},
+    )
+    if result.matched_count != 1:
+        raise HTTPException(404, "Notification not found")
+    return {"ok": True}
+
+
+@app.post("/api/notifications/read-all")
+def customer_notifications_read_all(u=Depends(auth)):
+    if u.get("role") != "customer":
+        raise HTTPException(403, "Customer account required")
+    result = db.customer_notifications.update_many(
+        {
+            "user_id": u["_id"],
+            "$or": [{"read_at": None}, {"read_at": {"$exists": False}}],
+        },
+        {"$set": {"read_at": now()}},
+    )
+    return {"ok": True, "updated": result.modified_count}
+
 
 @app.post("/api/push/android/register")
 def register_android_push(x: AndroidPushRegistrationIn, u=Depends(auth)):
