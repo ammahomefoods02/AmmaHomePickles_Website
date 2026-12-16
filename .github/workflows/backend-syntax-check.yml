@@ -1,0 +1,33 @@
+name: Backend syntax check
+
+on:
+  push:
+    branches:
+      - repair/android-order-notifications-2026-12
+    paths:
+      - "backend/app/main.py"
+      - ".github/workflows/backend-syntax-check.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "backend/app/main.py"
+      - ".github/workflows/backend-syntax-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile backend source
+        run: python -m compileall -q backend/app/main.py

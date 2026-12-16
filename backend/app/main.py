@@ -1594,9 +1594,69 @@ def _firebase_messaging():
     return messaging
 
 
+def _resolve_order_customer_user_id(order: dict):
+    """Resolve an order's legacy or current owner to the canonical Mongo user ID."""
+    raw_user_id = order.get("user_id")
+    ObjectId = __import__("bson").ObjectId
+    if raw_user_id:
+        if isinstance(raw_user_id, str):
+            if ObjectId.is_valid(raw_user_id):
+                return ObjectId(raw_user_id)
+            account = db.users.find_one({
+                "email": {"$regex": "^" + re.escape(raw_user_id.strip()) + "$", "$options": "i"}
+            })
+            if account:
+                return account["_id"]
+        return raw_user_id
+    email = str(order.get("email") or "").strip()
+    if email:
+        account = db.users.find_one({
+            "email": {"$regex": "^" + re.escape(email) + "$", "$options": "i"}
+        })
+        if account:
+            return account["_id"]
+    return None
+
+
+def record_customer_order_notification(order: dict, status: str) -> None:
+    """Persist an account-scoped in-app notification, regardless of push opt-in."""
+    user_id = _resolve_order_customer_user_id(order)
+    order_id = order.get("_id")
+    if not user_id or not order_id:
+        return
+    clean_status = str(status or "").strip().lower()
+    if not clean_status:
+        return
+    content = whatsapp_status_content(order, clean_status)
+    dedupe_key = f"order-status:{order_id}:{clean_status}"
+    try:
+        db.customer_notifications.update_one(
+            {"dedupe_key": dedupe_key},
+            {"$setOnInsert": {
+                "dedupe_key": dedupe_key,
+                "user_id": user_id,
+                "order_id": order_id,
+                "order_number": str(order.get("order_number") or ""),
+                "status": clean_status,
+                "title": content["title"],
+                "message": content["message"],
+                "created_at": now(),
+                "read_at": None,
+                "source": "order_status",
+            }},
+            upsert=True,
+        )
+    except Exception as exc:
+        print("CUSTOMER IN-APP NOTIFICATION ERROR:", type(exc).__name__)
+
+
 def send_order_status_android_push(order: dict, status: str) -> tuple[int, int]:
-    """Send status updates only to signed-in users who opted in to order notifications."""
-    user_id = order.get("user_id")
+    """Persist the in-app event and send push only to opted-in signed-in devices."""
+    try:
+        record_customer_order_notification(order, status)
+    except Exception as exc:
+        print("CUSTOMER NOTIFICATION RECORD ERROR:", type(exc).__name__)
+    user_id = _resolve_order_customer_user_id(order)
     if not user_id:
         return (0, 0)
     devices = list(db.android_push_tokens.find({
@@ -1642,7 +1702,10 @@ def send_order_status_android_push(order: dict, status: str) -> tuple[int, int]:
                     "url": track_url,
                 },
                 token=token,
-                android=messaging.AndroidConfig(priority="high"),
+                android=messaging.AndroidConfig(
+                    priority="high",
+                    notification=messaging.AndroidNotification(channel_id="order_updates"),
+                ),
             ))
             sent += 1
             db.android_push_deliveries.insert_one({
@@ -6467,6 +6530,13 @@ def verify_payment(
                 "Order payment state changed; please refresh and check your order"
             )
 
+    # Record the payment confirmation in the customer inbox and send the
+    # same deduplicated push event used by website order updates.
+    try:
+        send_order_status_android_push(order, "confirmed")
+    except Exception as exc:
+        print("PAYMENT SUCCESS NOTIFICATION ERROR:", type(exc).__name__)
+
     # ---------------------------------------------
     # 5. SHIPROCKET CREATION IS MANUAL
     # ---------------------------------------------
@@ -6490,17 +6560,13 @@ def verify_payment(
 
 @app.get("/api/orders/mine")
 def my_orders(u=Depends(auth)):
-    # Match orders to the authenticated customer using the canonical Mongo ID
-    # first. Older website/app records may instead have stored the account
-    # email in user_id, or may have the correct email field but a missing or
-    # legacy user_id. Email matching is exact (case-insensitive) and scoped
-    # to the verified email on the authenticated account.
+    # Return the complete order history for this verified account, including
+    # online orders awaiting payment and orders that later failed or were cancelled.
     account_ids = [u["_id"], str(u["_id"])]
     account_email = str(u.get("email") or "").strip()
     owner_conditions = [{"user_id": {"$in": account_ids}}]
     if account_email:
         normalized_email = account_email.lower()
-        account_ids.append(normalized_email)
         owner_conditions.append({
             "email": {
                 "$regex": "^" + re.escape(normalized_email) + "$",
@@ -6508,39 +6574,7 @@ def my_orders(u=Depends(auth)):
             }
         })
 
-    visible_status = {"status": {"$nin": ["cancelled", "canceled", "payment_failed"]}}
-    legacy_cod_values = [
-        "cod", "COD", "Cash on Delivery", "cash on delivery",
-        "cash_on_delivery", "cash",
-    ]
-    cod_payment_fields = {
-        "$or": [
-            {"payment_method": {"$in": legacy_cod_values}},
-            {"payment": {"$in": legacy_cod_values}},
-            {"paymentMethod": {"$in": legacy_cod_values}},
-        ]
-    }
-
-    query = {
-        "$and": [
-            {"$or": owner_conditions},
-            {
-                "$or": [
-                    # COD orders are visible as soon as they are placed,
-                    # including legacy website/app field names.
-                    {"$and": [cod_payment_fields, visible_status]},
-                    # Online orders must have a confirmed successful payment.
-                    {
-                        "$and": [
-                            {"payment_status": {"$in": ["paid", "success", "completed"]}},
-                            visible_status,
-                        ]
-                    },
-                ]
-            },
-        ]
-    }
-
+    query = {"$or": owner_conditions}
     orders = db.orders.find(query).sort("created_at", DESCENDING)
     return [clean_doc(x) for x in orders]
 @app.get("/api/orders/track/{tracking_id}")
@@ -7021,6 +7055,13 @@ async def razorpay_webhook(
                 or order.get("payment_id") != payment_id
             ):
                 return {"ok": False, "reason": "order_state_conflict"}
+
+        # Record the customer-facing payment confirmation. The unique in-app
+        # notification key and push-delivery dedupe make verify + webhook safe.
+        try:
+            send_order_status_android_push(order, "confirmed")
+        except Exception as exc:
+            print("PAYMENT WEBHOOK NOTIFICATION ERROR:", type(exc).__name__)
 
         # Queue customer and admin notifications after a validated payment.
         # Dedupe keys prevent duplicate notifications across checkout and webhook.
@@ -8416,6 +8457,8 @@ def startup():
     db.orders.create_index([("awb",ASCENDING)])
     db.notification_jobs.create_index([("status",ASCENDING),("next_attempt_at",ASCENDING)])
     db.notification_jobs.create_index([("dedupe_key",ASCENDING)], unique=True, sparse=True)
+    db.customer_notifications.create_index([("dedupe_key", ASCENDING)], unique=True, sparse=True)
+    db.customer_notifications.create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
     db.whatsapp_inbound_messages.create_index([("message_id", ASCENDING)], unique=True, sparse=True)
     db.whatsapp_inbound_messages.create_index([("status", ASCENDING), ("received_at", DESCENDING)])
     db.whatsapp_messages.create_index([("phone", ASCENDING), ("created_at", DESCENDING)])
@@ -9267,6 +9310,47 @@ def unregister_android_push(x: AndroidPushTokenIn, u=Depends(auth)):
         "user_id": u["_id"],
     })
     return {"ok": True, "removed": result.deleted_count > 0}
+
+
+@app.get("/api/notifications/mine")
+def customer_notifications(u=Depends(auth)):
+    docs = list(
+        db.customer_notifications.find({"user_id": u["_id"]})
+        .sort("created_at", DESCENDING)
+        .limit(100)
+    )
+    unread_count = db.customer_notifications.count_documents({
+        "user_id": u["_id"],
+        "read_at": None,
+    })
+    return {
+        "notifications": [clean_doc(doc) for doc in docs],
+        "unread_count": unread_count,
+    }
+
+
+@app.post("/api/notifications/read-all")
+def mark_all_customer_notifications_read(u=Depends(auth)):
+    result = db.customer_notifications.update_many(
+        {"user_id": u["_id"], "read_at": None},
+        {"$set": {"read_at": now()}},
+    )
+    return {"ok": True, "updated": result.modified_count}
+
+
+@app.post("/api/notifications/{notification_id}/read")
+def mark_customer_notification_read(notification_id: str, u=Depends(auth)):
+    try:
+        object_id = __import__("bson").ObjectId(notification_id)
+    except Exception:
+        raise HTTPException(400, "Invalid notification ID")
+    result = db.customer_notifications.update_one(
+        {"_id": object_id, "user_id": u["_id"]},
+        {"$set": {"read_at": now()}},
+    )
+    if result.matched_count == 0:
+        raise HTTPException(404, "Notification not found")
+    return {"ok": True}
 
 
 @app.post("/api/push/subscribe")
