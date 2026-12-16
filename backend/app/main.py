@@ -6531,9 +6531,9 @@ def verify_payment(
             )
 
     # Record the payment confirmation in the customer inbox and send the
-    # same deduplicated push/WhatsApp status used by website order updates.
+    # same deduplicated push event used by website order updates.
     try:
-        send_order_status_whatsapp(order, "confirmed")
+        send_order_status_android_push(order, "confirmed")
     except Exception as exc:
         print("PAYMENT SUCCESS NOTIFICATION ERROR:", type(exc).__name__)
 
@@ -7059,7 +7059,7 @@ async def razorpay_webhook(
         # Record the customer-facing payment confirmation. The unique in-app
         # notification key and push-delivery dedupe make verify + webhook safe.
         try:
-            send_order_status_whatsapp(order, "confirmed")
+            send_order_status_android_push(order, "confirmed")
         except Exception as exc:
             print("PAYMENT WEBHOOK NOTIFICATION ERROR:", type(exc).__name__)
 
