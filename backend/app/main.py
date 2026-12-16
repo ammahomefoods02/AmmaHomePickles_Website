@@ -2329,6 +2329,10 @@ def signup_request_otp(x: Signup):
     name = x.name.strip()
     phone = x.phone.strip()
 
+    # Share one per-email bucket across initial requests and resends. This
+    # prevents alternating the two endpoints to bypass the OTP rate limit.
+    rate_limit_or_429(f"signup-email:{email}", 5, 600)
+
     if not normalize_indian_mobile(phone):
         raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
 
@@ -2667,13 +2671,20 @@ def rate_limit_or_429(key: str, limit: int, window_seconds: int):
 
 def apply_rate_limit(request: Request):
     path = request.url.path.rstrip("/") or "/"
-    rule = RATE_LIMITS.get(path)
+    rate_key_path = path
+    if path in {"/api/auth/signup/request-otp", "/api/auth/signup/resend-otp"}:
+        # Both endpoints share one IP bucket so alternating request/resend
+        # cannot double the allowed OTP sends.
+        rule = (5, 600)
+        rate_key_path = "/api/auth/signup/otp"
+    else:
+        rule = RATE_LIMITS.get(path)
     if not rule and request.method.upper() == "POST" and path.startswith("/api/orders/") and path.endswith("/verify-payment"):
         rule = (10, 60)
     if not rule:
         return
     limit, window = rule
-    rate_limit_or_429(f"ip:{request_ip(request)}:{path}", limit, window)
+    rate_limit_or_429(f"ip:{request_ip(request)}:{rate_key_path}", limit, window)
 
 
 def enqueue_job(job_type: str, payload: dict, delay_seconds: int = 0, dedupe_key: str = ""):
