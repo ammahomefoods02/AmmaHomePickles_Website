@@ -6033,8 +6033,13 @@ STATUS = [
 ]
 def order_number(): return "AHF-"+datetime.now().strftime("%Y%m%d")+"-"+secrets.token_hex(3).upper()
 def expire_abandoned_razorpay_orders():
+    """
+    Expire genuinely abandoned Razorpay checkouts only after checking the
+    provider. A captured payment must always win over the local timeout.
+    Provider/API errors and still-active payment attempts remain pending so
+    the next scheduler pass can safely retry reconciliation.
+    """
     cutoff = now() - timedelta(minutes=30)
-
     expired = list(
         db.orders.find(
             {
@@ -6046,7 +6051,79 @@ def expire_abandoned_razorpay_orders():
         )
     )
 
+    expired_count = 0
     for order in expired:
+        try:
+            rz = razorpay.Client(auth=(
+                os.getenv("RAZORPAY_KEY_ID", ""),
+                os.getenv("RAZORPAY_KEY_SECRET", ""),
+            ))
+            payment_list = rz.order.payments(order.get("razorpay_order_id"))
+            payments = payment_list.get("items", []) if isinstance(payment_list, dict) else []
+        except Exception as exc:
+            print("RAZORPAY TIMEOUT RECONCILIATION ERROR:", type(exc).__name__)
+            # Never convert an order to failed when provider state is unknown.
+            continue
+
+        expected_amount = int(round(float(order.get("total", 0)) * 100))
+        captured = next((
+            payment for payment in payments
+            if payment.get("status") == "captured"
+            and payment.get("order_id") == order.get("razorpay_order_id")
+            and int(payment.get("amount", 0) or 0) == expected_amount
+        ), None)
+
+        if captured:
+            paid_at = now()
+            result = db.orders.update_one(
+                {
+                    "_id": order["_id"],
+                    "payment_method": "razorpay",
+                    "razorpay_order_id": order.get("razorpay_order_id"),
+                    "payment_status": "payment_pending",
+                    "status": "payment_pending",
+                },
+                {
+                    "$set": {
+                        "payment_status": "paid",
+                        "payment_id": captured.get("id"),
+                        "payment_verified_at": paid_at,
+                        "status": "confirmed",
+                        "updated_at": paid_at,
+                    },
+                    "$push": {
+                        "status_history": {
+                            "status": "confirmed",
+                            "at": paid_at,
+                            "source": "razorpay_timeout_reconciliation",
+                        }
+                    },
+                },
+            )
+            latest = db.orders.find_one({"_id": order["_id"]})
+            if latest and latest.get("payment_status") == "paid":
+                if result.modified_count:
+                    try:
+                        send_order_status_android_push(latest, "payment_success")
+                    except Exception as exc:
+                        print("ANDROID TIMEOUT RECOVERY PUSH ERROR:", type(exc).__name__)
+                enqueue_job(
+                    "order_confirmation",
+                    {"order_id": str(latest["_id"]), "email_kind": "payment_confirmation"},
+                    dedupe_key=f"order-confirmation:{latest['_id']}",
+                )
+                enqueue_job(
+                    "admin_order_alert",
+                    {"order_id": str(latest["_id"])},
+                    dedupe_key=f"admin-order-alert:{latest['_id']}",
+                )
+            continue
+
+        # An authorized or newly-created attempt may still be settling/captured.
+        # Keep it pending rather than sending a false payment-failed message.
+        if any(payment.get("status") in {"created", "authorized"} for payment in payments):
+            continue
+
         payment_failed_at = now()
         result = db.orders.update_one(
             {
@@ -6066,7 +6143,7 @@ def expire_abandoned_razorpay_orders():
                     "status_history": {
                         "status": "payment_failed",
                         "at": payment_failed_at,
-                        "source": "payment_timeout",
+                        "source": "payment_timeout_provider_checked",
                     }
                 },
             },
@@ -6074,13 +6151,14 @@ def expire_abandoned_razorpay_orders():
 
         if result.modified_count != 1:
             continue
+        expired_count += 1
         latest = db.orders.find_one({"_id": order["_id"]})
         try:
             send_order_status_whatsapp(latest, "payment_failed")
         except Exception:
             pass
 
-    return len(expired)
+    return expired_count
 def find_product_by_reference(reference: str, active_only: bool = True):
     """Resolve catalogue references sent by web/mobile clients: Mongo ID or product slug."""
     value = str(reference or "").strip()
@@ -6922,6 +7000,107 @@ def stats(u=Depends(admin_user)):
 @app.get("/api/admin/orders")
 def admin_orders(u=Depends(admin_user)):
     return [clean_doc(x) for x in db.orders.find({}).sort("created_at",DESCENDING)]
+
+
+@app.post("/api/admin/orders/by-number/{order_number}/reconcile-payment")
+def admin_reconcile_razorpay_order_by_number(order_number: str, u=Depends(admin_user)):
+    """
+    Admin-only recovery for an existing Razorpay order whose local status was
+    incorrectly timed out. The order is marked paid only after Razorpay's
+    authenticated API confirms a captured payment with matching order ID and
+    exact amount. The public order number is used so support does not need the
+    internal MongoDB ObjectId.
+    """
+    order = db.orders.find_one({"order_number": order_number})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    if str(order.get("payment_method") or "").lower() != "razorpay" or not order.get("razorpay_order_id"):
+        raise HTTPException(400, "This is not a Razorpay order")
+
+    if order.get("payment_status") == "paid" and order.get("status") == "confirmed":
+        enqueue_job(
+            "order_confirmation",
+            {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"},
+            dedupe_key=f"order-confirmation:{order['_id']}",
+        )
+        enqueue_job(
+            "admin_order_alert",
+            {"order_id": str(order["_id"])},
+            dedupe_key=f"admin-order-alert:{order['_id']}",
+        )
+        return {"verified": True, "paid": True, "order": clean_doc(order)}
+
+    try:
+        rz = razorpay.Client(auth=(
+            os.getenv("RAZORPAY_KEY_ID", ""),
+            os.getenv("RAZORPAY_KEY_SECRET", ""),
+        ))
+        payment_list = rz.order.payments(order["razorpay_order_id"])
+        payments = payment_list.get("items", []) if isinstance(payment_list, dict) else []
+    except Exception as exc:
+        print("ADMIN RAZORPAY RECOVERY ERROR:", type(exc).__name__)
+        raise HTTPException(502, "Unable to verify payment with Razorpay. No order changes were made.")
+
+    expected_amount = int(round(float(order.get("total", 0)) * 100))
+    captured = next((
+        payment for payment in payments
+        if payment.get("status") == "captured"
+        and payment.get("order_id") == order.get("razorpay_order_id")
+        and int(payment.get("amount", 0) or 0) == expected_amount
+    ), None)
+    if not captured:
+        raise HTTPException(409, "Razorpay has not confirmed a matching captured payment. No order changes were made.")
+
+    payment_id = captured.get("id")
+    paid_at = now()
+    result = db.orders.update_one(
+        {
+            "_id": order["_id"],
+            "payment_method": "razorpay",
+            "razorpay_order_id": order["razorpay_order_id"],
+            "status": {"$in": ["payment_failed", "payment_pending", "pending"]},
+            "payment_status": {"$ne": "paid"},
+        },
+        {
+            "$set": {
+                "payment_status": "paid",
+                "payment_id": payment_id,
+                "payment_verified_at": paid_at,
+                "status": "confirmed",
+                "updated_at": paid_at,
+                "payment_recovered_by_admin": str(u.get("email") or ""),
+            },
+            "$push": {
+                "status_history": {
+                    "status": "confirmed",
+                    "at": paid_at,
+                    "by": u.get("email"),
+                    "source": "admin_razorpay_provider_reconciliation",
+                }
+            },
+        },
+    )
+    order = db.orders.find_one({"_id": order["_id"]})
+    if not order or order.get("payment_status") != "paid" or order.get("payment_id") != payment_id:
+        raise HTTPException(409, "Payment is captured, but the order changed concurrently. Please refresh and verify the order.")
+
+    if result.modified_count:
+        try:
+            send_order_status_android_push(order, "payment_success")
+        except Exception as exc:
+            print("ADMIN RAZORPAY RECOVERY PUSH ERROR:", type(exc).__name__)
+
+    enqueue_job(
+        "order_confirmation",
+        {"order_id": str(order["_id"]), "email_kind": "payment_confirmation"},
+        dedupe_key=f"order-confirmation:{order['_id']}",
+    )
+    enqueue_job(
+        "admin_order_alert",
+        {"order_id": str(order["_id"])},
+        dedupe_key=f"admin-order-alert:{order['_id']}",
+    )
+    return {"verified": True, "paid": True, "order": clean_doc(order)}
 @app.get("/api/admin/orders/{oid}")
 def admin_order(oid:str,u=Depends(admin_user)):
     try: o=db.orders.find_one({"_id":__import__("bson").ObjectId(oid)})
