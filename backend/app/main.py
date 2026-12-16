@@ -1445,6 +1445,7 @@ def whatsapp_status_content(order, status: str) -> dict:
     content = {
         "pending": ("ORDER RECEIVED", "Your order has been received successfully and is waiting to be processed.", "green"),
         "payment_pending": ("PAYMENT PENDING", "Your order is waiting for successful online payment.", "gold"),
+        "payment_success": ("PAYMENT SUCCESSFUL", "Your online payment was received successfully and your order is confirmed.", "green"),
         "confirmed": ("ORDER CONFIRMED", "Your order is confirmed and has been accepted by Amma Home Foods.", "green"),
         "processing": ("ORDER BEING PREPARED", "Your order is now being freshly prepared and carefully packed.", "green"),
         "packed": ("ORDER PACKED", "Your order has been carefully packed and is ready for shipment.", "green"),
@@ -7078,6 +7079,12 @@ async def razorpay_webhook(
                 or order.get("payment_id") != payment_id
             ):
                 return {"ok": False, "reason": "order_state_conflict"}
+
+        # Persist the same payment event for the app feed and opted-in Android devices.
+        try:
+            send_order_status_android_push(order, "payment_success")
+        except Exception as exc:
+            print("ANDROID WEBHOOK PAYMENT PUSH ERROR:", type(exc).__name__)
 
         # Queue customer and admin notifications after a validated payment.
         # Dedupe keys prevent duplicate notifications across checkout and webhook.
