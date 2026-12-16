@@ -6339,10 +6339,10 @@ def create_order(x:OrderIn,u=Depends(auth)):
 
     r = db.orders.insert_one(d)
     d["_id"] = r.inserted_id
+    if x.payment_method == "cod":
+        record_customer_order_notification(d, "payment_cod_pending")
     try:
         send_order_status_android_push(d, d["status"])
-        if x.payment_method == "cod":
-            record_customer_order_notification(d, "payment_cod_pending")
     except Exception as exc:
         print("ANDROID ORDER CREATED PUSH ERROR:", type(exc).__name__)
     if coupon_snapshot:
