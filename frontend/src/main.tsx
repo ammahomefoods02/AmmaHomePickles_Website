@@ -2885,6 +2885,16 @@ function Checkout() {
          RAZORPAY
          ----------------------------------------- */
 
+      // Keep a non-sensitive recovery pointer before opening checkout. If the
+      // browser session expires after payment, the webhook can still confirm
+      // the order and the customer can find it after signing in again.
+      localStorage.setItem("lastOrder", response.order_number);
+      localStorage.setItem("ahf:pending-payment", JSON.stringify({
+        orderId: response.id,
+        orderNumber: response.order_number,
+        createdAt: new Date().toISOString(),
+      }));
+
       const RazorpayWindow: any = window;
 
       const options = {
@@ -2924,12 +2934,20 @@ function Checkout() {
               "lastOrder",
               response.order_number
             );
+            localStorage.removeItem("ahf:pending-payment");
 
             nav(`/success/${response.id}`);
           } catch (error: any) {
-            alert(
-              error?.message ||
-                "Payment verification failed."
+            if (error?.status === 401) {
+              showToast(
+                "Your login session expired during payment confirmation. Do not pay again. Sign in again and check My Orders or Track Order.",
+                "info"
+              );
+              return;
+            }
+            showToast(
+              "We could not complete the browser verification. Do not pay again yet; check your order status or contact Amma Home Foods.",
+              "error"
             );
           }
         },
