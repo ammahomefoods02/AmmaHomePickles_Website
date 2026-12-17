@@ -870,13 +870,6 @@ function Footer() {
             <span>›</span> All Products
           </button>
 
-          <button onClick={() => goHomeSection("menu")}>
-            <span>›</span> New Arrivals
-          </button>
-
-          <button onClick={() => goHomeSection("menu")}>
-            <span>›</span> Best Sellers
-          </button>
         </div>
          
          {/* COMPANY */}
@@ -890,21 +883,10 @@ function Footer() {
     <span>›</span> About Us
   </button>
 
-  <button onClick={() => goHomeSection("about")}>
-    <span>›</span> Our Story
-  </button>
-
   <button onClick={() => goHomeSection("gallery")}>
     <span>›</span> Gallery
   </button>
 
-  <button onClick={() => goHomeSection("about")}>
-    <span>›</span> Quality Promise
-  </button>
-
-  <button onClick={() => goHomeSection("contact")}>
-    <span>›</span> Reviews
-  </button>
 </div>
 
 {/* CUSTOMER */}
@@ -933,10 +915,6 @@ function Footer() {
   <a href="https://www.ammahomepickles.in/refund-policy" target="_blank" rel="noopener noreferrer">
     <span>›</span> Returns &amp; Refunds
   </a>
-
-  <button onClick={() => goHomeSection("contact")}>
-    <span>›</span> FAQ
-  </button>
 
   <button onClick={() => goHomeSection("contact")}>
     <span>›</span> Contact Us
