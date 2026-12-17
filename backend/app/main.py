@@ -2225,6 +2225,27 @@ def run_due_custom_marketing_messages():
                     try:
                         rendered_subject = _render_custom_marketing_text(job.get("subject", "Amma Home Foods"), customer, campaign)
                         if channel == "android_push":
+                            # Persist a customer-visible inbox item independently of FCM delivery.
+                            # The stable ID prevents duplicates if the worker safely retries.
+                            inbox_id = f"marketing:{job['_id']}:{customer['_id']}"
+                            db.customer_notifications.update_one(
+                                {"_id": inbox_id},
+                                {"$setOnInsert": {
+                                    "_id": inbox_id,
+                                    "user_id": customer["_id"],
+                                    "status": "marketing_campaign",
+                                    "type": "custom_marketing",
+                                    "title": rendered_subject[:180] or "Amma Home Foods update",
+                                    "message": rendered[:1000],
+                                    "campaign_id": str(campaign["_id"]) if campaign else "",
+                                    "image_url": str(message_image or ""),
+                                    "cta_link": str(cta_link or ""),
+                                    "cta_text": str(cta_text or "Shop Amma Home Foods"),
+                                    "created_at": now(),
+                                    "read_at": None,
+                                }},
+                                upsert=True,
+                            )
                             messaging = _firebase_messaging()
                             delivered = 0
                             push_failures = []
@@ -9180,6 +9201,25 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
                     notification_args = {"title": push_title, "body": push_body}
                     if hero_image.startswith("https://"):
                         notification_args["image"] = hero_image
+                    inbox_id = f"marketing-campaign:{c['_id']}:{device.get('user_id')}"
+                    db.customer_notifications.update_one(
+                        {"_id": inbox_id},
+                        {"$setOnInsert": {
+                            "_id": inbox_id,
+                            "user_id": device.get("user_id"),
+                            "status": "marketing_campaign",
+                            "type": "marketing_campaign",
+                            "title": push_title[:180],
+                            "message": push_body[:1000],
+                            "campaign_id": str(c["_id"]),
+                            "image_url": hero_image if hero_image.startswith("https://") else "",
+                            "cta_link": cta_link,
+                            "cta_text": str(c.get("cta_text") or "Shop Amma Home Foods"),
+                            "created_at": now(),
+                            "read_at": None,
+                        }},
+                        upsert=True,
+                    )
                     messaging.send(messaging.Message(
                         notification=messaging.Notification(**notification_args),
                         data={
