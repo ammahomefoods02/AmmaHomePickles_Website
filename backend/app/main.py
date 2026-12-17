@@ -2225,30 +2225,84 @@ def run_due_custom_marketing_messages():
                     try:
                         rendered_subject = _render_custom_marketing_text(job.get("subject", "Amma Home Foods"), customer, campaign)
                         if channel == "android_push":
+                            # Persist a customer-visible inbox item independently of FCM delivery.
+                            # The stable ID prevents duplicates if the worker safely retries.
+                            inbox_id = f"marketing:{job['_id']}:{customer['_id']}"
+                            db.customer_notifications.update_one(
+                                {"_id": inbox_id},
+                                {"$setOnInsert": {
+                                    "_id": inbox_id,
+                                    "user_id": customer["_id"],
+                                    "status": "marketing_campaign",
+                                    "type": "custom_marketing",
+                                    "title": rendered_subject[:180] or "Amma Home Foods update",
+                                    "message": rendered[:1000],
+                                    "campaign_id": str(campaign["_id"]) if campaign else "",
+                                    "image_url": str(message_image or ""),
+                                    "cta_link": str(cta_link or ""),
+                                    "cta_text": str(cta_text or "Shop Amma Home Foods"),
+                                    "created_at": now(),
+                                    "read_at": None,
+                                }},
+                                upsert=True,
+                            )
                             messaging = _firebase_messaging()
                             delivered = 0
+                            push_failures = []
+                            campaign_id_value = str(campaign["_id"]) if campaign else ""
+                            target_path = f"/campaign/{campaign_id_value}" if campaign_id_value else "/home"
+                            notification_args = {"title": rendered_subject[:180] or "Amma Home Foods", "body": rendered[:1000]}
+                            if message_image:
+                                notification_args["image"] = str(message_image)
                             for device in push_devices:
                                 token = str(device.get("token") or "").strip()
                                 if not token:
+                                    push_failures.append("EMPTY_DEVICE_TOKEN")
                                     continue
-                                notification_args = {"title": rendered_subject[:180] or "Amma Home Foods", "body": rendered[:1000]}
-                                if message_image:
-                                    notification_args["image"] = str(message_image)
                                 try:
                                     messaging.send(messaging.Message(
                                         notification=messaging.Notification(**notification_args),
-                                        data={"type": "custom_marketing", "url": cta_link},
+                                        data={
+                                            "type": "custom_marketing",
+                                            "campaign_id": campaign_id_value,
+                                            "target_path": target_path,
+                                            "url": cta_link,
+                                            "image_url": str(message_image or ""),
+                                            "cta_text": cta_text[:80],
+                                        },
                                         token=token,
-                                        android=messaging.AndroidConfig(priority="high", notification=messaging.AndroidNotification(channel_id="marketing_updates")),
+                                        android=messaging.AndroidConfig(
+                                            priority="high",
+                                            notification=messaging.AndroidNotification(
+                                                channel_id="marketing_updates",
+                                                image=str(message_image) if message_image else None,
+                                            ),
+                                        ),
                                     ))
                                     delivered += 1
                                 except Exception as push_exc:
-                                    if str(getattr(push_exc, "code", "")).upper().endswith("UNREGISTERED"):
+                                    error_code = str(getattr(push_exc, "code", "") or type(push_exc).__name__)
+                                    push_failures.append(error_code[:100])
+                                    if error_code.upper().endswith("UNREGISTERED"):
                                         db.android_push_tokens.delete_one({"_id": device["_id"]})
-                                    print("CUSTOM ANDROID PUSH ERROR:", type(push_exc).__name__)
+                                    print("CUSTOM ANDROID PUSH ERROR:", error_code[:100])
                             ok = delivered > 0
+                            db.marketing_delivery_logs.update_one(
+                                {"_id": log_result.inserted_id},
+                                {"$set": {
+                                    "status": "sent" if ok else "failed",
+                                    "updated_at": now(),
+                                    "delivered_device_count": delivered,
+                                    "eligible_device_count": len(push_devices),
+                                    "failed_device_count": len(push_failures),
+                                    "error_codes": push_failures[:10],
+                                    "error": None if ok else (
+                                        "FCM rejected every eligible device: " + ", ".join(push_failures[:5])
+                                        if push_failures else "No eligible device accepted the push."
+                                    ),
+                                }},
+                            )
                             if not ok:
-                                db.marketing_delivery_logs.update_one({"_id": log_result.inserted_id}, {"$set": {"status": "failed", "updated_at": now(), "error": "No registered device accepted the push."}})
                                 failed += 1
                                 continue
                         elif channel == "email":
@@ -8804,6 +8858,33 @@ def active_campaign():
         return clean_doc(upcoming[0][2])
     return None
 
+
+@app.get("/api/campaigns/{campaign_id}/public")
+def public_campaign_detail(campaign_id: str):
+    """Return only approved, non-expired campaign creative for an app notification deep link."""
+    from bson import ObjectId
+    try:
+        campaign_oid = ObjectId(campaign_id)
+    except Exception:
+        raise HTTPException(404, "Campaign not found")
+    campaign = db.campaigns.find_one({
+        "_id": campaign_oid,
+        "approval_status": "approved",
+    })
+    if not campaign:
+        raise HTTPException(404, "Campaign not found")
+    campaign_end = parse_offer_datetime(campaign.get("end_at"))
+    if campaign_end and campaign_end < now():
+        raise HTTPException(404, "This offer has ended")
+    allowed_fields = (
+        "_id", "name", "event", "announcement", "eyebrow", "hero_title",
+        "hero_subtitle", "offer_text", "hero_image", "cta_text", "cta_link",
+        "featured_category", "start_at", "end_at", "theme", "sections",
+        "show_countdown", "show_announcement", "show_offer",
+    )
+    return clean_doc({key: campaign.get(key) for key in allowed_fields if key in campaign})
+
+
 @app.get("/api/admin/campaigns")
 def admin_campaigns(u=Depends(admin_user)):
     return [clean_doc(x) for x in db.campaigns.find({}).sort([("start_at",ASCENDING),("priority",DESCENDING)])]
@@ -9091,8 +9172,18 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
             rr.raise_for_status(); sent=1
         except Exception as e: raise HTTPException(502,f"Instagram publish failed: {e}")
     elif x.channel=="android_push":
-        # Android marketing campaigns are sent only to users who explicitly opted in.
-        devices = list(db.android_push_tokens.find({"consent": True, "marketing_opt_in": True}))
+        # Require both account-level marketing consent and this device's promotional consent.
+        registered = list(db.android_push_tokens.find({"consent": True, "marketing_opt_in": True}))
+        account_ids = list({device.get("user_id") for device in registered if device.get("user_id")})
+        opted_in_users = {
+            str(user["_id"])
+            for user in db.users.find(
+                {"_id": {"$in": account_ids}, "role": "customer", "marketing_opt_in": True},
+                {"_id": 1},
+            )
+        }
+        devices = [device for device in registered if str(device.get("user_id")) in opted_in_users]
+        skipped = max(0, len(registered) - len(devices))
         if devices:
             try:
                 messaging = _firebase_messaging()
@@ -9110,22 +9201,51 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
                     notification_args = {"title": push_title, "body": push_body}
                     if hero_image.startswith("https://"):
                         notification_args["image"] = hero_image
+                    inbox_id = f"marketing-campaign:{c['_id']}:{device.get('user_id')}"
+                    db.customer_notifications.update_one(
+                        {"_id": inbox_id},
+                        {"$setOnInsert": {
+                            "_id": inbox_id,
+                            "user_id": device.get("user_id"),
+                            "status": "marketing_campaign",
+                            "type": "marketing_campaign",
+                            "title": push_title[:180],
+                            "message": push_body[:1000],
+                            "campaign_id": str(c["_id"]),
+                            "image_url": hero_image if hero_image.startswith("https://") else "",
+                            "cta_link": cta_link,
+                            "cta_text": str(c.get("cta_text") or "Shop Amma Home Foods"),
+                            "created_at": now(),
+                            "read_at": None,
+                        }},
+                        upsert=True,
+                    )
                     messaging.send(messaging.Message(
                         notification=messaging.Notification(**notification_args),
                         data={
                             "type": "marketing_campaign",
                             "campaign_id": str(c["_id"]),
+                            "target_path": f"/campaign/{c['_id']}",
                             "url": cta_link,
+                            "image_url": hero_image if hero_image.startswith("https://") else "",
+                            "cta_text": str(c.get("cta_text") or "Shop Amma Home Foods")[:80],
                         },
                         token=token,
-                        android=messaging.AndroidConfig(priority="high", notification=messaging.AndroidNotification(channel_id="marketing_updates")),
+                        android=messaging.AndroidConfig(
+                            priority="high",
+                            notification=messaging.AndroidNotification(
+                                channel_id="marketing_updates",
+                                image=hero_image if hero_image.startswith("https://") else None,
+                            ),
+                        ),
                     ))
                     sent += 1
                 except Exception as exc:
                     failed += 1
-                    if str(getattr(exc, "code", "")).upper().endswith("UNREGISTERED"):
+                    error_code = str(getattr(exc, "code", "") or type(exc).__name__)
+                    if error_code.upper().endswith("UNREGISTERED"):
                         db.android_push_tokens.delete_one({"_id": device["_id"]})
-                    print("ANDROID CAMPAIGN PUSH ERROR:", type(exc).__name__)
+                    print("ANDROID CAMPAIGN PUSH ERROR:", error_code[:100])
     else:
         # Push delivery is enabled when pywebpush/VAPID settings are installed.
         try:
