@@ -3597,7 +3597,7 @@ const LEGAL_PAGES: Record<string, { title: string; summary: string; pdf: string 
 };
 
 function LegalPolicyPage() {
-  const { policy = "privacy" } = useParams();
+  const policy = window.location.pathname.replace(/^\//, "") || "privacy";
   const page = LEGAL_PAGES[policy];
   const embedded = new URLSearchParams(window.location.search).get("app") === "1";
 
