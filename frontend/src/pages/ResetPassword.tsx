@@ -1,4 +1,5 @@
-﻿import React, { useState } from "react";
+
+import React, { useState } from "react";
 import { motion } from "framer-motion";
 import {
   ArrowLeft,
@@ -30,74 +31,74 @@ export default function ResetPassword() {
   const [error, setError] = useState("");
 
   const strength =
-    password.length >= 10
+    password.length >= 12
       ? "strong"
-      : password.length >= 6
+      : password.length >= 8
         ? "medium"
         : "weak";
 
   const save = async (e: React.FormEvent) => {
-  e.preventDefault();
-  setError("");
+    e.preventDefault();
+    setError("");
 
-  if (!email) {
-    setError("Reset email is missing. Please start again.");
-    return;
-  }
-
-  if (!resetToken) {
-    setError("OTP is missing or expired. Please verify OTP again.");
-    return;
-  }
-
-  if (password.length < 6) {
-    setError("Password must contain at least 6 characters.");
-    return;
-  }
-
-  if (password !== confirm) {
-    setError("Passwords do not match.");
-    return;
-  }
-
-  setLoading(true);
-
-  try {
-    const res = await fetch(`${API}/auth/reset-password`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        email,
-        otp: resetToken,
-        password,
-      }),
-    });
-
-    const data = await res.json().catch(() => ({}));
-
-    if (!res.ok) {
-      throw new Error(
-        data?.detail ||
-        data?.message ||
-        "Unable to reset password."
-      );
+    if (!email) {
+      setError("Reset email is missing. Please start again.");
+      return;
     }
 
-    sessionStorage.removeItem("reset_email");
-    sessionStorage.removeItem("reset_token");
+    if (!resetToken) {
+      setError("OTP is missing or expired. Please verify OTP again.");
+      return;
+    }
 
-    nav("/password-success");
-  } catch (err: any) {
-    setError(
-      err?.message ||
-      "Unable to reset password."
-    );
-  } finally {
-    setLoading(false);
-  }
-};
+    if (password.length < 8 || password.length > 72) {
+      setError("Password must be between 8 and 72 characters.");
+      return;
+    }
+
+    if (password !== confirm) {
+      setError("Passwords do not match.");
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      const res = await fetch(`${API}/auth/reset-password`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email,
+          otp: resetToken,
+          password,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        throw new Error(
+          data?.detail ||
+          data?.message ||
+          "Unable to reset password."
+        );
+      }
+
+      sessionStorage.removeItem("reset_email");
+      sessionStorage.removeItem("reset_token");
+
+      nav("/password-success");
+    } catch (err: any) {
+      setError(
+        err?.message ||
+        "Unable to reset password."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <main className="auth-flow-page">
@@ -143,6 +144,7 @@ export default function ResetPassword() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="new-password"
+              maxLength={72}
             />
 
             <button
@@ -180,6 +182,7 @@ export default function ResetPassword() {
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
               autoComplete="new-password"
+              maxLength={72}
             />
 
             <button
