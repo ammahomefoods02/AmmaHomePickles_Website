@@ -1413,6 +1413,8 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
   const [rescheduleAt, setRescheduleAt] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [pushDiagnostics, setPushDiagnostics] = useState<any>(null);
+  const [pushDiagnosticsBusy, setPushDiagnosticsBusy] = useState(false);
 
   const loadCustomers = async (term = search) => {
     const query = term.trim() ? `?q=${encodeURIComponent(term.trim())}&limit=2000` : "?limit=2000";
@@ -1525,6 +1527,19 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
     finally { setBusy(false); }
   };
 
+  const runPushDiagnostics = async () => {
+    setPushDiagnosticsBusy(true);
+    setPushDiagnostics(null);
+    try {
+      const result = await req("/admin/marketing/push-diagnostics");
+      setPushDiagnostics(result);
+    } catch (e: any) {
+      setPushDiagnostics({ ok: false, error: e?.message || "Could not load Firebase diagnostics." });
+    } finally {
+      setPushDiagnosticsBusy(false);
+    }
+  };
+
   const inspectDeliveries = async (jobId: string) => {
     setActiveJob((current) => current === jobId ? "" : jobId);
     setDeliveries([]);
@@ -1566,6 +1581,28 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
         <div><span>Marketing opted-in</span><strong>{eligible.length}</strong></div>
         <div><span>Selected</span><strong>{selectedIds.length}</strong></div>
       </div>
+      <section className="mk-panel">
+        <div className="mk-panel-head">
+          <div><span>ANDROID PUSH HEALTH</span><h3>Firebase delivery diagnostics</h3></div>
+          <button type="button" disabled={pushDiagnosticsBusy} onClick={() => void runPushDiagnostics()}>{pushDiagnosticsBusy ? "Checking..." : "Run diagnostics"}</button>
+        </div>
+        <p className="mk-channel-notice">Read-only check of Firebase configuration and registered device-consent counts. It does not send a test notification or expose device tokens.</p>
+        {pushDiagnostics && (
+          <div className="mk-channel-notice" role="status">
+            <strong>{pushDiagnostics.ok ? "Firebase configuration checks passed" : "Firebase configuration needs attention"}</strong>
+            {pushDiagnostics.firebase && <>
+              <div>Android project expected: {pushDiagnostics.firebase.expected_project_id || "not set"}</div>
+              <div>Service-account project: {pushDiagnostics.firebase.service_account_project_id || "not available"}</div>
+              <div>Project match: {pushDiagnostics.firebase.project_id_matches ? "Yes" : "No"}</div>
+              <div>Service account JSON: {pushDiagnostics.firebase.service_account_json_valid ? "Valid" : "Missing or invalid"}</div>
+              <div>Firebase Admin SDK: {pushDiagnostics.firebase.firebase_admin_available ? "Available" : "Unavailable"}</div>
+              {pushDiagnostics.firebase.error && <div>{pushDiagnostics.firebase.error}</div>}
+            </>}
+            {pushDiagnostics.devices && <div>Registered devices: {pushDiagnostics.devices.registered} · Promotional consent: {pushDiagnostics.devices.promotional_consent} · Order updates consent: {pushDiagnostics.devices.order_updates_consent}</div>}
+            {pushDiagnostics.error && <div>{pushDiagnostics.error}</div>}
+          </div>
+        )}
+      </section>
       <section className="mk-panel">
         <div className="mk-panel-head"><div><span>STEP 01 · AUDIENCE</span><h3>Select customers</h3></div><button type="button" onClick={() => loadCustomers().catch((e: any) => setNotice(e.message))}>Refresh audience</button></div>
         <div className="mk-audience-toolbar">
@@ -1700,7 +1737,20 @@ function CustomMessaging({ campaigns }: { campaigns: any[] }) {
           ))}
           {!jobs.length && <p className="mk-channel-notice">No custom messages have been created yet.</p>}
         </div>
-        {activeJob && <div className="mk-delivery-details"><strong>Recipient delivery details</strong>{deliveries.map((d) => <div key={d._id}><span>{d.customer?.name || "Customer"} · {d.channel}</span><span className={`mk-status ${d.status === "sent" ? "success" : ["failed", "error"].includes(d.status) ? "danger" : "warning"}`}><i/>{d.status}</span>{d.error && <small className="mk-delivery-reason">{d.error}</small>}</div>)}{!deliveries.length && <p className="mk-channel-notice">No recipient details returned for this job.</p>}</div>}
+        {activeJob && <div className="mk-delivery-details">
+          <strong>Recipient delivery details</strong>
+          {deliveries.map((d) => (
+            <div key={d._id}>
+              <span>{d.customer?.name || "Customer"} · {d.channel}</span>
+              <span className={`mk-status ${d.status === "sent" ? "success" : ["failed", "error"].includes(d.status) ? "danger" : "warning"}`}><i/>{d.status}</span>
+              {d.error && <small className="mk-delivery-reason">{d.error}</small>}
+              {Array.isArray(d.error_codes) && d.error_codes.length > 0 && <small className="mk-delivery-reason">FCM error codes: {d.error_codes.join(", ")}</small>}
+              {Array.isArray(d.error_details) && d.error_details.map((detail: any, index: number) => <small className="mk-delivery-reason" key={index}>{detail.code}: {detail.message}</small>)}
+              {d.eligible_device_count !== undefined && <small className="mk-delivery-reason">Eligible devices: {d.eligible_device_count} · Delivered: {d.delivered_device_count || 0} · Failed: {d.failed_device_count || 0}</small>}
+            </div>
+          ))}
+          {!deliveries.length && <p className="mk-channel-notice">No recipient details returned. Check that the live API has deployed the matching backend version, then refresh this job.</p>}
+        </div>}
       </section>
       <p className="mk-channel-notice">Delivery is processed by the backend worker. On a sleeping/free host, scheduled delivery can be delayed until the service wakes. A worker interruption during sending is marked for manual review to avoid accidental duplicate messages.</p>
     </div>
