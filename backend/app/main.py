@@ -2332,25 +2332,18 @@ def signup_request_otp(x: Signup, request: Request):
     email = str(x.email).strip().lower()
     name = x.name.strip()
     phone = x.phone.strip()
-
-    # Share one per-email bucket across initial requests and resends.
     rate_limit_or_429(f"signup-email:{email}", 5, 600)
 
     if not normalize_indian_mobile(phone):
         raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
-
     if db.users.find_one({"email": email}) or db.users.find_one({
         "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}
     }):
-        raise HTTPException(
-            status_code=409,
-            detail="An account with this email already exists. Please login."
-        )
+        raise HTTPException(409, "An account with this email already exists. Please login.")
 
     db.signup_otps.delete_many({"email": email})
     otp = f"{secrets.randbelow(1000000):06d}"
     created_at = now()
-    expires_at = created_at + timedelta(minutes=10)
     insert_result = db.signup_otps.insert_one({
         "email": email,
         "name": name,
@@ -2358,7 +2351,7 @@ def signup_request_otp(x: Signup, request: Request):
         "otp_hash": otp_digest(email, otp),
         "verification_attempts": 0,
         "marketing_opt_in": x.marketing_opt_in,
-        "expires_at": expires_at,
+        "expires_at": created_at + timedelta(minutes=10),
         "created_at": created_at,
         "used": False,
     })
@@ -2380,22 +2373,13 @@ def signup_request_otp(x: Signup, request: Request):
       </div>
     </div>
     """
-
-    sent = send_resend_email(
-        email,
-        "Amma Home Foods — Verify Your Email",
-        email_html
-    )
+    sent = send_resend_email(email, "Amma Home Foods — Verify Your Email", email_html)
     otp_message = f"Amma Home Foods: Your signup verification OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
     whatsapp_sent = send_evolution_text(phone, otp_message)
     sms_sent = send_textbee_sms(phone, otp_message)
-
     if not sent or not whatsapp_sent or not sms_sent:
         db.signup_otps.delete_one({"_id": insert_result.inserted_id})
-        raise HTTPException(
-            status_code=502,
-            detail="Could not send signup verification OTP. Please try again."
-        )
+        raise HTTPException(502, "Could not send signup verification OTP. Please try again.")
 
     return {
         "ok": True,
@@ -2424,7 +2408,6 @@ def signup_verify_otp(x: SignupOTPVerify, request: Request, response: Response):
     email = str(x.email).strip().lower()
     otp = str(x.otp).strip()
     current_time = now()
-
     if not otp.isdigit() or len(otp) != 6:
         raise HTTPException(400, "Enter a valid 6-digit OTP")
 
@@ -2446,7 +2429,6 @@ def signup_verify_otp(x: SignupOTPVerify, request: Request, response: Response):
     if not hmac.compare_digest(str(attempt.get("otp_hash", "")), expected_digest):
         raise HTTPException(400, "Invalid or expired OTP")
 
-    # Bind the verified email challenge to the details submitted when OTP was requested.
     if x.name.strip() != str(record.get("name") or "") or x.phone.strip() != str(record.get("phone") or ""):
         raise HTTPException(400, "Signup details changed. Request a new verification code.")
 
@@ -2455,9 +2437,7 @@ def signup_verify_otp(x: SignupOTPVerify, request: Request, response: Response):
     }):
         raise HTTPException(409, "An account with this email already exists. Please login.")
 
-    consumed = consume_otp(
-        db.signup_otps, record["_id"], current_time, expected_digest
-    )
+    consumed = consume_otp(db.signup_otps, record["_id"], current_time, expected_digest)
     if not consumed:
         raise HTTPException(400, "OTP already used or expired")
 
@@ -2476,7 +2456,6 @@ def signup_verify_otp(x: SignupOTPVerify, request: Request, response: Response):
         "last_login": now(),
         "marketing_opt_in": bool(record.get("marketing_opt_in", False)),
     }
-
     try:
         result = db.users.insert_one(user)
         user["_id"] = result.inserted_id
@@ -3609,7 +3588,6 @@ class ResetPasswordIn(BaseModel):
 
 @app.post("/api/auth/reset-password")
 def reset_password(x: ResetPasswordIn):
-
     email = str(x.email).strip().lower()
     otp = str(x.otp).strip()
     new_password = str(x.password)
@@ -3617,7 +3595,6 @@ def reset_password(x: ResetPasswordIn):
 
     if not otp.isdigit() or len(otp) != 6:
         raise HTTPException(400, "Invalid OTP")
-
     if len(new_password) < 8 or len(new_password) > 72:
         raise HTTPException(400, "Password must be between 8 and 72 characters")
 
@@ -3643,9 +3620,7 @@ def reset_password(x: ResetPasswordIn):
     if not user:
         raise HTTPException(400, "Invalid or expired OTP")
 
-    consumed = consume_otp(
-        db.password_otps, record["_id"], current_time, expected_digest
-    )
+    consumed = consume_otp(db.password_otps, record["_id"], current_time, expected_digest)
     if not consumed:
         raise HTTPException(400, "OTP already used or expired")
 
@@ -3668,6 +3643,355 @@ def reset_password(x: ResetPasswordIn):
 
     return {"ok": True, "message": "Password updated successfully."}
 
+@app.get("/api/products")
+def products(
+    category: Optional[str] = None,
+    q: Optional[str] = None,
+    active: bool = True
+):
+    # Only the default public active catalogue is cacheable. Any request that
+    # asks for inactive products bypasses Redis completely.
+    cache_key = None
+    if active:
+        cache_key = "products:" + json.dumps({"category": (category or "").strip().lower(), "q": (q or "").strip().lower()}, sort_keys=True, separators=(",", ":"))
+        cached = _public_catalog_cache_get(cache_key)
+        if cached is not None:
+            return cached
+    query = {"is_active": True} if active else {}
+
+    # Category matching is case-insensitive.
+    if category:
+        query["category"] = {
+            "$regex": f"^{__import__('re').escape(category.strip())}$",
+            "$options": "i"
+        }
+
+    if q:
+        query["$or"] = [
+            {"name": {"$regex": q, "$options": "i"}},
+            {"description": {"$regex": q, "$options": "i"}},
+            {"tags": {"$regex": q, "$options": "i"}}
+        ]
+
+    result = [
+        clean_doc(x)
+        for x in db.products.find(query).sort(
+            [("featured", DESCENDING), ("name", ASCENDING)]
+        )
+    ]
+    if cache_key is not None:
+        _public_catalog_cache_set(cache_key, result)
+    return result
+@app.get("/api/products/home-showcase")
+def home_showcase():
+    key = "home-showcase"
+    cached = _public_catalog_cache_get(key)
+    if cached is not None:
+        return cached
+    result = [clean_doc(x) for x in db.products.find({"is_active":True,"show_home":True}).sort("gallery_order",ASCENDING)]
+    _public_catalog_cache_set(key, result)
+    return result
+@app.get("/api/products/gallery")
+def gallery():
+    key = "gallery"
+    cached = _public_catalog_cache_get(key)
+    if cached is not None:
+        return cached
+    result = [clean_doc(x) for x in db.products.find({"is_active":True,"show_gallery":True}).sort("gallery_order",ASCENDING)]
+    _public_catalog_cache_set(key, result)
+    return result
+@app.get("/api/products/{pid}")
+def product(pid:str):
+    x = find_product_by_reference(pid, active_only=False)
+    if not x: raise HTTPException(404,"Product not found")
+    return clean_doc(x)
+
+@app.put("/api/admin/products/bulk-offers")
+def bulk_update_product_offers(x: BulkOfferIn, u=Depends(admin_user)):
+    updated = 0
+    for row in x.products:
+        try:
+            oid = __import__("bson").ObjectId(row.product_id)
+        except Exception:
+            continue
+        product = db.products.find_one({"_id": oid})
+        if not product:
+            continue
+        submitted = {str(v.get("weight")): v for v in row.variants if v.get("weight")}
+        existing_by_weight = {str(v.get("weight")): v for v in product.get("variants", []) if v.get("weight")}
+        # The legacy `prices` list is the canonical catalogue price list in this
+        # project. Merge it into variants so every listed pack size is orderable.
+        catalogue_prices = product.get("prices") or []
+        if isinstance(catalogue_prices, dict):
+            catalogue_prices = [{"weight": k, "price": v} for k, v in catalogue_prices.items()]
+        source_rows = catalogue_prices if isinstance(catalogue_prices, list) and catalogue_prices else product.get("variants", [])
+        variants = []
+        seen = set()
+        for source in source_rows:
+            weight = str(source.get("weight") or "").strip()
+            if not weight or weight in seen:
+                continue
+            seen.add(weight)
+            old_variant = existing_by_weight.get(weight, {})
+            change = submitted.get(weight, {})
+            item = dict(old_variant)
+            item["weight"] = weight
+            try:
+                item["price"] = float(source.get("price", old_variant.get("price", 0)) or 0)
+            except (TypeError, ValueError):
+                item["price"] = float(old_variant.get("price", 0) or 0)
+            try:
+                regular = float(change.get("regular_price", old_variant.get("regular_price", 0)) or 0)
+            except (TypeError, ValueError):
+                regular = 0.0
+            item["regular_price"] = max(0.0, regular)
+            variants.append(item)
+        result = db.products.update_one({"_id": oid}, {"$set": {
+            "variants": variants,
+            "offer_active": bool(row.offer_active),
+            "offer_start_at": row.offer_start_at,
+            "offer_end_at": row.offer_end_at,
+            "offer_label": (row.offer_label or "Festival Offer").strip()[:80],
+            "updated_at": now(),
+        }})
+        if result.matched_count:
+            updated += 1
+    if updated:
+        _public_catalog_cache_invalidate()
+    return {"ok": True, "updated": updated}
+
+
+@app.post("/api/admin/products")
+def create_product(x:ProductIn, u=Depends(admin_user)):
+    d=x.model_dump(); d["created_at"]=now(); d["updated_at"]=now()
+    r=db.products.insert_one(d); d["_id"]=r.inserted_id
+    _public_catalog_cache_invalidate()
+    return clean_doc(d)
+@app.put("/api/admin/products/{pid}")
+def update_product(pid:str,x:ProductIn,u=Depends(admin_user)):
+    d=x.model_dump(); d["updated_at"]=now()
+    r=db.products.update_one({"_id":__import__("bson").ObjectId(pid)},{"$set":d})
+    if not r.matched_count: raise HTTPException(404,"Product not found")
+    _public_catalog_cache_invalidate()
+    return {"ok":True}
+@app.patch("/api/admin/products/{pid}/status")
+def product_status(pid:str,is_active:bool,u=Depends(admin_user)):
+    db.products.update_one({"_id":__import__("bson").ObjectId(pid)},{"$set":{"is_active":is_active,"updated_at":now()}})
+    _public_catalog_cache_invalidate()
+    return {"ok":True}
+@app.post("/api/admin/products/{pid}/image")
+async def product_image(
+    pid: str,
+    file: UploadFile = File(...),
+    replace: bool = False,
+    u=Depends(admin_user),
+):
+    try:
+        product_id = __import__("bson").ObjectId(pid)
+    except Exception:
+        raise HTTPException(400, "Invalid product ID")
+
+    product = db.products.find_one({"_id": product_id})
+
+    if not product:
+        raise HTTPException(404, "Product not found")
+
+    ext = Path(file.filename or "").suffix.lower() or ".jpg"
+
+    allowed = {
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".gif",
+    }
+
+    if ext not in allowed:
+        raise HTTPException(
+            400,
+            "Unsupported image format"
+        )
+
+    data = await file.read()
+
+    if not data:
+        raise HTTPException(
+            400,
+            "Uploaded image is empty"
+        )
+
+    # Store product images permanently in Cloudinary.
+    # Render's local filesystem is not reliable as permanent storage.
+    cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME","").strip()
+    cloud_api_key = os.getenv("CLOUDINARY_API_KEY","").strip()
+    cloud_api_secret = os.getenv("CLOUDINARY_API_SECRET","").strip()
+
+    if not cloud_name or not cloud_api_key or not cloud_api_secret:
+        raise HTTPException(
+            503,
+            "Permanent image storage is not configured. Add CLOUDINARY_CLOUD_NAME, "
+            "CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in Render."
+        )
+
+    try:
+        upload_result = cloudinary.uploader.upload(
+            io.BytesIO(data),
+            folder="amma-home-foods/products",
+            public_id=secrets.token_hex(16),
+            resource_type="image",
+            overwrite=False,
+        )
+        url = str(upload_result.get("secure_url") or "").strip()
+        if not url:
+            raise RuntimeError("Cloudinary did not return a secure image URL")
+    except Exception as e:
+        print("CLOUDINARY PRODUCT IMAGE UPLOAD ERROR:", str(e))
+        raise HTTPException(502, "Product image upload failed. Please try again.")
+
+    if replace:
+        # New image becomes the primary image.
+        # Keep both fields for compatibility
+        # with old and new storefront data.
+        db.products.update_one(
+            {"_id": product_id},
+            {
+                "$set": {
+                    "images": [url],
+                    "image": url,
+                    "updated_at": now(),
+                }
+            },
+        )
+    else:
+        # New product/additional image.
+        db.products.update_one(
+            {"_id": product_id},
+            {
+                "$push": {
+                    "images": url
+                },
+                "$set": {
+                    "image": url,
+                    "updated_at": now(),
+                },
+            },
+        )
+    _public_catalog_cache_invalidate()
+
+    return {
+        "ok": True,
+        "url": url,
+    }
+def delete_product(pid: str, u=Depends(admin_user)):
+    result = db.products.delete_one({"_id": __import__("bson").ObjectId(pid)})
+    if result.deleted_count:
+        _public_catalog_cache_invalidate()
+    return {"ok": True}
+# ---------- ADDRESSES ----------
+def _customer_address_owner_ids(u):
+    # Support records created by older website/app versions that stored the
+    # verified account email or stringified Mongo ID in user_id.
+    values = [u["_id"], str(u["_id"])]
+    email = str(u.get("email") or "").strip().lower()
+    if email:
+        values.append(email)
+    return list(dict.fromkeys(values))
+
+
+def _customer_address_owner_query(u):
+    # Legacy email values may have mixed casing. Match only the authenticated
+    # account's exact email (escaped and case-insensitive), never phone/name.
+    conditions = [{"user_id": {"$in": _customer_address_owner_ids(u)}}]
+    email = str(u.get("email") or "").strip()
+    if email:
+        conditions.append({
+            "user_id": {
+                "$regex": "^" + re.escape(email) + "$",
+                "$options": "i",
+            }
+        })
+    return {"$or": conditions}
+
+
+@app.get("/api/addresses")
+def addresses(u=Depends(auth)):
+    return [
+        clean_doc(x)
+        for x in db.addresses.find(_customer_address_owner_query(u)).sort("created_at", DESCENDING)
+    ]
+
+
+@app.post("/api/addresses")
+def add_address(x: Address, u=Depends(auth)):
+    d = x.model_dump()
+    d["user_id"] = u["_id"]
+    d["created_at"] = now()
+    owner_query = _customer_address_owner_query(u)
+    if d.get("is_default"):
+        db.addresses.update_many(owner_query, {"$set": {"is_default": False}})
+    r = db.addresses.insert_one(d)
+    d["_id"] = r.inserted_id
+    try:
+        notify_account_change(u, "Address saved successfully", "A new delivery address was added to your Amma Home Foods account.")
+    except Exception as exc:
+        print("ADDRESS ADD NOTIFICATION ERROR:", str(exc))
+    return clean_doc(d)
+
+
+@app.put("/api/addresses/{aid}")
+def edit_address(aid: str, x: Address, u=Depends(auth)):
+    try:
+        address_id = __import__("bson").ObjectId(aid)
+    except Exception:
+        raise HTTPException(400, "Invalid address ID")
+
+    owner_query = _customer_address_owner_query(u)
+    owned_address = {"_id": address_id, **owner_query}
+    existing = db.addresses.find_one(owned_address)
+    if not existing:
+        raise HTTPException(404, "Address not found")
+
+    changes = x.model_dump(exclude_unset=True)
+    if changes.get("is_default") is True:
+        db.addresses.update_many(
+            {"$and": [owner_query, {"_id": {"$ne": address_id}}]},
+            {"$set": {"is_default": False}},
+        )
+    db.addresses.update_one(
+        owned_address,
+        {"$set": {**changes, "updated_at": now()}},
+    )
+    updated = db.addresses.find_one(owned_address)
+
+    try:
+        notify_account_change(
+            u,
+            "Address updated successfully",
+            "Your saved delivery address was updated successfully.",
+        )
+    except Exception as exc:
+        print("ADDRESS UPDATE NOTIFICATION ERROR:", str(exc))
+
+    return clean_doc(updated)
+
+
+@app.delete("/api/addresses/{aid}")
+def del_address(aid: str, u=Depends(auth)):
+    try:
+        address_id = __import__("bson").ObjectId(aid)
+    except Exception:
+        raise HTTPException(400, "Invalid address ID")
+    result = db.addresses.delete_one({
+        "_id": address_id,
+        **_customer_address_owner_query(u),
+    })
+    if result.deleted_count == 0:
+        raise HTTPException(404, "Address not found")
+    try:
+        notify_account_change(u, "Address removed", "A saved delivery address was removed from your account.")
+    except Exception as exc:
+        print("ADDRESS DELETE NOTIFICATION ERROR:", str(exc))
+    return {"ok": True}
 
 # =========================================================
 # EMAIL / PDF / WHATSAPP
