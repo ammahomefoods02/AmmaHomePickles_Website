@@ -2292,7 +2292,7 @@ def run_due_custom_marketing_messages():
                                         android=messaging.AndroidConfig(
                                             priority="high",
                                             notification=messaging.AndroidNotification(
-                                                channel_id="marketing_updates",
+                                                channel_id="marketing_updates_v2",
                                                 image=str(message_image) if message_image else None,
                                             ),
                                         ),
@@ -9264,7 +9264,7 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
                         android=messaging.AndroidConfig(
                             priority="high",
                             notification=messaging.AndroidNotification(
-                                channel_id="marketing_updates",
+                                channel_id="marketing_updates_v2",
                                 image=hero_image if hero_image.startswith("https://") else None,
                             ),
                         ),
