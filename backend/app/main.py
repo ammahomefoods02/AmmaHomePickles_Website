@@ -2227,16 +2227,17 @@ def run_due_custom_marketing_messages():
                         if channel == "android_push":
                             messaging = _firebase_messaging()
                             delivered = 0
+                            push_failures = []
+                            campaign_id_value = str(campaign["_id"]) if campaign else ""
+                            target_path = f"/campaign/{campaign_id_value}" if campaign_id_value else "/home"
+                            notification_args = {"title": rendered_subject[:180] or "Amma Home Foods", "body": rendered[:1000]}
+                            if message_image:
+                                notification_args["image"] = str(message_image)
                             for device in push_devices:
                                 token = str(device.get("token") or "").strip()
                                 if not token:
+                                    push_failures.append("EMPTY_DEVICE_TOKEN")
                                     continue
-                                notification_args = {"title": rendered_subject[:180] or "Amma Home Foods", "body": rendered[:1000]}
-                                if message_image:
-                                    notification_args["image"] = str(message_image)
-                                push_failures = []
-                                campaign_id_value = str(campaign["_id"]) if campaign else ""
-                                target_path = f"/campaign/{campaign_id_value}" if campaign_id_value else "/home"
                                 try:
                                     messaging.send(messaging.Message(
                                         notification=messaging.Notification(**notification_args),
