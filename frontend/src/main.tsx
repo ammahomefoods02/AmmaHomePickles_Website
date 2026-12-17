@@ -207,13 +207,15 @@ async function api(path: string, opts: any = {}) {
 
   if (!res.ok) {
     notifySessionExpiry(path, res.status);
-    throw new Error(
+    const error: any = new Error(
       typeof data?.detail === "string"
         ? data.detail
         : typeof data?.message === "string"
           ? data.message
           : "Request failed"
     );
+    error.status = res.status;
+    throw error;
   }
 
   const normalizeProduct = (p: any): Product => ({
@@ -318,8 +320,16 @@ function Provider({ children }: { children: React.ReactNode }) {
           setCsrfToken(result.csrf_token);
         }
         if (active) setUser(result?.user || null);
-      } catch {
-        if (active) setUser(null);
+      } catch (error) {
+        if (active) {
+          const hadStoredUser = Boolean(localStorage.getItem("user"));
+          setUser(null);
+          if ((error as any)?.status === 401 && hadStoredUser) {
+            localStorage.removeItem("user");
+            setCsrfToken(null);
+            showToast("Your session has expired. Please log in again.", "error");
+          }
+        }
       } finally {
         if (active) setAuthReady(true);
       }
@@ -388,6 +398,8 @@ function Provider({ children }: { children: React.ReactNode }) {
       ),
     );
   const logout = async () => {
+    hasAuthenticatedBrowserSession = false;
+    sessionExpiryHandled = true;
     try { await api("/auth/logout", { method: "POST" }); } catch (error) { console.error("Logout notification failed:", error); }
     localStorage.removeItem("user");
     setCsrfToken(null);
