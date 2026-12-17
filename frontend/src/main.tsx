@@ -930,17 +930,9 @@ function Footer() {
     <span>›</span> Shipping &amp; Delivery
   </button>
 
-  <button
-    onClick={() =>
-      window.open(
-        "/legal/Cancellation-and-Refund-Policy.pdf",
-        "_blank",
-        "noopener,noreferrer"
-      )
-    }
-  >
+  <a href="https://www.ammahomepickles.in/refund-policy" target="_blank" rel="noopener noreferrer">
     <span>›</span> Returns &amp; Refunds
-  </button>
+  </a>
 
   <button onClick={() => goHomeSection("contact")}>
     <span>›</span> FAQ
@@ -950,29 +942,13 @@ function Footer() {
     <span>›</span> Contact Us
   </button>
 
-  <button
-    onClick={() =>
-      window.open(
-        "/legal/Privacy-Policy.pdf",
-        "_blank",
-        "noopener,noreferrer"
-      )
-    }
-  >
+  <a href="https://www.ammahomepickles.in/privacy" target="_blank" rel="noopener noreferrer">
     <span>›</span> Privacy Policy
-  </button>
+  </a>
 
-  <button
-    onClick={() =>
-      window.open(
-        "/legal/Terms-and-Conditions.pdf",
-        "_blank",
-        "noopener,noreferrer"
-      )
-    }
-  >
+  <a href="https://www.ammahomepickles.in/terms" target="_blank" rel="noopener noreferrer">
     <span>›</span> Terms &amp; Conditions
-  </button>
+  </a>
 </div>
 
 {/* CONTACT */}
