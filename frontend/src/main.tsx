@@ -2885,15 +2885,9 @@ function Checkout() {
          RAZORPAY
          ----------------------------------------- */
 
-      // Keep a non-sensitive recovery pointer before opening checkout. If the
-      // browser session expires after payment, the webhook can still confirm
-      // the order and the customer can find it after signing in again.
+      // Save the order number before opening checkout so Track Order can
+      // find it if the browser session expires during payment confirmation.
       localStorage.setItem("lastOrder", response.order_number);
-      localStorage.setItem("ahf:pending-payment", JSON.stringify({
-        orderId: response.id,
-        orderNumber: response.order_number,
-        createdAt: new Date().toISOString(),
-      }));
 
       const RazorpayWindow: any = window;
 
@@ -2934,7 +2928,6 @@ function Checkout() {
               "lastOrder",
               response.order_number
             );
-            localStorage.removeItem("ahf:pending-payment");
 
             nav(`/success/${response.id}`);
           } catch (error: any) {
