@@ -30,6 +30,7 @@ import pyotp
 import qrcode
 from app.response_sanitization import clean_doc
 from app.admin_auth_challenges import challenge_record_id, challenge_is_active, consume_challenge
+from app.otp_security import increment_otp_attempt, consume_otp
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
@@ -544,7 +545,7 @@ class Signup(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     email: EmailStr
     phone: str = Field(min_length=10, max_length=15)
-    password: str = Field(min_length=6, max_length=100)
+    password: str = Field(min_length=8, max_length=72)
     marketing_opt_in: bool = False
 
 
@@ -562,7 +563,7 @@ class SignupOTPVerify(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     email: EmailStr
     phone: str = Field(min_length=10, max_length=15)
-    password: str = Field(min_length=6, max_length=100)
+    password: str = Field(min_length=8, max_length=72)
     otp: str
 
 
@@ -573,7 +574,7 @@ class ForgotPasswordIn(BaseModel):
 class ResetPasswordIn(BaseModel):
     email: EmailStr
     otp: str
-    password: str
+    password: str = Field(min_length=8, max_length=72)
 
 
 class Address(BaseModel):
@@ -2326,159 +2327,59 @@ def marketing_email_scheduler_loop():
 # =========================================================
 
 @app.post("/api/auth/signup/request-otp")
-def signup_request_otp(x: Signup):
-
+def signup_request_otp(x: Signup, request: Request):
+    _require_allowed_auth_origin(request)
     email = str(x.email).strip().lower()
     name = x.name.strip()
     phone = x.phone.strip()
-
-    # Share one per-email bucket across initial requests and resends. This
-    # prevents alternating the two endpoints to bypass the OTP rate limit.
     rate_limit_or_429(f"signup-email:{email}", 5, 600)
 
     if not normalize_indian_mobile(phone):
         raise HTTPException(400, "Please enter a valid 10-digit Indian mobile number")
-
-    # Existing account
     if db.users.find_one({"email": email}) or db.users.find_one({
         "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}
     }):
-        raise HTTPException(
-            status_code=409,
-            detail="An account with this email already exists. Please login."
-        )
+        raise HTTPException(409, "An account with this email already exists. Please login.")
 
-    # Remove old OTPs
-    db.signup_otps.delete_many({
-        "email": email
-    })
-
-    # Generate 6 digit OTP
+    db.signup_otps.delete_many({"email": email})
     otp = f"{secrets.randbelow(1000000):06d}"
-
-    expires_at = now() + timedelta(minutes=10)
-
-    # IMPORTANT:
-    # Do NOT store password in signup_otps.
-    db.signup_otps.insert_one({
+    created_at = now()
+    insert_result = db.signup_otps.insert_one({
         "email": email,
         "name": name,
         "phone": phone,
         "otp_hash": otp_digest(email, otp),
         "verification_attempts": 0,
         "marketing_opt_in": x.marketing_opt_in,
-        "expires_at": expires_at,
-        "created_at": now(),
+        "expires_at": created_at + timedelta(minutes=10),
+        "created_at": created_at,
         "used": False,
     })
 
-    customer_name = name or "Customer"
-
-    html = f"""
-    <div style="
-        font-family:Arial,sans-serif;
-        max-width:620px;
-        margin:auto;
-        padding:32px;
-        color:#173628;
-        background:#ffffff;
-    ">
-
-        <div style="
-            border:1px solid #e6eee8;
-            border-radius:20px;
-            padding:30px;
-        ">
-
-            <div style="
-                font-size:13px;
-                font-weight:800;
-                letter-spacing:2px;
-                color:#98752f;
-            ">
-                AMMA HOME FOODS
-            </div>
-
-            <h2 style="
-                margin:10px 0 8px;
-                font-size:28px;
-            ">
-                Verify your email
-            </h2>
-
-            <p style="font-size:15px;">
-                Hello {customer_name},
-            </p>
-
-            <p style="font-size:15px;line-height:1.6;">
-                Thank you for creating an account with
-                <b>Amma Home Foods</b>.
-                Use the OTP below to verify your email address.
-            </p>
-
-            <div style="
-                margin:28px 0;
-                padding:22px;
-                text-align:center;
-                background:#f3f7f3;
-                border-radius:16px;
-                border:1px solid #dfe9e1;
-            ">
-
-                <div style="
-                    font-size:12px;
-                    color:#6d7b72;
-                    letter-spacing:1px;
-                    margin-bottom:8px;
-                ">
-                    YOUR VERIFICATION CODE
-                </div>
-
-                <div style="
-                    font-size:36px;
-                    font-weight:900;
-                    letter-spacing:9px;
-                    color:#173628;
-                ">
-                    {otp}
-                </div>
-
-            </div>
-
-            <p style="font-size:14px;">
-                This OTP expires in <b>10 minutes</b>.
-            </p>
-
-            <p style="
-                font-size:13px;
-                color:#718078;
-                line-height:1.5;
-            ">
-                If you did not try to create an Amma Home Foods account,
-                you can safely ignore this email.
-            </p>
-
+    customer_name = html.escape(name or "Customer")
+    email_html = f"""
+    <div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;padding:32px;color:#173628;background:#fff">
+      <div style="border:1px solid #e6eee8;border-radius:20px;padding:30px">
+        <div style="font-size:13px;font-weight:800;letter-spacing:2px;color:#98752f">AMMA HOME FOODS</div>
+        <h2 style="margin:10px 0 8px;font-size:28px">Verify your email</h2>
+        <p>Hello {customer_name},</p>
+        <p>Thank you for creating an account with <b>Amma Home Foods</b>. Use this code to verify your email address.</p>
+        <div style="margin:28px 0;padding:22px;text-align:center;background:#f3f7f3;border-radius:16px;border:1px solid #dfe9e1">
+          <div style="font-size:12px;color:#6d7b72;letter-spacing:1px;margin-bottom:8px">YOUR VERIFICATION CODE</div>
+          <div style="font-size:36px;font-weight:900;letter-spacing:9px;color:#173628">{otp}</div>
         </div>
+        <p>This OTP expires in <b>10 minutes</b>.</p>
+        <p style="font-size:13px;color:#718078">If you did not try to create an account, you can safely ignore this email.</p>
+      </div>
     </div>
     """
-
-    sent = send_resend_email(
-        email,
-        "Amma Home Foods — Verify Your Email",
-        html
-    )
-
+    sent = send_resend_email(email, "Amma Home Foods — Verify Your Email", email_html)
     otp_message = f"Amma Home Foods: Your signup verification OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
     whatsapp_sent = send_evolution_text(phone, otp_message)
     sms_sent = send_textbee_sms(phone, otp_message)
-
     if not sent or not whatsapp_sent or not sms_sent:
-        db.signup_otps.delete_many({"email": email})
-
-        raise HTTPException(
-            status_code=502,
-            detail="Could not send signup verification OTP. Please try again."
-        )
+        db.signup_otps.delete_one({"_id": insert_result.inserted_id})
+        raise HTTPException(502, "Could not send signup verification OTP. Please try again.")
 
     return {
         "ok": True,
@@ -2493,9 +2394,8 @@ def signup_request_otp(x: Signup):
 # =========================================================
 
 @app.post("/api/auth/signup/resend-otp")
-def signup_resend_otp(x: Signup):
-
-    return signup_request_otp(x)
+def signup_resend_otp(x: Signup, request: Request):
+    return signup_request_otp(x, request)
 
 
 # =========================================================
@@ -2507,69 +2407,44 @@ def signup_verify_otp(x: SignupOTPVerify, request: Request, response: Response):
     _require_allowed_auth_origin(request)
     email = str(x.email).strip().lower()
     otp = str(x.otp).strip()
-
+    current_time = now()
     if not otp.isdigit() or len(otp) != 6:
-        raise HTTPException(
-            status_code=400,
-            detail="Enter a valid 6-digit OTP"
-        )
+        raise HTTPException(400, "Enter a valid 6-digit OTP")
 
-    record = db.signup_otps.find_one({"email": email, "used": False})
+    record = db.signup_otps.find_one({
+        "email": email,
+        "used": False,
+        "expires_at": {"$gt": current_time},
+    })
     if not record:
-        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
-    if int(record.get("verification_attempts", 0)) >= 5:
-        db.signup_otps.delete_one({"_id": record["_id"]})
-        raise HTTPException(status_code=429, detail="Too many incorrect OTP attempts. Request a new code.")
-    if not hmac.compare_digest(str(record.get("otp_hash", "")), otp_digest(email, otp)):
-        db.signup_otps.update_one({"_id": record["_id"]}, {"$inc": {"verification_attempts": 1}})
-        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+        raise HTTPException(400, "Invalid or expired OTP")
 
-    expires_at = record.get("expires_at")
+    attempt = increment_otp_attempt(
+        db.signup_otps, record["_id"], current_time, "verification_attempts"
+    )
+    if not attempt:
+        raise HTTPException(429, "Too many incorrect OTP attempts. Request a new code.")
 
-    if not expires_at:
-        db.signup_otps.delete_one({
-            "_id": record["_id"]
-        })
+    expected_digest = otp_digest(email, otp)
+    if not hmac.compare_digest(str(attempt.get("otp_hash", "")), expected_digest):
+        raise HTTPException(400, "Invalid or expired OTP")
 
-        raise HTTPException(
-            status_code=400,
-            detail="OTP has expired"
-        )
+    if x.name.strip() != str(record.get("name") or "") or x.phone.strip() != str(record.get("phone") or ""):
+        raise HTTPException(400, "Signup details changed. Request a new verification code.")
 
-    # MongoDB can return naive UTC datetime.
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(
-            tzinfo=timezone.utc
-        )
-
-    if expires_at < now():
-
-        db.signup_otps.delete_one({
-            "_id": record["_id"]
-        })
-
-        raise HTTPException(
-            status_code=400,
-            detail="OTP has expired"
-        )
-
-    # Check again immediately before account creation, including legacy mixed-case emails.
     if db.users.find_one({"email": email}) or db.users.find_one({
         "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}
     }):
-        db.signup_otps.delete_one({
-            "_id": record["_id"]
-        })
+        raise HTTPException(409, "An account with this email already exists. Please login.")
 
-        raise HTTPException(
-            status_code=409,
-            detail="An account with this email already exists. Please login."
-        )
+    consumed = consume_otp(db.signup_otps, record["_id"], current_time, expected_digest)
+    if not consumed:
+        raise HTTPException(400, "OTP already used or expired")
 
     user = {
-        "name": x.name.strip(),
+        "name": str(record.get("name") or "").strip(),
         "email": email,
-        "phone": x.phone.strip(),
+        "phone": str(record.get("phone") or "").strip(),
         "password_hash": pwd.hash(x.password),
         "role": "customer",
         "provider": "email",
@@ -2581,34 +2456,19 @@ def signup_verify_otp(x: SignupOTPVerify, request: Request, response: Response):
         "last_login": now(),
         "marketing_opt_in": bool(record.get("marketing_opt_in", False)),
     }
-
     try:
         result = db.users.insert_one(user)
         user["_id"] = result.inserted_id
-
-    except Exception as e:
-        print("SIGNUP USER CREATION ERROR:", str(e))
-
-        raise HTTPException(
-            status_code=500,
-            detail="Could not create your account"
-        )
-
-    # OTP can never be reused.
-    db.signup_otps.update_one(
-        {"_id": record["_id"]},
-        {
-            "$set": {
-                "used": True,
-                "used_at": now(),
-            }
-        }
-    )
+    except DuplicateKeyError:
+        raise HTTPException(409, "An account with this email already exists. Please login.")
+    except Exception as exc:
+        print("SIGNUP USER CREATION ERROR:", type(exc).__name__)
+        raise HTTPException(500, "Could not create your account. Request a new OTP and try again.")
 
     try:
         notify_account_change(user, "Welcome to Amma Home Foods", "Your account has been created successfully. Welcome to the Amma Home Foods family!")
     except Exception as exc:
-        print("SIGNUP WELCOME NOTIFICATION ERROR:", str(exc))
+        print("SIGNUP WELCOME NOTIFICATION ERROR:", type(exc).__name__)
 
     session_result = _issue_login_session(response, user, request)
     return {"ok": True, "message": "Account created successfully.", **session_result}
@@ -3728,98 +3588,61 @@ class ResetPasswordIn(BaseModel):
 
 @app.post("/api/auth/reset-password")
 def reset_password(x: ResetPasswordIn):
-
     email = str(x.email).strip().lower()
     otp = str(x.otp).strip()
     new_password = str(x.password)
+    current_time = now()
 
     if not otp.isdigit() or len(otp) != 6:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid OTP"
-        )
+        raise HTTPException(400, "Invalid OTP")
+    if len(new_password) < 8 or len(new_password) > 72:
+        raise HTTPException(400, "Password must be between 8 and 72 characters")
 
-    if len(new_password) < 6:
-        raise HTTPException(
-            status_code=400,
-            detail="Password must be at least 6 characters long"
-        )
-
-    record = db.password_otps.find_one({"email": email, "used": False})
-    if not record:
-        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
-    if int(record.get("verification_attempts", 0)) >= 5:
-        db.password_otps.delete_one({"_id": record["_id"]})
-        raise HTTPException(status_code=429, detail="Too many incorrect OTP attempts. Request a new code.")
-    if not hmac.compare_digest(str(record.get("otp_hash", "")), otp_digest(email, otp)):
-        db.password_otps.update_one({"_id": record["_id"]}, {"$inc": {"verification_attempts": 1}})
-        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
-
-    expires_at = record.get("expires_at")
-
-    if not expires_at:
-        db.password_otps.delete_one({
-            "_id": record["_id"]
-        })
-        raise HTTPException(
-            status_code=400,
-            detail="OTP has expired"
-        )
-
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(
-            tzinfo=timezone.utc
-        )
-
-    if expires_at < now():
-        db.password_otps.delete_one({
-            "_id": record["_id"]
-        })
-        raise HTTPException(
-            status_code=400,
-            detail="OTP has expired"
-        )
-
-    user = db.users.find_one({
-        "email": email
+    record = db.password_otps.find_one({
+        "email": email,
+        "used": False,
+        "expires_at": {"$gt": current_time},
     })
+    if not record:
+        raise HTTPException(400, "Invalid or expired OTP")
 
+    attempt = increment_otp_attempt(
+        db.password_otps, record["_id"], current_time, "verification_attempts"
+    )
+    if not attempt:
+        raise HTTPException(429, "Too many incorrect OTP attempts. Request a new code.")
+
+    expected_digest = otp_digest(email, otp)
+    if not hmac.compare_digest(str(attempt.get("otp_hash", "")), expected_digest):
+        raise HTTPException(400, "Invalid or expired OTP")
+
+    user = db.users.find_one({"email": email})
     if not user:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid or expired OTP"
-        )
+        raise HTTPException(400, "Invalid or expired OTP")
 
-    db.users.update_one(
+    consumed = consume_otp(db.password_otps, record["_id"], current_time, expected_digest)
+    if not consumed:
+        raise HTTPException(400, "OTP already used or expired")
+
+    result = db.users.update_one(
         {"_id": user["_id"]},
-        {
-            "$set": {
-                "password_hash": pwd.hash(new_password)
-            }
-        }
+        {"$set": {"password_hash": pwd.hash(new_password)}},
     )
-
-    db.password_otps.update_one(
-        {"_id": record["_id"]},
-        {
-            "$set": {
-                "used": True,
-                "used_at": now(),
-            }
-        }
-    )
+    if result.matched_count != 1:
+        raise HTTPException(400, "Account not found")
 
     refreshed_user = db.users.find_one({"_id": user["_id"]})
     try:
-        notify_account_change(refreshed_user, "Password changed successfully", "Your Amma Home Foods password has been changed successfully.")
+        notify_account_change(
+            refreshed_user,
+            "Password changed successfully",
+            "Your Amma Home Foods password has been changed successfully.",
+        )
     except Exception as exc:
-        print("PASSWORD RESET NOTIFICATION ERROR:", str(exc))
+        print("PASSWORD RESET NOTIFICATION ERROR:", type(exc).__name__)
 
-    return {
-        "ok": True,
-        "message": "Password reset successfully."
-    }
-# ---------- PRODUCTS ----------
+    return {"ok": True, "message": "Password updated successfully."}
+
 @app.get("/api/products")
 def products(
     category: Optional[str] = None,
