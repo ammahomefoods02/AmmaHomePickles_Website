@@ -181,6 +181,13 @@ function variantPricing(product: any, variant: any, at = new Date()) {
 }
 
 let csrfToken: string | null = sessionStorage.getItem("ahf:csrf") || null;
+// These flags let protected API requests notify the app when the server session expires.
+let hasAuthenticatedBrowserSession = false;
+let sessionExpiryHandled = false;
+const notifySessionExpiry = (path: string, status: number) => {
+  if (status !== 401 || !hasAuthenticatedBrowserSession || sessionExpiryHandled || path.startsWith("/auth/")) return;
+  window.dispatchEvent(new CustomEvent("ahf-session-expired"));
+};
 const setCsrfToken = (value: string | null) => { csrfToken = value; if (value) sessionStorage.setItem("ahf:csrf", value); else sessionStorage.removeItem("ahf:csrf"); };
 async function api(path: string, opts: any = {}) {
   const method = String(opts.method || "GET").toUpperCase();
@@ -199,6 +206,7 @@ async function api(path: string, opts: any = {}) {
   if (typeof data?.csrf_token === "string") setCsrfToken(data.csrf_token);
 
   if (!res.ok) {
+    notifySessionExpiry(path, res.status);
     throw new Error(
       typeof data?.detail === "string"
         ? data.detail
@@ -246,7 +254,10 @@ async function api(path: string, opts: any = {}) {
 
 async function apiBlob(path: string) {
   const res = await fetch(`${API}${path}`, { credentials: "include" });
-  if (!res.ok) throw new Error("Could not download file");
+  if (!res.ok) {
+    notifySessionExpiry(path, res.status);
+    throw new Error("Could not download file");
+  }
   return res.blob();
 }
 
@@ -323,6 +334,25 @@ function Provider({ children }: { children: React.ReactNode }) {
     };
     window.addEventListener("storage", onStorage);
     return () => { active = false; window.removeEventListener("storage", onStorage); };
+  }, []);
+  useEffect(() => {
+    hasAuthenticatedBrowserSession = Boolean(user);
+    if (user) sessionExpiryHandled = false;
+  }, [user]);
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      if (!hasAuthenticatedBrowserSession || sessionExpiryHandled) return;
+      sessionExpiryHandled = true;
+      hasAuthenticatedBrowserSession = false;
+      localStorage.removeItem("user");
+      setCsrfToken(null);
+      localStorage.setItem("ahf:logout", String(Date.now()));
+      setUser(null);
+      setAuthReady(true);
+      showToast("Your session has expired. Please log in again.", "error");
+    };
+    window.addEventListener("ahf-session-expired", handleSessionExpired);
+    return () => window.removeEventListener("ahf-session-expired", handleSessionExpired);
   }, []);
   useEffect(() => localStorage.setItem("cart", JSON.stringify(cart)), [cart]);
   const add = (p: Product, w: string) => {
