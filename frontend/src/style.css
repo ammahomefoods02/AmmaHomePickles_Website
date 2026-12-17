@@ -2987,7 +2987,8 @@ footer {
 }
 
 /* COLUMN LINKS */
-.footer-column button {
+.footer-column button,
+.footer-column a {
     width: 100%;
     display: flex;
     align-items: center;
@@ -2997,21 +2998,30 @@ footer {
     text-align: left;
     color: #cbd8ce;
     font-size: 12px;
-    transition: .2s ease;
+    line-height: 1.5;
+    font-weight: 400;
+    text-decoration: none;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    transition: color .2s ease, transform .2s ease;
 }
 
-.footer-column button span {
+.footer-column button span,
+.footer-column a span {
     color: #c5a15b;
     font-size: 16px;
     transition: .2s ease;
 }
 
-.footer-column button:hover {
+.footer-column button:hover,
+.footer-column a:hover {
     color: #fff;
     transform: translateX(5px);
 }
 
-.footer-column button:hover span {
+.footer-column button:hover span,
+.footer-column a:hover span {
     color: #f0d48b;
 }
 
