@@ -2211,7 +2211,7 @@ def run_due_custom_marketing_messages():
                         # Keep a delivery record even when no eligible device exists.
                         # This makes skipped push recipients diagnosable in the admin UI
                         # without exposing the underlying FCM registration token.
-                        registered_devices = list(db.android_push_tokens.find({"user_id": customer["_id"]}, {"consent": 1, "marketing_opt_in": 1}))
+                        registered_devices = list(db.android_push_tokens.find({"user_id": customer["_id"]}, {"token": 1, "consent": 1, "marketing_opt_in": 1}))
                         push_devices = [
                             device for device in registered_devices
                             if device.get("consent") is True and device.get("marketing_opt_in") is True
