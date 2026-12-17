@@ -83,9 +83,6 @@ import SEO from "./components/SEO";
 import { CampaignExperience, CampaignStudio, GlobalFestiveEffects, PushOptIn } from "./components/CampaignSuite";
 import WhatsAppAutomationPanel from "./components/admin/WhatsAppAutomation";
 
-const APP_VERSION = import.meta.env.VITE_APP_VERSION || "5.0.0";
-const APP_BUILD = import.meta.env.VITE_APP_BUILD || "Production";
-
 const API = (
   import.meta.env.VITE_API_URL || "http://localhost:8000/api"
 ).replace(/\/$/, "");
@@ -3667,26 +3664,55 @@ const grandTotal = Math.max(0, total - Number(coupon?.discount || 0) + deliveryC
   );
 }
 
-function PrivacyPolicyPage() {
+const LEGAL_PAGES: Record<string, { title: string; summary: string; pdf: string }> = {
+  terms: {
+    title: "Terms & Conditions",
+    summary: "Terms for using Amma Home Foods, placing orders, payments and delivery.",
+    pdf: "/legal/Terms-and-Conditions.pdf",
+  },
+  privacy: {
+    title: "Privacy Policy",
+    summary: "How account, contact, order and payment-related information is handled.",
+    pdf: "/legal/Privacy-Policy.pdf",
+  },
+  "refund-policy": {
+    title: "Refund Policy",
+    summary: "Refund requests and the existing returns and refund terms.",
+    pdf: "/legal/Cancellation-and-Refund-Policy.pdf",
+  },
+  "cancellation-policy": {
+    title: "Cancellation Policy",
+    summary: "Order cancellation requests and the existing cancellation and refund terms.",
+    pdf: "/legal/Cancellation-and-Refund-Policy.pdf",
+  },
+};
+
+function LegalPolicyPage() {
+  const policy = window.location.pathname.replace(/^\//, "") || "privacy";
+  const page = LEGAL_PAGES[policy];
+  const embedded = new URLSearchParams(window.location.search).get("app") === "1";
+
+  if (!page) return <Navigate to="/privacy" replace />;
+
   return (
     <>
-      <Nav />
-      <main className="account" style={{ maxWidth: 1040, margin: "0 auto", padding: "32px 18px 56px" }}>
+      {!embedded && <Nav />}
+      <main className="account" style={{ maxWidth: 1040, margin: "0 auto", padding: embedded ? "22px 14px 30px" : "32px 18px 56px" }}>
         <div className="account-section-head" style={{ marginBottom: 18 }}>
           <div>
             <span className="account-eyebrow">LEGAL · AMMA HOME FOODS</span>
-            <h1>Privacy Policy</h1>
-            <p>How Amma Home Foods handles account, order, payment and notification information.</p>
+            <h1>{page.title}</h1>
+            <p>{page.summary}</p>
           </div>
-          <a className="account-add-address-btn" href="/legal/Privacy-Policy.pdf" target="_blank" rel="noopener noreferrer">Open PDF</a>
+          <a className="account-add-address-btn" href={page.pdf} target="_blank" rel="noopener noreferrer">Open PDF</a>
         </div>
         <section className="accountcard" style={{ padding: 0, overflow: "hidden" }}>
-          <iframe title="Amma Home Foods Privacy Policy" src="/legal/Privacy-Policy.pdf#toolbar=1&navpanes=0" style={{ display: "block", width: "100%", height: "min(78vh, 900px)", border: 0 }} />
+          <iframe title={page.title} src={page.pdf + "#toolbar=1&navpanes=0"} style={{ display: "block", width: "100%", height: embedded ? "calc(100dvh - 150px)" : "min(78vh, 900px)", minHeight: 520, border: 0 }} />
         </section>
-        <p style={{ marginTop: 14, color: "#68756c", fontSize: 13 }}>This is the same Privacy Policy document published on the Amma Home Foods website.</p>
-        <Link to="/account" className="account-add-address-btn" style={{ display: "inline-flex", marginTop: 8 }}>Back to Profile</Link>
+        {!embedded && <p style={{ marginTop: 14, color: "#68756c", fontSize: 13 }}>This document is published by Amma Home Foods. For clarification, contact ammahomefoods02@gmail.com.</p>}
+        {!embedded && <Link to="/account" className="account-add-address-btn" style={{ display: "inline-flex", marginTop: 8 }}>Back to Profile</Link>}
       </main>
-      <Footer />
+      {!embedded && <Footer />}
     </>
   );
 }
@@ -4078,30 +4104,6 @@ const updateMarketingConsent = async (enabled: boolean) => {
             You can change this preference at any time.
             Order and delivery notifications are separate.
           </small>
-        </section>
-
-        <section className="accountcard" style={{ marginBottom: 22, padding: 22 }}>
-          <span className="account-eyebrow">APP INFORMATION</span>
-          <h3 style={{ margin: "6px 0 4px" }}>Amma Home Foods App</h3>
-          <p style={{ margin: "0 0 14px" }}>Official app information and legal documents.</p>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, marginBottom: 16 }}>
-            <div style={{ padding: 12, borderRadius: 12, background: "#f5f8f5" }}>
-              <small style={{ display: "block", color: "#68756c" }}>App version</small>
-              <strong>{APP_VERSION}</strong>
-            </div>
-            <div style={{ padding: 12, borderRadius: 12, background: "#f5f8f5" }}>
-              <small style={{ display: "block", color: "#68756c" }}>Release channel</small>
-              <strong>{APP_BUILD}</strong>
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <Link to="/privacy" className="account-add-address-btn">Privacy Policy</Link>
-            <a href="/legal/Terms-and-Conditions.pdf" target="_blank" rel="noopener noreferrer" className="account-add-address-btn">Terms &amp; Conditions</a>
-            <a href="/legal/Shipping-and-Delivery-Policy.pdf" target="_blank" rel="noopener noreferrer" className="account-add-address-btn">Shipping Policy</a>
-            <a href="/legal/Cancellation-and-Refund-Policy.pdf" target="_blank" rel="noopener noreferrer" className="account-add-address-btn">Returns &amp; Refunds</a>
-            <a href="https://www.ammahomepickles.in" target="_blank" rel="noopener noreferrer" className="account-add-address-btn">Official Website</a>
-          </div>
-          <small style={{ display: "block", marginTop: 12, color: "#68756c" }}>For support: ammahomefoods02@gmail.com</small>
         </section>
 
         {/* ================================
@@ -8138,7 +8140,10 @@ function App() {
         <Route path="/delivery" element={<DeliveryDetails />} />
         <Route path="/checkout" element={<PremiumCheckout />} />
         <Route path="/bulk-order" element={<BulkOrder />} />
-        <Route path="/privacy" element={<PrivacyPolicyPage />} />
+        <Route path="/privacy" element={<LegalPolicyPage />} />
+        <Route path="/terms" element={<LegalPolicyPage />} />
+        <Route path="/refund-policy" element={<LegalPolicyPage />} />
+        <Route path="/cancellation-policy" element={<LegalPolicyPage />} />
         <Route path="/account" element={<Account />} />
         <Route path="/success/:id" element={<PremiumSuccess />} />
         <Route path="/orders/:id" element={<PremiumOrderDetails />} />
