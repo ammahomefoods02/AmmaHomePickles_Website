@@ -1158,6 +1158,45 @@ function Home() {
             <small>Fast & Reliable</small>
           </div>
         </section>
+        <section className="app-download-section" aria-labelledby="app-download-title">
+          <div className="app-download-inner">
+            <div className="app-download-copy">
+              <span className="app-download-kicker">THE AMMA HOME FOODS APP</span>
+              <h2 id="app-download-title">Your favourite homemade foods, <em>now on your phone.</em></h2>
+              <p>Browse our homemade pickles, traditional snacks and sweets, place your order with ease, and keep track of your deliveries — all in one place.</p>
+              <div className="app-download-actions">
+                <a
+                  className="app-download-button"
+                  href="https://github.com/ammahomefoods02/AMMA-HOME-FOODS-APP/releases/download/v1.8/app-release.apk"
+                  aria-label="Download Amma Home Foods Android app version 1.8"
+                >
+                  <span className="app-download-button-icon" aria-hidden="true">↓</span>
+                  <span><small>OFFICIAL ANDROID APP</small><strong>Download the App</strong></span>
+                </a>
+                <span className="app-download-version">Version 1.8 <i /> Android</span>
+              </div>
+              <div className="app-download-points">
+                <span>✓ Easy ordering</span>
+                <span>✓ Order tracking</span>
+                <span>✓ Homemade favourites</span>
+              </div>
+            </div>
+            <div className="app-download-qr-card">
+              <div className="app-download-qr-frame">
+                <img
+                  src="https://api.qrserver.com/v1/create-qr-code/?size=240x240%26format=svg%26margin=8%26data=https%3A%2F%2Fgithub.com%2Fammahomefoods02%2FAMMA-HOME-FOODS-APP%2Freleases%2Fdownload%2Fv1.8%2Fapp-release.apk"
+                  alt="QR code to download the official Amma Home Foods Android app"
+                  loading="lazy"
+                  width="200"
+                  height="200"
+                />
+              </div>
+              <strong>Scan to download</strong>
+              <span>Open your phone camera and scan the code.</span>
+              <small>Official app · Android · v1.8</small>
+            </div>
+          </div>
+        </section>
         <section className="section" id="menu">
           <div className="sectionHead">
             <span>CURATED FOR YOU</span>
