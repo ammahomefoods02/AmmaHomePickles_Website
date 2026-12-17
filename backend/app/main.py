@@ -1693,7 +1693,7 @@ def send_order_status_android_push(order: dict, status: str) -> tuple[int, int]:
                     "url": track_url,
                 },
                 token=token,
-                android=messaging.AndroidConfig(priority="high"),
+                android=messaging.AndroidConfig(priority="high", notification=messaging.AndroidNotification(channel_id="order_updates")),
             ))
             sent += 1
             db.android_push_deliveries.insert_one({
@@ -2239,7 +2239,7 @@ def run_due_custom_marketing_messages():
                                         notification=messaging.Notification(**notification_args),
                                         data={"type": "custom_marketing", "url": cta_link},
                                         token=token,
-                                        android=messaging.AndroidConfig(priority="high"),
+                                        android=messaging.AndroidConfig(priority="high", notification=messaging.AndroidNotification(channel_id="marketing_updates")),
                                     ))
                                     delivered += 1
                                 except Exception as push_exc:
@@ -5854,7 +5854,7 @@ STATUS = [
     "payment_failed",
     "returned",
 ]
-def order_number(): return "AHF-"+datetime.now().strftime("%Y%m%d")+"-"+secrets.token_hex(3).upper()
+def order_number(): return "AHF-"+datetime.now(IST).strftime("%Y%m%d")+"-"+secrets.token_hex(3).upper()
 def expire_abandoned_razorpay_orders():
     """
     Expire genuinely abandoned Razorpay checkouts only after checking the
@@ -6817,8 +6817,11 @@ def stats(u=Depends(admin_user)):
     totals={s:db.orders.count_documents({"status":s}) for s in STATUS}
     revenue=sum(float(o.get("total",0)) for o in orders if o.get("payment_status")=="paid" or (o.get("payment_method")=="cod" and o.get("status")=="delivered"))
     cod=sum(float(o.get("total",0)) for o in orders if o.get("payment_method")=="cod" and o.get("payment_status")!="paid")
-    today=datetime.now(timezone.utc).date().isoformat()
-    today_orders=sum(1 for o in orders if str(o.get("created_at","")).startswith(today))
+    india_now = datetime.now(IST)
+    india_day_start = india_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_start_utc = india_day_start.astimezone(timezone.utc)
+    day_end_utc = (india_day_start + timedelta(days=1)).astimezone(timezone.utc)
+    today_orders = db.orders.count_documents({"created_at": {"$gte": day_start_utc, "$lt": day_end_utc}})
     return {"total_orders":len(orders),"today_orders":today_orders,"total_users":users,"total_products":products,"total_revenue":revenue,"pending_cod":cod,"paid_orders":db.orders.count_documents({"payment_status":"paid"}),"failed_payments":db.orders.count_documents({"payment_status":"failed"}),**totals}
 @app.get("/api/admin/orders")
 def admin_orders(u=Depends(admin_user)):
@@ -7491,13 +7494,19 @@ def shiprocket_create_for_order(o):
     created_at = o.get("created_at")
 
     if isinstance(created_at, datetime):
-        order_date = created_at.astimezone(
-            timezone.utc
-        ).strftime("%Y-%m-%d %H:%M")
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        order_date = created_at.astimezone(IST).strftime("%Y-%m-%d %H:%M")
+    elif created_at:
+        try:
+            parsed_created_at = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+            if parsed_created_at.tzinfo is None:
+                parsed_created_at = parsed_created_at.replace(tzinfo=timezone.utc)
+            order_date = parsed_created_at.astimezone(IST).strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            order_date = str(created_at)
     else:
-        order_date = str(
-            created_at or now().strftime("%Y-%m-%d %H:%M")
-        )
+        order_date = datetime.now(IST).strftime("%Y-%m-%d %H:%M")
 
     # ---------------------------------------------------------
     # SHIPROCKET PAYLOAD
@@ -9109,7 +9118,7 @@ def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
                             "url": cta_link,
                         },
                         token=token,
-                        android=messaging.AndroidConfig(priority="high"),
+                        android=messaging.AndroidConfig(priority="high", notification=messaging.AndroidNotification(channel_id="marketing_updates")),
                     ))
                     sent += 1
                 except Exception as exc:

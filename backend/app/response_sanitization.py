@@ -1,6 +1,6 @@
 """Safe serialization helpers for MongoDB documents returned by API routes."""
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 # Normalize punctuation/case, then match known credential field names. A small
@@ -55,7 +55,10 @@ def clean_doc(obj):
         return str(obj)
 
     if isinstance(obj, datetime):
-        return obj.isoformat()
+        # PyMongo naive datetimes represent UTC. Always return explicit UTC ISO-8601.
+        if obj.tzinfo is None:
+            obj = obj.replace(tzinfo=timezone.utc)
+        return obj.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
     if isinstance(obj, dict):
         return {

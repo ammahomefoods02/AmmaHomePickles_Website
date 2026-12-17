@@ -39,7 +39,12 @@ class CleanDocumentTests(unittest.TestCase):
         result = clean_doc({"name": "Customer", "created_at": created})
 
         self.assertEqual(result["name"], "Customer")
-        self.assertEqual(result["created_at"], created.isoformat())
+        self.assertEqual(result["created_at"], "2026-12-12T00:00:00.000Z")
+
+    def test_treats_naive_mongo_datetime_as_utc(self):
+        created = datetime(2026, 12, 12, 5, 30, 0)
+        result = clean_doc({"created_at": created})
+        self.assertEqual(result["created_at"], "2026-12-12T05:30:00.000Z")
 
     def test_handles_lists_and_tuples(self):
         self.assertEqual(
