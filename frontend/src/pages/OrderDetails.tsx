@@ -16,6 +16,7 @@ import {
   CreditCard,
 } from "lucide-react";
 import { motion } from "framer-motion";
+import { formatISTDateTime } from "../lib/dateTime";
 
 const API = (
   import.meta.env.VITE_API_URL || "http://localhost:8000/api"
@@ -261,9 +262,7 @@ export default function OrderDetails() {
             </span>
 
             <small>
-              {order.created_at
-                ? new Date(order.created_at).toLocaleString("en-IN")
-                : ""}
+              {formatISTDateTime(order.created_at)}
             </small>
           </div>
         </motion.section>
