@@ -1874,13 +1874,44 @@ function Login() {
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
 
-  const finishAuth = (r: any) => {
+  const finishAuth = async (r: any) => {
     setLoading(false);
     if (r.csrf_token) setCsrfToken(r.csrf_token);
     if (r.user) localStorage.setItem("user", JSON.stringify(r.user));
     setUser(r.user);
     showToast(`Welcome back, ${r.user?.name || "Customer"}!`);
     nav(r.user?.role === "admin" ? "/admin" : "/account");
+
+    // A payment may have been captured even if the browser session expired
+    // before the checkout callback could verify it. Reconcile only through
+    // the authenticated server endpoint; never trust browser payment status.
+    const recoveryKey = "ahf:payment-recovery";
+    if (r.user?.role !== "admin") {
+      let pending: { orderId?: string; orderNumber?: string } | null = null;
+      try {
+        pending = JSON.parse(localStorage.getItem(recoveryKey) || "null");
+      } catch {
+        localStorage.removeItem(recoveryKey);
+      }
+      if (pending?.orderId && /^[a-f0-9]{24}$/i.test(pending.orderId)) {
+        try {
+          const result = await api(`/orders/${encodeURIComponent(pending.orderId)}/reconcile-payment`, {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          if (result?.verified === true && result?.paid === true) {
+            localStorage.removeItem(recoveryKey);
+            localStorage.setItem("lastOrder", result.order?.order_number || pending.orderNumber || "");
+            showToast("Payment confirmed. Your order is being processed.");
+            nav(`/success/${pending.orderId}`, { replace: true });
+          } else {
+            showToast("Payment is not confirmed yet. Do not pay again. Check My Orders or Track Order; you can check again shortly.", "info");
+          }
+        } catch (error: any) {
+          showToast("We could not confirm the payment status yet. Do not pay again. Check My Orders or Track Order, or retry after a moment.", "info");
+        }
+      }
+    }
   };
 
   const handleAuthResponse = async (r: any) => {
@@ -1903,7 +1934,7 @@ function Login() {
       return;
     }
     if (!r?.user || !r?.csrf_token) throw new Error("Authentication did not return a valid secure session.");
-    finishAuth(r);
+    await finishAuth(r);
   };
 
   const submitLogin = async () => {
@@ -1940,7 +1971,7 @@ function Login() {
         method: "POST",
         body: JSON.stringify({ challenge_token: admin2faChallengeToken, code: admin2faCode }),
       });
-      finishAuth(r);
+      await finishAuth(r);
     } catch (x: any) {
       setErr(x?.message || "Authenticator verification failed.");
     } finally {
@@ -2929,6 +2960,7 @@ function Checkout() {
               response.order_number
             );
 
+            localStorage.removeItem("ahf:payment-recovery");
             nav(`/success/${response.id}`);
           } catch (error: any) {
             if (error?.status === 401) {
@@ -2956,6 +2988,12 @@ function Checkout() {
       const razorpay =
         new RazorpayWindow.Razorpay(options);
 
+      // Store only the backend order identifier and customer-facing number.
+      // Never persist Razorpay signatures, payment secrets or credentials.
+      localStorage.setItem("ahf:payment-recovery", JSON.stringify({
+        orderId: response.id,
+        orderNumber: response.order_number,
+      }));
       razorpay.open();
     } catch (error: any) {
       alert(
