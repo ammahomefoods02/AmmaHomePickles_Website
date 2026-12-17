@@ -181,6 +181,13 @@ function variantPricing(product: any, variant: any, at = new Date()) {
 }
 
 let csrfToken: string | null = sessionStorage.getItem("ahf:csrf") || null;
+// These flags let protected API requests notify the app when the server session expires.
+let hasAuthenticatedBrowserSession = false;
+let sessionExpiryHandled = false;
+const notifySessionExpiry = (path: string, status: number) => {
+  if (status !== 401 || !hasAuthenticatedBrowserSession || sessionExpiryHandled || path.startsWith("/auth/")) return;
+  window.dispatchEvent(new CustomEvent("ahf-session-expired"));
+};
 const setCsrfToken = (value: string | null) => { csrfToken = value; if (value) sessionStorage.setItem("ahf:csrf", value); else sessionStorage.removeItem("ahf:csrf"); };
 async function api(path: string, opts: any = {}) {
   const method = String(opts.method || "GET").toUpperCase();
@@ -199,13 +206,16 @@ async function api(path: string, opts: any = {}) {
   if (typeof data?.csrf_token === "string") setCsrfToken(data.csrf_token);
 
   if (!res.ok) {
-    throw new Error(
+    notifySessionExpiry(path, res.status);
+    const error: any = new Error(
       typeof data?.detail === "string"
         ? data.detail
         : typeof data?.message === "string"
           ? data.message
           : "Request failed"
     );
+    error.status = res.status;
+    throw error;
   }
 
   const normalizeProduct = (p: any): Product => ({
@@ -246,7 +256,10 @@ async function api(path: string, opts: any = {}) {
 
 async function apiBlob(path: string) {
   const res = await fetch(`${API}${path}`, { credentials: "include" });
-  if (!res.ok) throw new Error("Could not download file");
+  if (!res.ok) {
+    notifySessionExpiry(path, res.status);
+    throw new Error("Could not download file");
+  }
   return res.blob();
 }
 
@@ -307,8 +320,16 @@ function Provider({ children }: { children: React.ReactNode }) {
           setCsrfToken(result.csrf_token);
         }
         if (active) setUser(result?.user || null);
-      } catch {
-        if (active) setUser(null);
+      } catch (error) {
+        if (active) {
+          const hadStoredUser = Boolean(localStorage.getItem("user"));
+          setUser(null);
+          if ((error as any)?.status === 401 && hadStoredUser) {
+            localStorage.removeItem("user");
+            setCsrfToken(null);
+            showToast("Your session has expired. Please log in again.", "error");
+          }
+        }
       } finally {
         if (active) setAuthReady(true);
       }
@@ -323,6 +344,25 @@ function Provider({ children }: { children: React.ReactNode }) {
     };
     window.addEventListener("storage", onStorage);
     return () => { active = false; window.removeEventListener("storage", onStorage); };
+  }, []);
+  useEffect(() => {
+    hasAuthenticatedBrowserSession = Boolean(user);
+    if (user) sessionExpiryHandled = false;
+  }, [user]);
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      if (!hasAuthenticatedBrowserSession || sessionExpiryHandled) return;
+      sessionExpiryHandled = true;
+      hasAuthenticatedBrowserSession = false;
+      localStorage.removeItem("user");
+      setCsrfToken(null);
+      localStorage.setItem("ahf:logout", String(Date.now()));
+      setUser(null);
+      setAuthReady(true);
+      showToast("Your session has expired. Please log in again.", "error");
+    };
+    window.addEventListener("ahf-session-expired", handleSessionExpired);
+    return () => window.removeEventListener("ahf-session-expired", handleSessionExpired);
   }, []);
   useEffect(() => localStorage.setItem("cart", JSON.stringify(cart)), [cart]);
   const add = (p: Product, w: string) => {
@@ -358,6 +398,8 @@ function Provider({ children }: { children: React.ReactNode }) {
       ),
     );
   const logout = async () => {
+    hasAuthenticatedBrowserSession = false;
+    sessionExpiryHandled = true;
     try { await api("/auth/logout", { method: "POST" }); } catch (error) { console.error("Logout notification failed:", error); }
     localStorage.removeItem("user");
     setCsrfToken(null);
@@ -1832,13 +1874,44 @@ function Login() {
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
 
-  const finishAuth = (r: any) => {
+  const finishAuth = async (r: any) => {
     setLoading(false);
     if (r.csrf_token) setCsrfToken(r.csrf_token);
     if (r.user) localStorage.setItem("user", JSON.stringify(r.user));
     setUser(r.user);
     showToast(`Welcome back, ${r.user?.name || "Customer"}!`);
     nav(r.user?.role === "admin" ? "/admin" : "/account");
+
+    // A payment may have been captured even if the browser session expired
+    // before the checkout callback could verify it. Reconcile only through
+    // the authenticated server endpoint; never trust browser payment status.
+    const recoveryKey = "ahf:payment-recovery";
+    if (r.user?.role !== "admin") {
+      let pending: { orderId?: string; orderNumber?: string } | null = null;
+      try {
+        pending = JSON.parse(localStorage.getItem(recoveryKey) || "null");
+      } catch {
+        localStorage.removeItem(recoveryKey);
+      }
+      if (pending?.orderId && /^[a-f0-9]{24}$/i.test(pending.orderId)) {
+        try {
+          const result = await api(`/orders/${encodeURIComponent(pending.orderId)}/reconcile-payment`, {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          if (result?.verified === true && result?.paid === true) {
+            localStorage.removeItem(recoveryKey);
+            localStorage.setItem("lastOrder", result.order?.order_number || pending.orderNumber || "");
+            showToast("Payment confirmed. Your order is being processed.");
+            nav(`/success/${pending.orderId}`, { replace: true });
+          } else {
+            showToast("Payment is not confirmed yet. Do not pay again. Check My Orders or Track Order; you can check again shortly.", "info");
+          }
+        } catch (error: any) {
+          showToast("We could not confirm the payment status yet. Do not pay again. Check My Orders or Track Order, or retry after a moment.", "info");
+        }
+      }
+    }
   };
 
   const handleAuthResponse = async (r: any) => {
@@ -1861,7 +1934,7 @@ function Login() {
       return;
     }
     if (!r?.user || !r?.csrf_token) throw new Error("Authentication did not return a valid secure session.");
-    finishAuth(r);
+    await finishAuth(r);
   };
 
   const submitLogin = async () => {
@@ -1898,7 +1971,7 @@ function Login() {
         method: "POST",
         body: JSON.stringify({ challenge_token: admin2faChallengeToken, code: admin2faCode }),
       });
-      finishAuth(r);
+      await finishAuth(r);
     } catch (x: any) {
       setErr(x?.message || "Authenticator verification failed.");
     } finally {
@@ -2843,6 +2916,10 @@ function Checkout() {
          RAZORPAY
          ----------------------------------------- */
 
+      // Save the order number before opening checkout so Track Order can
+      // find it if the browser session expires during payment confirmation.
+      localStorage.setItem("lastOrder", response.order_number);
+
       const RazorpayWindow: any = window;
 
       const options = {
@@ -2883,11 +2960,19 @@ function Checkout() {
               response.order_number
             );
 
+            localStorage.removeItem("ahf:payment-recovery");
             nav(`/success/${response.id}`);
           } catch (error: any) {
-            alert(
-              error?.message ||
-                "Payment verification failed."
+            if (error?.status === 401) {
+              showToast(
+                "Your login session expired during payment confirmation. Do not pay again. Sign in again and check My Orders or Track Order.",
+                "info"
+              );
+              return;
+            }
+            showToast(
+              "We could not complete the browser verification. Do not pay again yet; check your order status or contact Amma Home Foods.",
+              "error"
             );
           }
         },
@@ -2903,6 +2988,12 @@ function Checkout() {
       const razorpay =
         new RazorpayWindow.Razorpay(options);
 
+      // Store only the backend order identifier and customer-facing number.
+      // Never persist Razorpay signatures, payment secrets or credentials.
+      localStorage.setItem("ahf:payment-recovery", JSON.stringify({
+        orderId: response.id,
+        orderNumber: response.order_number,
+      }));
       razorpay.open();
     } catch (error: any) {
       alert(
@@ -3602,6 +3693,7 @@ function PrivacyPolicyPage() {
 
 function Account() {
   const { user, setUser, logout } = useApp();
+  const nav = useNavigate();
 
   
   const [savingMarketingConsent, setSavingMarketingConsent] =
@@ -3616,6 +3708,16 @@ function Account() {
   const [showPhoneForm, setShowPhoneForm] = useState(false);
   const [newPhone, setNewPhone] = useState(user?.phone || "");
   const [savingPhone, setSavingPhone] = useState(false);
+  const [paymentRecovery, setPaymentRecovery] = useState<{ orderId: string; orderNumber?: string } | null>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ahf:payment-recovery") || "null");
+      return saved?.orderId && /^[a-f0-9]{24}$/i.test(saved.orderId) ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const [checkingPayment, setCheckingPayment] = useState(false);
+  const [paymentRecoveryMessage, setPaymentRecoveryMessage] = useState("");
 
   const emptyForm = {
     label: "Home",
@@ -3643,6 +3745,32 @@ function Account() {
   }, [user]);
 
   if (!user) return <Navigate to="/login" />;
+
+  const checkPaymentRecovery = async () => {
+    if (!paymentRecovery?.orderId || checkingPayment) return;
+    setCheckingPayment(true);
+    setPaymentRecoveryMessage("Checking the payment status securely with Razorpay…");
+    try {
+      const result = await api(`/orders/${encodeURIComponent(paymentRecovery.orderId)}/reconcile-payment`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (result?.verified === true && result?.paid === true) {
+        localStorage.removeItem("ahf:payment-recovery");
+        localStorage.setItem("lastOrder", result.order?.order_number || paymentRecovery.orderNumber || "");
+        setPaymentRecovery(null);
+        setPaymentRecoveryMessage("");
+        showToast("Payment confirmed. Your order is being processed.");
+        nav(`/success/${paymentRecovery.orderId}`);
+      } else {
+        setPaymentRecoveryMessage("Razorpay has not confirmed a captured payment yet. Do not pay again. You can check this status again later.");
+      }
+    } catch {
+      setPaymentRecoveryMessage("We could not check the payment status right now. Do not pay again. Please retry later or contact Amma Home Foods.");
+    } finally {
+      setCheckingPayment(false);
+    }
+  };
 
   /* ================================
      OPEN ADD ADDRESS
@@ -3893,6 +4021,18 @@ const updateMarketingConsent = async (enabled: boolean) => {
           </button>
 
         </div>
+
+        {paymentRecovery?.orderId && (
+          <section className="accountcard" style={{ marginBottom: 22, padding: 22 }}>
+            <span className="account-eyebrow">PAYMENT STATUS CHECK</span>
+            <h3 style={{ margin: "5px 0 6px" }}>Complete payment confirmation</h3>
+            <p style={{ margin: "0 0 12px" }}>Order {paymentRecovery.orderNumber || paymentRecovery.orderId} may need a final payment-status check. Do not place the order again or pay a second time.</p>
+            {paymentRecoveryMessage && <p role="status" style={{ margin: "0 0 12px", color: "#52665a" }}>{paymentRecoveryMessage}</p>}
+            <button type="button" className="account-add-address-btn" onClick={checkPaymentRecovery} disabled={checkingPayment}>
+              {checkingPayment ? "Checking securely…" : "Check payment status"}
+            </button>
+          </section>
+        )}
 
         <section className="accountcard" style={{ marginBottom: 22, padding: 22, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 18, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
