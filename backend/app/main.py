@@ -1574,11 +1574,24 @@ _firebase_admin_app = None
 
 
 def _firebase_messaging():
-    """Return Firebase Messaging only when the private service-account setting is present."""
+    """Return Firebase Messaging after validating the Android app's Firebase project."""
     global _firebase_admin_app
     raw = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+    expected_project_id = os.getenv("FIREBASE_PROJECT_ID", "amma-home-foods-firebase").strip()
     if not raw:
         raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is not configured")
+    try:
+        service_account_info = json.loads(raw)
+    except Exception as exc:
+        raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON") from exc
+    service_account_project_id = str(service_account_info.get("project_id") or "").strip()
+    if not service_account_project_id:
+        raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is missing project_id")
+    if expected_project_id and service_account_project_id != expected_project_id:
+        raise RuntimeError(
+            f"FIREBASE_PROJECT_ID_MISMATCH: Android app expects {expected_project_id}, "
+            f"but the service account belongs to {service_account_project_id}"
+        )
     with _firebase_admin_lock:
         import firebase_admin
         from firebase_admin import credentials, messaging
@@ -1586,13 +1599,17 @@ def _firebase_messaging():
             try:
                 _firebase_admin_app = firebase_admin.get_app()
             except ValueError:
-                try:
-                    service_account_info = json.loads(raw)
-                except Exception as exc:
-                    raise RuntimeError("FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON") from exc
+                options = {"projectId": expected_project_id} if expected_project_id else None
                 _firebase_admin_app = firebase_admin.initialize_app(
-                    credentials.Certificate(service_account_info)
+                    credentials.Certificate(service_account_info),
+                    options=options,
                 )
+        initialized_project_id = str(getattr(_firebase_admin_app, "project_id", "") or "").strip()
+        if expected_project_id and initialized_project_id and initialized_project_id != expected_project_id:
+            raise RuntimeError(
+                f"FIREBASE_INITIALIZED_PROJECT_MISMATCH: expected {expected_project_id}, "
+                f"but Firebase Admin is initialized for {initialized_project_id}"
+            )
     return messaging
 
 
@@ -2249,6 +2266,7 @@ def run_due_custom_marketing_messages():
                             messaging = _firebase_messaging()
                             delivered = 0
                             push_failures = []
+                            push_failure_details = []
                             campaign_id_value = str(campaign["_id"]) if campaign else ""
                             target_path = f"/campaign/{campaign_id_value}" if campaign_id_value else "/home"
                             notification_args = {"title": rendered_subject[:180] or "Amma Home Foods", "body": rendered[:1000]}
@@ -2282,10 +2300,12 @@ def run_due_custom_marketing_messages():
                                     delivered += 1
                                 except Exception as push_exc:
                                     error_code = str(getattr(push_exc, "code", "") or type(push_exc).__name__)
+                                    safe_error = str(push_exc).replace(token, "[redacted]")[:300]
                                     push_failures.append(error_code[:100])
+                                    push_failure_details.append({"code": error_code[:100], "message": safe_error})
                                     if error_code.upper().endswith("UNREGISTERED"):
                                         db.android_push_tokens.delete_one({"_id": device["_id"]})
-                                    print("CUSTOM ANDROID PUSH ERROR:", error_code[:100])
+                                    print("CUSTOM ANDROID PUSH ERROR:", error_code[:100], safe_error)
                             ok = delivered > 0
                             db.marketing_delivery_logs.update_one(
                                 {"_id": log_result.inserted_id},
@@ -2296,6 +2316,7 @@ def run_due_custom_marketing_messages():
                                     "eligible_device_count": len(push_devices),
                                     "failed_device_count": len(push_failures),
                                     "error_codes": push_failures[:10],
+                                    "error_details": push_failure_details[:5],
                                     "error": None if ok else (
                                         "FCM rejected every eligible device: " + ", ".join(push_failures[:5])
                                         if push_failures else "No eligible device accepted the push."
@@ -2344,7 +2365,16 @@ def run_due_custom_marketing_messages():
                         if ok: sent += 1
                         else: failed += 1
                     except Exception as exc:
-                        db.marketing_delivery_logs.update_one({"_id": log_result.inserted_id}, {"$set": {"status": "failed", "updated_at": now(), "error": type(exc).__name__}})
+                        safe_error = str(exc)[:300]
+                        db.marketing_delivery_logs.update_one(
+                            {"_id": log_result.inserted_id},
+                            {"$set": {
+                                "status": "failed",
+                                "updated_at": now(),
+                                "error": f"{type(exc).__name__}: {safe_error}",
+                                "error_type": type(exc).__name__,
+                            }},
+                        )
                         failed += 1
             next_cursor = cursor + len(batch_ids)
             finished = next_cursor >= len(recipient_ids)
@@ -9523,6 +9553,63 @@ def cancel_custom_marketing_message(job_id: str, u=Depends(admin_user)):
     result = db.marketing_message_jobs.update_one({"_id": oidv, "created_by": u["_id"], "status": "queued"}, {"$set": {"status": "cancelled", "cancelled_at": now(), "updated_at": now()}})
     if not result.modified_count: raise HTTPException(409, "Only queued messages can be cancelled")
     return {"ok": True, "message": "Scheduled message cancelled."}
+
+
+@app.get("/api/admin/marketing/push-diagnostics")
+def custom_marketing_push_diagnostics(u=Depends(admin_user)):
+    """Read-only Firebase configuration and device-registration diagnostics; never sends a push."""
+    raw = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+    expected_project_id = os.getenv("FIREBASE_PROJECT_ID", "amma-home-foods-firebase").strip()
+    service_account_project_id = ""
+    json_valid = False
+    config_error = ""
+    if raw:
+        try:
+            service_account_info = json.loads(raw)
+            service_account_project_id = str(service_account_info.get("project_id") or "").strip()
+            json_valid = bool(service_account_project_id)
+            if not json_valid:
+                config_error = "Service-account JSON is missing project_id."
+        except Exception:
+            config_error = "Service-account setting is not valid JSON."
+    else:
+        config_error = "FIREBASE_SERVICE_ACCOUNT_JSON is not configured."
+
+    try:
+        import firebase_admin  # noqa: F401
+        firebase_admin_available = True
+    except Exception:
+        firebase_admin_available = False
+
+    project_matches = bool(
+        json_valid and expected_project_id
+        and service_account_project_id == expected_project_id
+    )
+    registered_devices = db.android_push_tokens.count_documents({})
+    promotional_devices = db.android_push_tokens.count_documents({
+        "consent": True, "marketing_opt_in": True,
+    })
+    order_devices = db.android_push_tokens.count_documents({
+        "consent": True, "order_updates_opt_in": True,
+    })
+    return {
+        "ok": bool(raw and json_valid and project_matches and firebase_admin_available),
+        "firebase": {
+            "service_account_configured": bool(raw),
+            "service_account_json_valid": json_valid,
+            "service_account_project_id": service_account_project_id or None,
+            "expected_project_id": expected_project_id or None,
+            "project_id_matches": project_matches,
+            "firebase_admin_available": firebase_admin_available,
+            "error": config_error or None,
+        },
+        "devices": {
+            "registered": registered_devices,
+            "promotional_consent": promotional_devices,
+            "order_updates_consent": order_devices,
+        },
+        "note": "Configuration-only check. It does not send a test notification or expose device tokens.",
+    }
 
 
 @app.get("/api/admin/marketing/messages/{job_id}/deliveries")
