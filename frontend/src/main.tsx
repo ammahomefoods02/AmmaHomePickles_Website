@@ -3693,6 +3693,7 @@ function PrivacyPolicyPage() {
 
 function Account() {
   const { user, setUser, logout } = useApp();
+  const nav = useNavigate();
 
   
   const [savingMarketingConsent, setSavingMarketingConsent] =
@@ -3707,6 +3708,16 @@ function Account() {
   const [showPhoneForm, setShowPhoneForm] = useState(false);
   const [newPhone, setNewPhone] = useState(user?.phone || "");
   const [savingPhone, setSavingPhone] = useState(false);
+  const [paymentRecovery, setPaymentRecovery] = useState<{ orderId: string; orderNumber?: string } | null>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ahf:payment-recovery") || "null");
+      return saved?.orderId && /^[a-f0-9]{24}$/i.test(saved.orderId) ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const [checkingPayment, setCheckingPayment] = useState(false);
+  const [paymentRecoveryMessage, setPaymentRecoveryMessage] = useState("");
 
   const emptyForm = {
     label: "Home",
@@ -3734,6 +3745,32 @@ function Account() {
   }, [user]);
 
   if (!user) return <Navigate to="/login" />;
+
+  const checkPaymentRecovery = async () => {
+    if (!paymentRecovery?.orderId || checkingPayment) return;
+    setCheckingPayment(true);
+    setPaymentRecoveryMessage("Checking the payment status securely with Razorpay…");
+    try {
+      const result = await api(`/orders/${encodeURIComponent(paymentRecovery.orderId)}/reconcile-payment`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (result?.verified === true && result?.paid === true) {
+        localStorage.removeItem("ahf:payment-recovery");
+        localStorage.setItem("lastOrder", result.order?.order_number || paymentRecovery.orderNumber || "");
+        setPaymentRecovery(null);
+        setPaymentRecoveryMessage("");
+        showToast("Payment confirmed. Your order is being processed.");
+        nav(`/success/${paymentRecovery.orderId}`);
+      } else {
+        setPaymentRecoveryMessage("Razorpay has not confirmed a captured payment yet. Do not pay again. You can check this status again later.");
+      }
+    } catch {
+      setPaymentRecoveryMessage("We could not check the payment status right now. Do not pay again. Please retry later or contact Amma Home Foods.");
+    } finally {
+      setCheckingPayment(false);
+    }
+  };
 
   /* ================================
      OPEN ADD ADDRESS
@@ -3984,6 +4021,18 @@ const updateMarketingConsent = async (enabled: boolean) => {
           </button>
 
         </div>
+
+        {paymentRecovery?.orderId && (
+          <section className="accountcard" style={{ marginBottom: 22, padding: 22 }}>
+            <span className="account-eyebrow">PAYMENT STATUS CHECK</span>
+            <h3 style={{ margin: "5px 0 6px" }}>Complete payment confirmation</h3>
+            <p style={{ margin: "0 0 12px" }}>Order {paymentRecovery.orderNumber || paymentRecovery.orderId} may need a final payment-status check. Do not place the order again or pay a second time.</p>
+            {paymentRecoveryMessage && <p role="status" style={{ margin: "0 0 12px", color: "#52665a" }}>{paymentRecoveryMessage}</p>}
+            <button type="button" className="account-add-address-btn" onClick={checkPaymentRecovery} disabled={checkingPayment}>
+              {checkingPayment ? "Checking securely…" : "Check payment status"}
+            </button>
+          </section>
+        )}
 
         <section className="accountcard" style={{ marginBottom: 22, padding: 22, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 18, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
