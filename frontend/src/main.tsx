@@ -1184,7 +1184,7 @@ function Home() {
             <div className="app-download-qr-card">
               <div className="app-download-qr-frame">
                 <img
-                  src="https://api.qrserver.com/v1/create-qr-code/?size=240x240%26format=svg%26margin=8%26data=https%3A%2F%2Fgithub.com%2Fammahomefoods02%2FAMMA-HOME-FOODS-APP%2Freleases%2Fdownload%2Fv1.8%2Fapp-release.apk"
+                  src="https://api.qrserver.com/v1/create-qr-code/?size=240x240&format=svg&margin=8&data=https%3A%2F%2Fgithub.com%2Fammahomefoods02%2FAMMA-HOME-FOODS-APP%2Freleases%2Fdownload%2Fv1.8%2Fapp-release.apk"
                   alt="QR code to download the official Amma Home Foods Android app"
                   loading="lazy"
                   width="200"
