@@ -1,0 +1,7 @@
+# Allow the Android app's in-app PDF.js viewer to read public policy PDFs.
+# These files are public legal documents; no credentials or private data are exposed.
+/legal/*
+  Access-Control-Allow-Origin: *
+  Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Allow-Headers: Range
+  Access-Control-Expose-Headers: Accept-Ranges, Content-Length, Content-Range
