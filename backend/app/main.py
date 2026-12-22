@@ -34,6 +34,7 @@ from app.order_identifiers import generate_order_number
 from app.admin_auth_challenges import challenge_record_id, challenge_is_active, consume_challenge
 from app.otp_security import increment_otp_attempt, consume_otp
 from app.proxy_client_ip import resolve_client_ip
+from app.session_security import revoke_user_sessions
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
@@ -137,13 +138,24 @@ async def security_rate_limit_middleware(request: Request, call_next):
                 f"ratelimit:{request_ip(request)}:{request.url.path}",
             )
             from fastapi.responses import JSONResponse
-            return JSONResponse(
+            return apply_security_response_headers(JSONResponse(
                 status_code=429,
                 content={"detail": exc.detail},
-            )
+            ))
         raise
 
-    return await call_next(request)
+    response = await call_next(request)
+    return apply_security_response_headers(response)
+
+def apply_security_response_headers(response: Response) -> Response:
+    """Apply baseline browser security headers to API and error responses."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if IS_PRODUCTION:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=15552000")
+    return response
 
 def now(): return datetime.now(timezone.utc)
 
@@ -3764,6 +3776,9 @@ def reset_password(x: ResetPasswordIn):
     )
     if result.matched_count != 1:
         raise HTTPException(400, "Account not found")
+
+    # A password reset invalidates all server-managed browser and mobile sessions.
+    revoke_user_sessions(db.sessions, str(user["_id"]), current_time, "password_reset")
 
     refreshed_user = db.users.find_one({"_id": user["_id"]})
     try:
