@@ -2640,6 +2640,16 @@ def apply_rate_limit(request: Request):
         return
     limit, window = rule
     rate_limit_or_429(f"ip:{request_ip(request)}:{rate_key_path}", limit, window, fail_closed=fail_closed)
+    if path.startswith("/api/orders/track/"):
+        # A second bucket per identifier limits distributed attempts against
+        # one order/AWB even when requests come from different source IPs.
+        tracking_identifier = path.rsplit("/", 1)[-1][:64]
+        rate_limit_or_429(
+            f"tracking-id:{tracking_identifier}",
+            20,
+            60,
+            fail_closed=True,
+        )
 
 
 def enqueue_job(job_type: str, payload: dict, delay_seconds: int = 0, dedupe_key: str = ""):
@@ -6762,10 +6772,10 @@ def track(tracking_id: str):
         str(o.get("payment_method", "")).lower() == "razorpay"
         and str(o.get("payment_status", "")).lower() != "paid"
     ):
-        raise HTTPException(404, "Order not found")
+        raise HTTPException(404, "Order or AWB not found")
 
     if str(o.get("status", "")).lower() == "cancelled":
-        raise HTTPException(404, "Order not found")
+        raise HTTPException(404, "Order or AWB not found")
 
     # Public response is an explicit allowlist; never serialize the order document.
     return clean_doc(public_tracking_payload(o))
