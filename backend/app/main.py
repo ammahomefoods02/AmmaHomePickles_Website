@@ -29,6 +29,7 @@ import cloudinary.uploader
 import pyotp
 import qrcode
 from app.response_sanitization import clean_doc
+from app.public_tracking import public_tracking_payload
 from app.admin_auth_challenges import challenge_record_id, challenge_is_active, consume_challenge
 from app.otp_security import increment_otp_attempt, consume_otp
 
@@ -531,7 +532,11 @@ class OrderIn(BaseModel):
     items:list[OrderItem]; address_id:Optional[str]=None; shipping:Optional[dict]=None
     payment_method:str="cod"; notes:str=""; coupon_code:Optional[str]=None
 class StatusIn(BaseModel): status:str
-class ContactIn(BaseModel): name:str; email:EmailStr; phone:str=""; message:str
+class ContactIn(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    email: EmailStr
+    phone: str = Field(default="", max_length=20)
+    message: str = Field(min_length=1, max_length=2000)
 
 @app.get("/api/health")
 def health():
@@ -2565,6 +2570,7 @@ RATE_LIMITS = {
     "/api/auth/admin/2fa/enable": (10, 300),
     "/api/auth/admin/2fa/verify": (10, 300),
     "/api/orders": (20, 60),
+    "/api/contact": (3, 600),
 }
 
 def request_ip(request: Optional[Request]) -> str:
@@ -2577,7 +2583,7 @@ def request_ip(request: Optional[Request]) -> str:
         or (request.client.host if request.client else "unknown")
     ).strip()
 
-def rate_limit_or_429(key: str, limit: int, window_seconds: int):
+def rate_limit_or_429(key: str, limit: int, window_seconds: int, fail_closed: bool = False):
     now_value = now()
     reset_value = now_value + timedelta(seconds=window_seconds)
     try:
@@ -2606,23 +2612,33 @@ def rate_limit_or_429(key: str, limit: int, window_seconds: int):
         # Do not take the entire site down if the limiter itself has a transient
         # database issue. Sensitive endpoints still have endpoint-specific checks.
         print("RATE LIMITER ERROR:", type(exc).__name__, str(exc))
+        if fail_closed:
+            raise HTTPException(503, "Request protection is temporarily unavailable. Please try again.")
 
 def apply_rate_limit(request: Request):
     path = request.url.path.rstrip("/") or "/"
     rate_key_path = path
-    if path in {"/api/auth/signup/request-otp", "/api/auth/signup/resend-otp"}:
+    fail_closed = False
+    if path.startswith("/api/orders/track/"):
+        # All public tracking identifiers share one IP bucket to prevent
+        # bypassing the limit by cycling through order numbers or AWBs.
+        rule = (10, 60)
+        rate_key_path = "/api/orders/track"
+        fail_closed = True
+    elif path in {"/api/auth/signup/request-otp", "/api/auth/signup/resend-otp"}:
         # Both endpoints share one IP bucket so alternating request/resend
         # cannot double the allowed OTP sends.
         rule = (5, 600)
         rate_key_path = "/api/auth/signup/otp"
     else:
         rule = RATE_LIMITS.get(path)
+        fail_closed = path == "/api/contact"
     if not rule and request.method.upper() == "POST" and path.startswith("/api/orders/") and path.endswith("/verify-payment"):
         rule = (10, 60)
     if not rule:
         return
     limit, window = rule
-    rate_limit_or_429(f"ip:{request_ip(request)}:{rate_key_path}", limit, window)
+    rate_limit_or_429(f"ip:{request_ip(request)}:{rate_key_path}", limit, window, fail_closed=fail_closed)
 
 
 def enqueue_job(job_type: str, payload: dict, delay_seconds: int = 0, dedupe_key: str = ""):
@@ -3871,29 +3887,38 @@ async def product_image(
     if not product:
         raise HTTPException(404, "Product not found")
 
-    ext = Path(file.filename or "").suffix.lower() or ".jpg"
+    ext = Path(file.filename or "").suffix.lower()
+    allowed_extensions = {".jpg", ".jpeg", ".png", ".webp"}
+    if ext not in allowed_extensions:
+        raise HTTPException(400, "Unsupported image format")
 
-    allowed = {
-        ".jpg",
-        ".jpeg",
-        ".png",
-        ".webp",
-        ".gif",
-    }
-
-    if ext not in allowed:
-        raise HTTPException(
-            400,
-            "Unsupported image format"
-        )
-
-    data = await file.read()
-
+    # Bound memory use before decoding, and validate the actual file signature
+    # and image structure instead of trusting the filename or Content-Type.
+    max_upload_bytes = 5 * 1024 * 1024
+    data = await file.read(max_upload_bytes + 1)
     if not data:
-        raise HTTPException(
-            400,
-            "Uploaded image is empty"
-        )
+        raise HTTPException(400, "Uploaded image is empty")
+    if len(data) > max_upload_bytes:
+        raise HTTPException(413, "Image must be 5 MB or smaller")
+
+    extension_by_format = {
+        "JPEG": {".jpg", ".jpeg"},
+        "PNG": {".png"},
+        "WEBP": {".webp"},
+    }
+    try:
+        with Image.open(io.BytesIO(data)) as uploaded_image:
+            actual_format = str(uploaded_image.format or "").upper()
+            width, height = uploaded_image.size
+            if actual_format not in extension_by_format or ext not in extension_by_format[actual_format]:
+                raise HTTPException(400, "Image content does not match its file extension")
+            if width < 1 or height < 1 or width > 8000 or height > 8000 or width * height > 25_000_000:
+                raise HTTPException(400, "Image dimensions are too large")
+            uploaded_image.verify()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "Uploaded file is not a valid supported image")
 
     # Store product images permanently in Cloudinary.
     # Render's local filesystem is not reliable as permanent storage.
@@ -6717,6 +6742,8 @@ def my_orders(u=Depends(auth)):
 @app.get("/api/orders/track/{tracking_id}")
 def track(tracking_id: str):
     tracking_id = tracking_id.strip()
+    if not tracking_id or len(tracking_id) > 64 or not re.fullmatch(r"[A-Za-z0-9-]+", tracking_id):
+        raise HTTPException(404, "Order or AWB not found")
 
     o = db.orders.find_one({
         "$or": [
@@ -6739,36 +6766,8 @@ def track(tracking_id: str):
     if str(o.get("status", "")).lower() == "cancelled":
         raise HTTPException(404, "Order not found")
 
-    # Public tracking response — do not expose the complete Mongo document
-    return clean_doc({
-    "_id": o.get("_id"),
-    "order_number": o.get("order_number"),
-    "status": o.get("status"),
-    "payment_method": o.get("payment_method"),
-    "payment_status": o.get("payment_status"),
-
-    # Order amount
-    "total": o.get("total"),
-    "subtotal": o.get("subtotal"),
-    "delivery_charge": o.get("delivery_charge"),
-
-    # Do not expose recipient names, phone numbers, or street addresses
-    # through the unauthenticated public tracking endpoint.
-
-    # Shipment information
-    "awb": o.get("awb"),
-    "awb_code": o.get("awb_code"),
-    "courier": o.get("courier"),
-    "courier_name": o.get("courier_name"),
-    "tracking_url": o.get("tracking_url"),
-    "shipment_id": o.get("shipment_id"),
-    "shiprocket_status": o.get("shiprocket_status"),
-
-    # Dates / timeline
-    "created_at": o.get("created_at"),
-    "updated_at": o.get("updated_at"),
-    "status_history": o.get("status_history", []),
-})
+    # Public response is an explicit allowlist; never serialize the order document.
+    return clean_doc(public_tracking_payload(o))
 
 @app.get("/api/orders/{oid}")
 def my_order(oid: str, u=Depends(auth)):
