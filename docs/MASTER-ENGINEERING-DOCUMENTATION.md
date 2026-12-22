@@ -265,7 +265,7 @@ Current `backend/app/main.py` imports `clean_doc` from `backend/app/response_san
 All paths below are rooted at `/api`. Methods and paths are extracted from route decorators in current `backend/app/main.py`. Authentication is route-specific; customer routes generally use the authenticated customer dependency, admin routes use admin authorization, and webhook routes use provider signature/token checks. Confirm request/response schemas in the handler before client changes.
 
 ### 8.1 Health
-- `GET /api/health` — health status. **Source finding:** the file contains two route declarations for this same path; review and consolidate to one canonical handler.
+- `GET /api/health` — health status. A full current-source scan on 2026-12-23 found one route declaration for this path; the earlier duplicate-route note was incorrect and is superseded.
 
 ### 8.2 Authentication, OTP, session and consent
 - `POST /api/auth/signup/request-otp`
