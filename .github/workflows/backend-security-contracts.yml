@@ -1,0 +1,33 @@
+name: Website backend security contracts
+
+on:
+  pull_request:
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-security-contracts.yml"
+  push:
+    branches:
+      - main
+      - security/api-session-revocation-headers-v4
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-security-contracts.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  security-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile backend Python
+        run: python -m compileall -q backend
+      - name: Run session security tests
+        env:
+          PYTHONPATH: backend
+        run: python -m unittest discover -s backend/tests -p 'test_session_security.py' -v
