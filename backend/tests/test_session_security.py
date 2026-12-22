@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from datetime import datetime, timezone
 
 from app.session_security import revoke_user_sessions
@@ -18,6 +19,14 @@ class FakeSessions:
 
 
 class SessionRevocationTests(unittest.TestCase):
+    def test_password_reset_revokes_sessions_before_password_write(self):
+        source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(encoding="utf-8")
+        reset = source.split("def reset_password(", 1)[1].split('@app.get("/api/products")', 1)[0]
+        self.assertLess(
+            reset.index('revoke_user_sessions(db.sessions'),
+            reset.index("result = db.users.update_one("),
+        )
+
     def test_revokes_all_active_sessions_for_target_user(self):
         sessions = FakeSessions([
             {"user_id": "user-a", "mobile_bearer": True, "revoked_at": None},
