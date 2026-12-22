@@ -3771,16 +3771,16 @@ def reset_password(x: ResetPasswordIn):
     if not consumed:
         raise HTTPException(400, "OTP already used or expired")
 
+    # Revoke sessions before changing the password. If revocation fails, the
+    # password remains unchanged and the caller can request a fresh OTP.
+    revoke_user_sessions(db.sessions, str(user["_id"]), current_time, "password_reset")
+
     result = db.users.update_one(
         {"_id": user["_id"]},
         {"$set": {"password_hash": pwd.hash(new_password)}},
     )
     if result.matched_count != 1:
         raise HTTPException(400, "Account not found")
-
-    # Revoke all server-managed browser and native sessions after password reset.
-    # If this write fails, the request fails closed rather than reporting success.
-    revoke_user_sessions(db.sessions, str(user["_id"]), current_time, "password_reset")
 
     refreshed_user = db.users.find_one({"_id": user["_id"]})
     try:
