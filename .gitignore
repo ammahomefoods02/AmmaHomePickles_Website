@@ -41,3 +41,8 @@ Thumbs.db
 # Backup files
 *.backup.*
 *.before-*
+# Additional backup/archive protection
+*.security-backup
+*.security-backup.*
+*.env.backup
+*.env.backup.*
