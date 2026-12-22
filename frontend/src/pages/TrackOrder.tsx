@@ -7,8 +7,6 @@ import {
   Search,
   ShieldCheck,
   Truck,
-  MapPin,
-  Phone,
   RefreshCw,
   ArrowRight,
   ExternalLink,
@@ -661,62 +659,17 @@ export default function TrackOrder() {
 
             <div className="track-info-grid">
 
-              {/* ADDRESS */}
-
+              {/* Private delivery details are available in the signed-in account only. */}
               <section className="premium-card">
-
                 <div className="card-heading">
-
                   <div className="heading-icon">
-                    <MapPin size={20} />
+                    <ShieldCheck size={20} />
                   </div>
-
                   <div>
-                    <h2>
-                      Delivery details
-                    </h2>
-
-                    <p>
-                      Shipping destination
-                    </p>
+                    <h2>Delivery details protected</h2>
+                    <p>Sign in to your account to view your complete delivery address and contact details.</p>
                   </div>
-
                 </div>
-
-                <div className="track-address">
-
-                  <strong>
-                    {shipping.name ||
-                      order.customer_name ||
-                      ""}
-                  </strong>
-
-                  {shipping.phone && (
-                    <span>
-                      <Phone size={15} />
-                      {shipping.phone}
-                    </span>
-                  )}
-
-                  <p>
-                    {shipping.address ||
-                      ""}
-                    <br />
-
-                    {shipping.city ||
-                      ""}
-
-                    {shipping.state
-                      ? `, ${shipping.state}`
-                      : ""}
-
-                    {shipping.pincode
-                      ? ` - ${shipping.pincode}`
-                      : ""}
-                  </p>
-
-                </div>
-
               </section>
 
               {/* ORDER INFORMATION */}
