@@ -265,7 +265,7 @@ Current `backend/app/main.py` imports `clean_doc` from `backend/app/response_san
 All paths below are rooted at `/api`. Methods and paths are extracted from route decorators in current `backend/app/main.py`. Authentication is route-specific; customer routes generally use the authenticated customer dependency, admin routes use admin authorization, and webhook routes use provider signature/token checks. Confirm request/response schemas in the handler before client changes.
 
 ### 8.1 Health
-- `GET /api/health` — health status. **Source finding:** the file contains two route declarations for this same path; review and consolidate to one canonical handler.
+- `GET /api/health` — health status. A full current-source scan on 2026-12-23 found one route declaration for this path; the earlier duplicate-route note was incorrect and is superseded.
 
 ### 8.2 Authentication, OTP, session and consent
 - `POST /api/auth/signup/request-otp`
@@ -594,3 +594,54 @@ For every change:
 - Do not declare an integration production-ready until the live provider configuration and end-to-end flow have been tested.
 
 **End of Website master engineering documentation.**
+
+
+---
+
+## 18. Security Audit Close-out Register — 2026-12-22
+
+**Status: IN PROGRESS — NOT A SECURITY CERTIFICATION**
+
+This register records only evidence checked during the 2026-12-22 repository review. It deliberately separates source/CI evidence from production and device validation.
+
+### 18.1 Verified repository evidence
+- Reviewed the current `main` source baseline: `dd69528539aaf33c2d0ac2afbdd44aed8a4f9134`.
+- Backend startup rejects a missing/default or shorter-than-32-character `JWT_SECRET`.
+- CORS uses an explicit origin list with credential support; review every production origin against the actual deployment and app requirements before changing it.
+- The response sanitizer recursively removes a defined set of credential-like keys. It is defense-in-depth, not a replacement for endpoint-specific response DTOs/allow-lists.
+- The main backend source contains one exact `/api/health` route declaration in the reviewed file.
+- The API security PR #28 adds response headers and revokes server-managed sessions after successful password reset.
+- PR #28 head: `298ce535c44ee613f00ba85d79faccaac8f17d4a`; the Backend security tests workflow completed successfully on 2026-12-22 (run `51124434376`).
+- PR #28 remains Draft and unmerged. CI success does not establish deployed header behavior or real browser/native session revocation.
+
+### 18.2 Required before audit closure
+1. Review all authentication, customer, admin, order, invoice, upload, payment and webhook handlers for authorization and response-field exposure.
+2. Verify customer ownership boundaries with two separate test accounts and verify admin-only routes with non-admin credentials.
+3. Exercise signup/login/Google/OTP/password-reset/logout/session-expiry and admin TOTP flows against a non-production test environment.
+4. Verify Razorpay order creation, signature verification, webhook replay/idempotency and amount/order matching with provider test mode.
+5. Verify COD remains pending until collection is explicitly recorded; verify Shiprocket state transitions and webhook authentication.
+6. Verify production TLS, CORS origins, security headers, HSTS/proxy behavior and rate-limit behavior from the public API edge.
+7. Verify MongoDB least-privilege access, network restrictions, backup integrity and a restore into an isolated test database.
+8. Confirm notification queues, retries and provider failures do not corrupt order persistence.
+9. Re-run regression tests after any code changes and record the exact tested commit.
+
+### 18.3 Deployment and evidence boundaries
+- No production deployment, provider-console change, database mutation, payment transaction or customer-data inspection was performed as part of this register.
+- Do not mark the audit complete until the checks above are evidenced with test results and the deployed commit is confirmed.
+- Keep PR #28 unmerged until its review is complete and the business owner authorizes merge/deployment.
+- Never put credentials, tokens, customer records or payment data in this document.
+
+
+---
+
+## 19. Security Review Update — 2026-12-23
+
+**Status: IN PROGRESS — NOT A SECURITY CERTIFICATION**
+
+- Website security PR #28 remains open and draft. Its backend security test workflow passed for commit `298ce535c44ee613f00ba85d79faccaac8f17d4a`; the change has not been merged or deployed.
+- The proposed Website change adds baseline response headers and revokes records in the `sessions` collection after password reset. Confirm that all browser/native session issuance and validation paths actually consult this collection before treating revocation as effective.
+- Website documentation PR #29 records the prior audit register. This update is maintained in that same documentation branch.
+- Production response headers, password-reset invalidation, payment/webhook behavior, database restore and hosting controls remain unverified in a controlled production-equivalent environment.
+- Earlier API catalogue note about duplicate `GET /api/health` declarations must be checked against the complete current source before being treated as a confirmed finding; do not rely on the old note without that check.
+
+**Evidence boundary:** repository CI passing is not production verification. No live customer account, payment, deployment or provider configuration was changed.
