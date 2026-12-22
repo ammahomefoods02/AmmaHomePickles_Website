@@ -2567,7 +2567,10 @@ RATE_LIMITS = {
     "/api/auth/google": (10, 60),
     "/api/auth/signup/request-otp": (5, 600),
     "/api/auth/signup/resend-otp": (5, 600),
+    "/api/auth/signup/verify-otp": (5, 600),
     "/api/auth/forgot-password": (5, 600),
+    "/api/auth/verify-otp": (5, 600),
+    "/api/auth/reset-password": (5, 600),
     "/api/auth/admin/2fa/setup": (5, 600),
     "/api/auth/admin/2fa/enable": (10, 300),
     "/api/auth/admin/2fa/verify": (10, 300),
@@ -2594,6 +2597,26 @@ def request_ip(request: Optional[Request]) -> str:
     )
 
 def rate_limit_or_429(key: str, limit: int, window_seconds: int, fail_closed: bool = False):
+    # Use one atomic Redis counter across replicas when configured. If Redis is
+    # unavailable, fall back to MongoDB; sensitive routes fail closed if both
+    # protection stores are unavailable.
+    if _catalog_redis is not None:
+        try:
+            redis_key = "ahf:rate-limit:" + key
+            count = int(_catalog_redis.eval(
+                "local n = redis.call('INCR', KEYS[1]); "
+                "if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; "
+                "return n",
+                1, redis_key, int(window_seconds),
+            ))
+            if count > limit:
+                raise HTTPException(429, "Too many requests. Please try again later.")
+            return
+        except HTTPException:
+            raise
+        except Exception as exc:
+            print("REDIS RATE LIMITER FALLBACK:", type(exc).__name__)
+
     now_value = now()
     reset_value = now_value + timedelta(seconds=window_seconds)
     try:
@@ -2619,16 +2642,20 @@ def rate_limit_or_429(key: str, limit: int, window_seconds: int, fail_closed: bo
     except HTTPException:
         raise
     except Exception as exc:
-        # Do not take the entire site down if the limiter itself has a transient
-        # database issue. Sensitive endpoints still have endpoint-specific checks.
-        print("RATE LIMITER ERROR:", type(exc).__name__, str(exc))
+        print("RATE LIMITER ERROR:", type(exc).__name__)
         if fail_closed:
             raise HTTPException(503, "Request protection is temporarily unavailable. Please try again.")
 
 def apply_rate_limit(request: Request):
     path = request.url.path.rstrip("/") or "/"
     rate_key_path = path
-    fail_closed = False
+    method = request.method.upper()
+    fail_closed = (
+        path.startswith("/api/auth/")
+        or path == "/api/orders"
+        or path == "/api/contact"
+        or (method == "POST" and path.startswith("/api/orders/") and path.endswith("/verify-payment"))
+    )
     if path.startswith("/api/orders/track/"):
         # All public tracking identifiers share one IP bucket to prevent
         # bypassing the limit by cycling through order numbers or AWBs.
@@ -2642,16 +2669,13 @@ def apply_rate_limit(request: Request):
         rate_key_path = "/api/auth/signup/otp"
     else:
         rule = RATE_LIMITS.get(path)
-        fail_closed = path == "/api/contact"
-    if not rule and request.method.upper() == "POST" and path.startswith("/api/orders/") and path.endswith("/verify-payment"):
+    if not rule and method == "POST" and path.startswith("/api/orders/") and path.endswith("/verify-payment"):
         rule = (10, 60)
     if not rule:
         return
     limit, window = rule
     rate_limit_or_429(f"ip:{request_ip(request)}:{rate_key_path}", limit, window, fail_closed=fail_closed)
     if path.startswith("/api/orders/track/"):
-        # A second bucket per identifier limits distributed attempts against
-        # one order/AWB even when requests come from different source IPs.
         tracking_identifier = path.rsplit("/", 1)[-1][:64]
         rate_limit_or_429(
             f"tracking-id:{tracking_identifier}",
@@ -2659,7 +2683,6 @@ def apply_rate_limit(request: Request):
             60,
             fail_closed=True,
         )
-
 
 def enqueue_job(job_type: str, payload: dict, delay_seconds: int = 0, dedupe_key: str = ""):
     try:
