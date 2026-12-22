@@ -594,3 +594,40 @@ For every change:
 - Do not declare an integration production-ready until the live provider configuration and end-to-end flow have been tested.
 
 **End of Website master engineering documentation.**
+
+
+---
+
+## 18. Security Audit Close-out Register — 2026-12-22
+
+**Status: IN PROGRESS — NOT A SECURITY CERTIFICATION**
+
+This register records only evidence checked during the 2026-12-22 repository review. It deliberately separates source/CI evidence from production and device validation.
+
+### 18.1 Verified repository evidence
+- Reviewed the current `main` source baseline: `dd69528539aaf33c2d0ac2afbdd44aed8a4f9134`.
+- Backend startup rejects a missing/default or shorter-than-32-character `JWT_SECRET`.
+- CORS uses an explicit origin list with credential support; review every production origin against the actual deployment and app requirements before changing it.
+- The response sanitizer recursively removes a defined set of credential-like keys. It is defense-in-depth, not a replacement for endpoint-specific response DTOs/allow-lists.
+- The main backend source contains one exact `/api/health` route declaration in the reviewed file.
+- The API security PR #28 adds response headers and revokes server-managed sessions after successful password reset.
+- PR #28 head: `298ce535c44ee613f00ba85d79faccaac8f17d4a`; the Backend security tests workflow completed successfully on 2026-12-22 (run `51124434376`).
+- PR #28 remains Draft and unmerged. CI success does not establish deployed header behavior or real browser/native session revocation.
+
+### 18.2 Required before audit closure
+1. Review all authentication, customer, admin, order, invoice, upload, payment and webhook handlers for authorization and response-field exposure.
+2. Verify customer ownership boundaries with two separate test accounts and verify admin-only routes with non-admin credentials.
+3. Exercise signup/login/Google/OTP/password-reset/logout/session-expiry and admin TOTP flows against a non-production test environment.
+4. Verify Razorpay order creation, signature verification, webhook replay/idempotency and amount/order matching with provider test mode.
+5. Verify COD remains pending until collection is explicitly recorded; verify Shiprocket state transitions and webhook authentication.
+6. Verify production TLS, CORS origins, security headers, HSTS/proxy behavior and rate-limit behavior from the public API edge.
+7. Verify MongoDB least-privilege access, network restrictions, backup integrity and a restore into an isolated test database.
+8. Confirm notification queues, retries and provider failures do not corrupt order persistence.
+9. Re-run regression tests after any code changes and record the exact tested commit.
+
+### 18.3 Deployment and evidence boundaries
+- No production deployment, provider-console change, database mutation, payment transaction or customer-data inspection was performed as part of this register.
+- Do not mark the audit complete until the checks above are evidenced with test results and the deployed commit is confirmed.
+- Keep PR #28 unmerged until its review is complete and the business owner authorizes merge/deployment.
+- Never put credentials, tokens, customer records or payment data in this document.
+
