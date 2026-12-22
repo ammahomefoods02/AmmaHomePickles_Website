@@ -145,8 +145,6 @@ export default function TrackOrder() {
     statuses.indexOf(order?.status || "")
   );
 
-  const shipping = order?.shipping || {};
-
   const trackingUrl =
     order?.tracking_url ||
     order?.shiprocket_tracking_url ||
