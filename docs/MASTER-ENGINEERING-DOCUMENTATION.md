@@ -631,3 +631,17 @@ This register records only evidence checked during the 2026-12-22 repository rev
 - Keep PR #28 unmerged until its review is complete and the business owner authorizes merge/deployment.
 - Never put credentials, tokens, customer records or payment data in this document.
 
+
+---
+
+## 19. Security Review Update — 2026-12-23
+
+**Status: IN PROGRESS — NOT A SECURITY CERTIFICATION**
+
+- Website security PR #28 remains open and draft. Its backend security test workflow passed for commit `298ce535c44ee613f00ba85d79faccaac8f17d4a`; the change has not been merged or deployed.
+- The proposed Website change adds baseline response headers and revokes records in the `sessions` collection after password reset. Confirm that all browser/native session issuance and validation paths actually consult this collection before treating revocation as effective.
+- Website documentation PR #29 records the prior audit register. This update is maintained in that same documentation branch.
+- Production response headers, password-reset invalidation, payment/webhook behavior, database restore and hosting controls remain unverified in a controlled production-equivalent environment.
+- Earlier API catalogue note about duplicate `GET /api/health` declarations must be checked against the complete current source before being treated as a confirmed finding; do not rely on the old note without that check.
+
+**Evidence boundary:** repository CI passing is not production verification. No live customer account, payment, deployment or provider configuration was changed.
