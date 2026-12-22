@@ -30,6 +30,7 @@ import pyotp
 import qrcode
 from app.response_sanitization import clean_doc
 from app.public_tracking import public_tracking_payload
+from app.order_identifiers import generate_order_number
 from app.admin_auth_challenges import challenge_record_id, challenge_is_active, consume_challenge
 from app.otp_security import increment_otp_attempt, consume_otp
 
@@ -5954,7 +5955,7 @@ STATUS = [
     "payment_failed",
     "returned",
 ]
-def order_number(): return "AHF-"+datetime.now(IST).strftime("%Y%m%d")+"-"+secrets.token_hex(3).upper()
+def order_number(): return generate_order_number()
 def expire_abandoned_razorpay_orders():
     """
     Expire genuinely abandoned Razorpay checkouts only after checking the
