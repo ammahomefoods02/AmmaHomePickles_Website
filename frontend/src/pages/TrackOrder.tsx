@@ -7,8 +7,6 @@ import {
   Search,
   ShieldCheck,
   Truck,
-  MapPin,
-  Phone,
   RefreshCw,
   ArrowRight,
   ExternalLink,
@@ -146,8 +144,6 @@ export default function TrackOrder() {
     statuses.indexOf(effectiveStatus),
     statuses.indexOf(order?.status || "")
   );
-
-  const shipping = order?.shipping || {};
 
   const trackingUrl =
     order?.tracking_url ||
@@ -661,62 +657,17 @@ export default function TrackOrder() {
 
             <div className="track-info-grid">
 
-              {/* ADDRESS */}
-
+              {/* Private delivery details are available in the signed-in account only. */}
               <section className="premium-card">
-
                 <div className="card-heading">
-
                   <div className="heading-icon">
-                    <MapPin size={20} />
+                    <ShieldCheck size={20} />
                   </div>
-
                   <div>
-                    <h2>
-                      Delivery details
-                    </h2>
-
-                    <p>
-                      Shipping destination
-                    </p>
+                    <h2>Delivery details protected</h2>
+                    <p>Sign in to your account to view your complete delivery address and contact details.</p>
                   </div>
-
                 </div>
-
-                <div className="track-address">
-
-                  <strong>
-                    {shipping.name ||
-                      order.customer_name ||
-                      ""}
-                  </strong>
-
-                  {shipping.phone && (
-                    <span>
-                      <Phone size={15} />
-                      {shipping.phone}
-                    </span>
-                  )}
-
-                  <p>
-                    {shipping.address ||
-                      ""}
-                    <br />
-
-                    {shipping.city ||
-                      ""}
-
-                    {shipping.state
-                      ? `, ${shipping.state}`
-                      : ""}
-
-                    {shipping.pincode
-                      ? ` - ${shipping.pincode}`
-                      : ""}
-                  </p>
-
-                </div>
-
               </section>
 
               {/* ORDER INFORMATION */}
@@ -731,40 +682,17 @@ export default function TrackOrder() {
 
                   <div>
                     <h2>
-                      Order information
+                      Delivery progress
                     </h2>
 
                     <p>
-                      Payment & delivery
+                      Shipment information
                     </p>
                   </div>
 
                 </div>
 
                 <div className="track-details">
-
-                  <div>
-                    <span>
-                      Payment
-                    </span>
-
-                    <strong>
-                      {order.payment_method ===
-                      "cod"
-                        ? "Cash on Delivery"
-                        : "Online Payment"}
-                    </strong>
-                  </div>
-
-                  <div>
-                    <span>
-                      Total
-                    </span>
-
-                    <strong>
-                      ₹{order.total}
-                    </strong>
-                  </div>
 
                   {courier && (
                     <div>
@@ -790,7 +718,7 @@ export default function TrackOrder() {
                     </div>
                   )}
 
-                  {order.shipment_id && (
+                  {order.shiprocket_status && (
                     <div>
                       <span>
                         Shipment
@@ -819,12 +747,10 @@ export default function TrackOrder() {
               <button
                 className="premium-place-order"
                 onClick={() =>
-                  nav(
-                    `/orders/${order._id}`
-                  )
+                  nav("/login")
                 }
               >
-                View Full Order
+                Sign in to view full order
                 <ArrowRight size={18} />
               </button>
 
