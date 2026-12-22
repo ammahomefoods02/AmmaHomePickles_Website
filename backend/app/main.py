@@ -123,6 +123,17 @@ def _public_catalog_cache_invalidate():
             _catalog_redis.delete(*keys)
     except Exception as exc:
         print("PUBLIC CATALOG CACHE INVALIDATION ERROR:", str(exc))
+def apply_security_response_headers(response: Response) -> Response:
+    """Apply baseline browser security headers to API and error responses."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if IS_PRODUCTION:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=15552000")
+    return response
+
+
 @app.middleware("http")
 async def security_rate_limit_middleware(request: Request, call_next):
     try:
@@ -137,13 +148,14 @@ async def security_rate_limit_middleware(request: Request, call_next):
                 f"ratelimit:{request_ip(request)}:{request.url.path}",
             )
             from fastapi.responses import JSONResponse
-            return JSONResponse(
+            return apply_security_response_headers(JSONResponse(
                 status_code=429,
                 content={"detail": exc.detail},
-            )
+            ))
         raise
 
-    return await call_next(request)
+    response = await call_next(request)
+    return apply_security_response_headers(response)
 
 def now(): return datetime.now(timezone.utc)
 
@@ -3764,6 +3776,16 @@ def reset_password(x: ResetPasswordIn):
     )
     if result.matched_count != 1:
         raise HTTPException(400, "Account not found")
+
+    # A password reset invalidates every existing browser and native-app session.
+    # Session records store user_id as the canonical MongoDB ObjectId string.
+    db.sessions.update_many(
+        {"user_id": str(user["_id"]), "revoked_at": None},
+        {"$set": {
+            "revoked_at": current_time,
+            "revocation_reason": "password_reset",
+        }},
+    )
 
     refreshed_user = db.users.find_one({"_id": user["_id"]})
     try:
