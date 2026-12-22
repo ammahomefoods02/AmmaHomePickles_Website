@@ -34,6 +34,7 @@ from app.order_identifiers import generate_order_number
 from app.admin_auth_challenges import challenge_record_id, challenge_is_active, consume_challenge
 from app.otp_security import increment_otp_attempt, consume_otp
 from app.proxy_client_ip import resolve_client_ip
+from app.session_security import revoke_user_sessions
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
@@ -3779,13 +3780,7 @@ def reset_password(x: ResetPasswordIn):
 
     # A password reset invalidates every existing browser and native-app session.
     # Session records store user_id as the canonical MongoDB ObjectId string.
-    db.sessions.update_many(
-        {"user_id": str(user["_id"]), "revoked_at": None},
-        {"$set": {
-            "revoked_at": current_time,
-            "revocation_reason": "password_reset",
-        }},
-    )
+    revoke_user_sessions(db.sessions, str(user["_id"]), current_time, "password_reset")
 
     refreshed_user = db.users.find_one({"_id": user["_id"]})
     try:
