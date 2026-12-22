@@ -46,4 +46,3 @@ Thumbs.db
 *.security-backup.*
 *.env.backup
 *.env.backup.*
-*.zip
