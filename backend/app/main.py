@@ -6752,9 +6752,8 @@ def track(tracking_id: str):
     "subtotal": o.get("subtotal"),
     "delivery_charge": o.get("delivery_charge"),
 
-    # Customer / delivery information
-    "customer_name": o.get("customer_name"),
-    "shipping": o.get("shipping"),
+    # Do not expose recipient names, phone numbers, or street addresses
+    # through the unauthenticated public tracking endpoint.
 
     # Shipment information
     "awb": o.get("awb"),
