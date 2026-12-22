@@ -668,15 +668,6 @@ class ContactIn(BaseModel):
     message: str
 
 
-@app.get("/api/health")
-def health():
-    db.command("ping")
-    return {
-        "ok": True,
-        "service": "Amma Home Foods API",
-        "database": DB_NAME,
-    }
-
 
 # =========================================================
 # EMAIL HELPER
