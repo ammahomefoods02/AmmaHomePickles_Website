@@ -610,9 +610,9 @@ This register records only evidence checked during the 2026-12-22 repository rev
 - CORS uses an explicit origin list with credential support; review every production origin against the actual deployment and app requirements before changing it.
 - The response sanitizer recursively removes a defined set of credential-like keys. It is defense-in-depth, not a replacement for endpoint-specific response DTOs/allow-lists.
 - The main backend source contains one exact `/api/health` route declaration in the reviewed file.
-- The API security PR #28 adds response headers and revokes server-managed sessions after successful password reset.
-- PR #28 head: `298ce535c44ee613f00ba85d79faccaac8f17d4a`; the Backend security tests workflow completed successfully on 2026-12-22 (run `51124434376`).
-- PR #28 remains Draft and unmerged. CI success does not establish deployed header behavior or real browser/native session revocation.
+- The initial API security PR #28 was superseded and closed. The current refreshed implementation is PR #31 (see Section 19).
+- PR #28's historical CI result is retained as audit history only; it is not the current review target.
+- PR #28 is closed as superseded by PR #31. The current fix remains unmerged pending the review and deployment decision.
 
 ### 18.2 Required before audit closure
 1. Review all authentication, customer, admin, order, invoice, upload, payment and webhook handlers for authorization and response-field exposure.
@@ -628,7 +628,7 @@ This register records only evidence checked during the 2026-12-22 repository rev
 ### 18.3 Deployment and evidence boundaries
 - No production deployment, provider-console change, database mutation, payment transaction or customer-data inspection was performed as part of this register.
 - Do not mark the audit complete until the checks above are evidenced with test results and the deployed commit is confirmed.
-- Keep PR #28 unmerged until its review is complete and the business owner authorizes merge/deployment.
+- Keep the current PR #31 separate from production deployment verification; passing CI does not prove live edge behavior.
 - Never put credentials, tokens, customer records or payment data in this document.
 
 
@@ -636,12 +636,14 @@ This register records only evidence checked during the 2026-12-22 repository rev
 
 ## 19. Security Review Update — 2026-12-23
 
-**Status: IN PROGRESS — NOT A SECURITY CERTIFICATION**
+**Status: CODE AND CI VERIFIED — MERGE / PRODUCTION VALIDATION PENDING**
 
-- Website security PR #30 is the refreshed, non-draft review PR based on current `main`; it replaces closed/superseded PR #28. Backend compilation and unit tests passed for its head commit `3d38ed141fa95e31ba846e28f997466e1e7a06de` in workflow `51164533539`; the code has not been merged or deployed.
-- The proposed Website change adds baseline response headers and revokes records in the `sessions` collection after password reset. Confirm that all browser/native session issuance and validation paths actually consult this collection before treating revocation as effective.
-- Website documentation PR #29 records the prior audit register. This update is maintained in that same documentation branch.
-- Production response headers, password-reset invalidation, payment/webhook behavior, database restore and hosting controls remain unverified in a controlled production-equivalent environment.
-- Earlier API catalogue note about duplicate `GET /api/health` declarations must be checked against the complete current source before being treated as a confirmed finding; do not rely on the old note without that check.
+- Current security review PR: [#31](https://github.com/ammahomefoods02/AmmaHomePickles_Website/pull/31), based on the latest `main` at creation. Head: `b292ff5c55992867cd3d52683df306ba4c1a147e`.
+- Website backend security-contract workflow `51166401424` passed (Python compilation and session-revocation unit tests).
+- Existing Website Backend security tests workflow `51166401664` passed, including dependency installation, compilation and the full backend unit-test suite.
+- The implementation applies baseline response headers to normal and rate-limit responses and revokes active records in the `sessions` collection after a successful password reset. Session records use string `user_id` values and `revoked_at: null` for active sessions; browser and native session issuance use that collection.
+- The current source scan found one `GET /api/health` declaration. The earlier duplicate-route statement was incorrect and is superseded.
+- PR #28 and the intermediate PR #30 are closed as superseded. PR #31 is open and has not been merged or deployed.
+- Live HTTPS/proxy header behavior, real browser/native password-reset invalidation, payment/webhook behavior, database restore and hosting controls remain unverified in a controlled production-equivalent environment.
 
-**Evidence boundary:** repository CI passing is not production verification. No live customer account, payment, deployment or provider configuration was changed.
+**Evidence boundary:** repository CI and source review do not certify production. No live customer account, payment, database or provider configuration was changed.
