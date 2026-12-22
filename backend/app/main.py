@@ -2578,6 +2578,25 @@ def request_ip(request: Optional[Request]) -> str:
     ).strip()
 
 def rate_limit_or_429(key: str, limit: int, window_seconds: int):
+    # Redis provides one atomic counter across all backend replicas. MongoDB
+    # remains the fallback so existing deployments continue working without Redis.
+    if _catalog_redis is not None:
+        try:
+            redis_key = "ahf:rate-limit:" + key
+            count = int(_catalog_redis.eval(
+                "local n = redis.call('INCR', KEYS[1]); "
+                "if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; "
+                "return n",
+                1, redis_key, int(window_seconds),
+            ))
+            if count > limit:
+                raise HTTPException(429, "Too many requests. Please try again later.")
+            return
+        except HTTPException:
+            raise
+        except Exception as exc:
+            print("REDIS RATE LIMITER FALLBACK:", type(exc).__name__)
+
     now_value = now()
     reset_value = now_value + timedelta(seconds=window_seconds)
     try:
@@ -2603,8 +2622,6 @@ def rate_limit_or_429(key: str, limit: int, window_seconds: int):
     except HTTPException:
         raise
     except Exception as exc:
-        # Do not take the entire site down if the limiter itself has a transient
-        # database issue. Sensitive endpoints still have endpoint-specific checks.
         print("RATE LIMITER ERROR:", type(exc).__name__, str(exc))
 
 def apply_rate_limit(request: Request):
