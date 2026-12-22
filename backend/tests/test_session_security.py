@@ -35,7 +35,8 @@ class SessionRevocationTests(unittest.TestCase):
             for row in sessions.records[:2]
         ))
         self.assertEqual(sessions.records[2]["revoked_at"], None)
-        self.assertEqual(sessions.records[3]["revocation_reason"], None)
+        self.assertEqual(sessions.records[3]["revoked_at"], datetime(2026, 1, 1, tzinfo=timezone.utc))
+        self.assertNotIn("revocation_reason", sessions.records[3])
 
     def test_does_not_revoke_another_users_sessions(self):
         sessions = FakeSessions([{"user_id": "user-b", "revoked_at": None}])
