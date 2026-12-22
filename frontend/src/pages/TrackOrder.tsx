@@ -682,40 +682,17 @@ export default function TrackOrder() {
 
                   <div>
                     <h2>
-                      Order information
+                      Delivery progress
                     </h2>
 
                     <p>
-                      Payment & delivery
+                      Shipment information
                     </p>
                   </div>
 
                 </div>
 
                 <div className="track-details">
-
-                  <div>
-                    <span>
-                      Payment
-                    </span>
-
-                    <strong>
-                      {order.payment_method ===
-                      "cod"
-                        ? "Cash on Delivery"
-                        : "Online Payment"}
-                    </strong>
-                  </div>
-
-                  <div>
-                    <span>
-                      Total
-                    </span>
-
-                    <strong>
-                      ₹{order.total}
-                    </strong>
-                  </div>
 
                   {courier && (
                     <div>
@@ -741,7 +718,7 @@ export default function TrackOrder() {
                     </div>
                   )}
 
-                  {order.shipment_id && (
+                  {order.shiprocket_status && (
                     <div>
                       <span>
                         Shipment
@@ -770,12 +747,10 @@ export default function TrackOrder() {
               <button
                 className="premium-place-order"
                 onClick={() =>
-                  nav(
-                    `/orders/${order._id}`
-                  )
+                  nav("/login")
                 }
               >
-                View Full Order
+                Sign in to view full order
                 <ArrowRight size={18} />
               </button>
 
