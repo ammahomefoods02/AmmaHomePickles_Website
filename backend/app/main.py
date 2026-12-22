@@ -33,6 +33,7 @@ from app.public_tracking import public_tracking_payload
 from app.order_identifiers import generate_order_number
 from app.admin_auth_challenges import challenge_record_id, challenge_is_active, consume_challenge
 from app.otp_security import increment_otp_attempt, consume_otp
+from app.proxy_client_ip import resolve_client_ip
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
@@ -2577,12 +2578,20 @@ RATE_LIMITS = {
 def request_ip(request: Optional[Request]) -> str:
     if not request:
         return "unknown"
-    # Cloudflare's connecting IP is only trusted because this app is expected
-    # to sit behind Cloudflare; fall back to the direct socket IP.
-    return str(
-        request.headers.get("CF-Connecting-IP")
-        or (request.client.host if request.client else "unknown")
-    ).strip()
+    peer_ip = request.client.host if request.client else "unknown"
+    # Forwarded client-IP headers are attacker-controlled unless the immediate
+    # network peer is explicitly trusted. Configure TRUSTED_PROXY_CIDRS only
+    # with the published CIDRs of the proxy that directly connects to this app.
+    trusted_proxy_cidrs = [
+        item.strip()
+        for item in os.getenv("TRUSTED_PROXY_CIDRS", "").split(",")
+        if item.strip()
+    ]
+    return resolve_client_ip(
+        peer_ip=peer_ip,
+        forwarded_client_ip=request.headers.get("CF-Connecting-IP"),
+        trusted_proxy_cidrs=trusted_proxy_cidrs,
+    )
 
 def rate_limit_or_429(key: str, limit: int, window_seconds: int, fail_closed: bool = False):
     now_value = now()
