@@ -6,6 +6,23 @@
 **/.env.*
 !**/.env.example
 
+# Private credentials, certificates and signing material
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+keystore.properties
+firebase-adminsdk*.json
+service-account*.json
+
+# Local databases and database exports
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+
 # Node
 node_modules/
 **/node_modules/
