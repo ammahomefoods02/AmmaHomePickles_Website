@@ -19,7 +19,7 @@ def mobile_session_is_valid(
     """Bind a bearer token to its stored role and current account security state."""
     expected = str(token_role or "").strip().lower()
     stored = str(stored_session_role or "").strip().lower()
-    actual = str(user_role or "").strip().lower()
+    actual = str(user_role or "customer").strip().lower()
     if expected not in {"customer", "admin"} or stored != expected or actual != expected:
         return False
     if expected == "admin" and admin_2fa_enabled is not True:
