@@ -35,6 +35,7 @@ from app.admin_auth_challenges import challenge_record_id, challenge_is_active, 
 from app.otp_security import increment_otp_attempt, consume_otp
 from app.proxy_client_ip import resolve_client_ip
 from app.session_security import revoke_user_sessions
+from app.rate_limiting import should_bypass_rate_limit
 from app.datetime_utils import as_utc_datetime
 from app.password_reset_delivery import issue_password_reset_otp, PasswordResetEmailDeliveryError
 from app.home_content import DEFAULT_HOME_CONTENT, normalize_home_content
@@ -2668,6 +2669,10 @@ def apply_rate_limit(request: Request):
     path = request.url.path.rstrip("/") or "/"
     rate_key_path = path
     method = request.method.upper()
+    # Browser CORS preflight must reach CORSMiddleware and must not consume
+    # the rate-limit budget of the actual request (for example password reset).
+    if should_bypass_rate_limit(method):
+        return
     fail_closed = (
         path.startswith("/api/auth/")
         or path == "/api/orders"
