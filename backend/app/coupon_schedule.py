@@ -42,10 +42,10 @@ def coupon_schedule_error(coupon: dict, current_time: datetime) -> str | None:
         return "Coupon schedule is invalid."
     if raw_end not in (None, "") and end is None:
         return "Coupon schedule is invalid."
+    if start and end and start > end:
+        return "Coupon schedule is invalid."
     if start and current < start:
         return "Coupon is not active yet."
     if end and current > end:
         return "Coupon has expired."
-    if start and end and start > end:
-        return "Coupon schedule is invalid."
     return None
