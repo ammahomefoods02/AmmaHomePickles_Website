@@ -35,6 +35,9 @@ from app.admin_auth_challenges import challenge_record_id, challenge_is_active, 
 from app.otp_security import increment_otp_attempt, consume_otp
 from app.proxy_client_ip import resolve_client_ip
 from app.session_security import revoke_user_sessions
+from app.datetime_utils import as_utc_datetime
+from app.password_reset_delivery import issue_password_reset_otp, PasswordResetEmailDeliveryError
+from app.home_content import DEFAULT_HOME_CONTENT, normalize_home_content
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
@@ -795,16 +798,18 @@ def _evolution_go_request(path: str, phone: str, payload: dict) -> bool:
         )
 
         if response.status_code >= 400:
-            print("EVOLUTION GO WhatsApp response=", response.text[:1000])
+            # Provider bodies can include device/recipient details. Never log raw
+            # response payloads, request URLs, API keys, or webhook tokens.
+            print("EVOLUTION GO WhatsApp send rejected", {"status_code": response.status_code})
             return False
 
         return True
 
     except requests.RequestException as e:
-        print("EVOLUTION GO WhatsApp network error:", type(e).__name__, str(e))
+        print("EVOLUTION GO WhatsApp network error:", type(e).__name__)
         return False
     except Exception as e:
-        print("EVOLUTION GO WhatsApp error:", str(e))
+        print("EVOLUTION GO WhatsApp error:", type(e).__name__)
         return False
 
 
@@ -2754,7 +2759,8 @@ def security_event(event_type: str, request: Optional[Request] = None, detail: s
         # into hundreds of admin emails.
         key = dedup_key or f"{event_type}:{ip}"
         recent = db.security_alert_dedup.find_one({"_id": key})
-        if not recent or recent.get("sent_at", datetime.min.replace(tzinfo=timezone.utc)) < now() - timedelta(minutes=15):
+        sent_at = as_utc_datetime((recent or {}).get("sent_at"))
+        if sent_at is None or sent_at < now() - timedelta(minutes=15):
             db.security_alert_dedup.update_one(
                 {"_id": key},
                 {"$set": {"sent_at": now(), "event_type": event_type}},
@@ -3530,125 +3536,86 @@ def logout(request: Request, response: Response, u=Depends(auth)):
 
 @app.post("/api/auth/forgot-password")
 def forgot_password(x: ForgotPasswordIn):
-
     email = str(x.email).strip().lower()
+    user = db.users.find_one({"email": email})
 
-    user = db.users.find_one({
-        "email": email
-    })
-
-    # Do not reveal whether account exists.
+    # Do not reveal whether an account exists.
     if not user:
         return {
             "ok": True,
-            "message": (
-                "If an account exists for this email, "
-                "a verification OTP has been sent."
-            )
+            "message": "If an account exists for this email, a verification OTP has been sent.",
         }
 
     otp = f"{secrets.randbelow(1000000):06d}"
-
-    expires_at = now() + timedelta(minutes=10)
-
-    db.password_otps.delete_many({
-        "email": email
-    })
-
-    db.password_otps.insert_one({
+    created_at = now()
+    expires_at = created_at + timedelta(minutes=10)
+    customer_name = html.escape(str(user.get("name") or "Customer")[:120])
+    email_html = f"""
+    <div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;padding:32px;color:#173628">
+      <div style="border:1px solid #e6eee8;border-radius:20px;padding:30px">
+        <div style="font-size:13px;font-weight:800;letter-spacing:2px;color:#98752f">AMMA HOME FOODS</div>
+        <h2>Password Reset</h2>
+        <p>Hello {customer_name},</p>
+        <p>Use the verification code below to reset your password.</p>
+        <div style="margin:25px 0;padding:22px;text-align:center;background:#f3f7f3;border-radius:16px">
+          <div style="font-size:36px;font-weight:900;letter-spacing:9px">{otp}</div>
+        </div>
+        <p>This OTP expires in <b>10 minutes</b>.</p>
+        <p>If you did not request this change, you can ignore this email.</p>
+      </div>
+    </div>
+    """
+    record = {
         "email": email,
         "otp_hash": otp_digest(email, otp),
         "verification_attempts": 0,
         "expires_at": expires_at,
-        "created_at": now(),
+        "created_at": created_at,
         "used": False,
-    })
-
-    customer_name = str(
-        user.get("name") or "Customer"
-    )
-
-    html = f"""
-    <div style="
-        font-family:Arial,sans-serif;
-        max-width:620px;
-        margin:auto;
-        padding:32px;
-        color:#173628;
-    ">
-
-        <div style="
-            border:1px solid #e6eee8;
-            border-radius:20px;
-            padding:30px;
-        ">
-
-            <div style="
-                font-size:13px;
-                font-weight:800;
-                letter-spacing:2px;
-                color:#98752f;
-            ">
-                AMMA HOME FOODS
-            </div>
-
-            <h2>Password Reset</h2>
-
-            <p>Hello {customer_name},</p>
-
-            <p>
-                Use the verification code below to reset your password.
-            </p>
-
-            <div style="
-                margin:25px 0;
-                padding:22px;
-                text-align:center;
-                background:#f3f7f3;
-                border-radius:16px;
-            ">
-                <div style="
-                    font-size:36px;
-                    font-weight:900;
-                    letter-spacing:9px;
-                ">
-                    {otp}
-                </div>
-            </div>
-
-            <p>
-                This OTP expires in <b>10 minutes</b>.
-            </p>
-
-        </div>
-    </div>
-    """
-
-    sent = send_resend_email(
-        email,
-        "Amma Home Foods — Password Reset OTP",
-        html,
-        purpose="security",
-    )
-
-    phone = str(user.get("phone") or "").strip()
-    otp_message = f"Amma Home Foods: Your password reset OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
-    whatsapp_sent = True if not phone else send_evolution_text(phone, otp_message)
-    sms_sent = True if not phone else send_textbee_sms(phone, otp_message)
-
-    if not sent or not whatsapp_sent or not sms_sent:
-        db.password_otps.delete_many({"email": email})
-
-        raise HTTPException(
-            status_code=502,
-            detail="Could not send password recovery OTP. Please try again."
-        )
-
-    return {
-        "ok": True,
-        "message": "A verification OTP has been sent to your registered email, WhatsApp, and SMS number."
     }
 
+    phone = str(user.get("phone") or "").strip()
+    supplementary = []
+    if phone:
+        otp_message = (
+            f"Amma Home Foods: Your password reset OTP is {otp}. "
+            "It expires in 10 minutes. Do not share this OTP with anyone."
+        )
+        supplementary = [
+            lambda: send_evolution_text(phone, otp_message),
+            lambda: send_textbee_sms(phone, otp_message),
+        ]
+
+    try:
+        delivery = issue_password_reset_otp(
+            db.password_otps,
+            record,
+            lambda: send_resend_email(
+                email,
+                "Amma Home Foods — Password Reset OTP",
+                email_html,
+                purpose="security",
+            ),
+            supplementary,
+        )
+    except PasswordResetEmailDeliveryError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail="Could not send password recovery email. Please try again.",
+        )
+
+    print(
+        "PASSWORD RESET OTP DELIVERY",
+        {
+            "email": "accepted",
+            "whatsapp": delivery["supplementary"][0] if len(delivery["supplementary"]) > 0 else None,
+            "sms": delivery["supplementary"][1] if len(delivery["supplementary"]) > 1 else None,
+        },
+    )
+    return {
+        "ok": True,
+        "message": "A password reset verification code has been sent to your registered email.",
+    }
 
 # =========================================================
 # VERIFY PASSWORD OTP
@@ -3685,20 +3652,8 @@ def verify_password_otp(
         db.password_otps.update_one({"_id": record["_id"]}, {"$inc": {"verification_attempts": 1}})
         raise HTTPException(status_code=400, detail="Invalid or expired OTP")
 
-    expires_at = record.get("expires_at")
-
-    if not expires_at:
-        raise HTTPException(
-            status_code=400,
-            detail="OTP has expired"
-        )
-
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(
-            tzinfo=timezone.utc
-        )
-
-    if expires_at < now():
+    expires_at = as_utc_datetime(record.get("expires_at"))
+    if expires_at is None or expires_at < now():
 
         db.password_otps.delete_one({
             "_id": record["_id"]
@@ -3851,6 +3806,61 @@ def gallery():
     result = [clean_doc(x) for x in db.products.find({"is_active":True,"show_gallery":True}).sort("gallery_order",ASCENDING)]
     _public_catalog_cache_set(key, result)
     return result
+
+@app.get("/api/products/new-arrivals")
+def new_arrivals(limit: int = 8):
+    """Return the most recently created active products for the Home screen."""
+    bounded_limit = max(1, min(int(limit or 8), 24))
+    cache_key = f"new-arrivals:{bounded_limit}"
+    cached = _public_catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    result = [
+        clean_doc(item)
+        for item in db.products.find({"is_active": True}).sort(
+            [("created_at", DESCENDING), ("_id", DESCENDING)]
+        ).limit(bounded_limit)
+    ]
+    _public_catalog_cache_set(cache_key, result)
+    return result
+
+
+def _read_home_content():
+    saved = db.settings.find_one({"_id": "home_content"})
+    payload = saved.get("content") if isinstance(saved, dict) else None
+    if not isinstance(payload, dict):
+        return normalize_home_content(DEFAULT_HOME_CONTENT)
+    try:
+        return normalize_home_content(payload)
+    except ValueError:
+        # A malformed legacy setting must not break the public Home screen.
+        return normalize_home_content(DEFAULT_HOME_CONTENT)
+
+
+@app.get("/api/home-content")
+def get_home_content():
+    return _read_home_content()
+
+
+@app.get("/api/admin/home-content")
+def get_admin_home_content(u=Depends(admin_user)):
+    return _read_home_content()
+
+
+@app.put("/api/admin/home-content")
+def update_admin_home_content(payload: dict = Body(...), u=Depends(admin_user)):
+    try:
+        content = normalize_home_content(payload)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    db.settings.update_one(
+        {"_id": "home_content"},
+        {"$set": {"content": content, "updated_at": now(), "updated_by": u["_id"]}},
+        upsert=True,
+    )
+    return content
+
+
 @app.get("/api/products/{pid}")
 def product(pid:str):
     x = find_product_by_reference(pid, active_only=False)
