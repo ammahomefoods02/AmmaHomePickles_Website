@@ -1,4 +1,4 @@
-﻿const API = ((import.meta.env.PROD && /^https?:\\/\\/(?:localhost|127\\.0\\.0\\.1)(?::\\d+)?(?:\\/|$)/i.test(import.meta.env.VITE_API_URL || "") ? "https://api.ammahomepickles.in/api" : import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000/api" : "https://api.ammahomepickles.in/api"))).replace(/\/$/, "");
+﻿const API = (import.meta.env.PROD && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(import.meta.env.VITE_API_URL || "") ? "https://api.ammahomepickles.in/api" : import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000/api" : "https://api.ammahomepickles.in/api")).replace(/\/$/, "");
 let csrfToken: string | null = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("ahf:csrf") : null;
 export function setCsrfToken(value: string | null) { csrfToken = value; if (typeof sessionStorage !== "undefined") { if (value) sessionStorage.setItem("ahf:csrf", value); else sessionStorage.removeItem("ahf:csrf"); } }
 export function clearCsrfToken() { setCsrfToken(null); }
