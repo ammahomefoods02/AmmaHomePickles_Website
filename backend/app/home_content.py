@@ -38,13 +38,20 @@ def normalize_home_content(payload):
         if slide_type not in {"banner", "offer"}:
             raise ValueError("Invalid Home slide type.")
         target = str(raw.get("target_path") or "/pickles").strip()
-        if (not target.startswith("/") or target.startswith("//") or "\\\\" in target
+        if (not target.startswith("/") or target.startswith("//") or "\\" in target
                 or any(ord(char) < 32 for char in target)):
             raise ValueError("Home slide links must be local application paths.")
         image_url = str(raw.get("image_url") or "").strip()
         if image_url:
-            parts = urlsplit(image_url)
-            if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+            try:
+                parts = urlsplit(image_url)
+                valid_image_url = (
+                    parts.scheme == "https" and bool(parts.hostname)
+                    and not parts.username and not parts.password and not parts.port
+                )
+            except ValueError:
+                valid_image_url = False
+            if not valid_image_url:
                 raise ValueError("Home slide images must use a valid HTTPS URL.")
         fields = {
             "id": str(raw.get("id") or f"home-slide-{index + 1}")[:80],
@@ -59,10 +66,10 @@ def normalize_home_content(payload):
         }
         slides.append(fields)
     return {
-        "enabled": bool(payload.get("enabled", defaults["enabled"])),
-        "carousel_enabled": bool(payload.get("carousel_enabled", defaults["carousel_enabled"])),
-        "offers_enabled": bool(payload.get("offers_enabled", defaults["offers_enabled"])),
-        "new_arrivals_enabled": bool(payload.get("new_arrivals_enabled", defaults["new_arrivals_enabled"])),
+        "enabled": payload.get("enabled", defaults["enabled"]) is True,
+        "carousel_enabled": payload.get("carousel_enabled", defaults["carousel_enabled"]) is True,
+        "offers_enabled": payload.get("offers_enabled", defaults["offers_enabled"]) is True,
+        "new_arrivals_enabled": payload.get("new_arrivals_enabled", defaults["new_arrivals_enabled"]) is True,
         "new_arrivals_title": title or defaults["new_arrivals_title"],
         "slides": slides,
     }
