@@ -59,10 +59,9 @@ def clean_product_doc(document: dict):
     if not isinstance(document, dict):
         return clean_doc(document)
     normalized = dict(document)
-    image_source = normalized.get("images")
-    if not image_source:
-        image_source = normalized.get("image")
-    images = normalize_product_images(image_source, BACKEND_URL)
+    images = normalize_product_images(normalized.get("images"), BACKEND_URL)
+    if not images:
+        images = normalize_product_images(normalized.get("image"), BACKEND_URL)
     normalized["images"] = images
     if images:
         normalized["image"] = images[0]
