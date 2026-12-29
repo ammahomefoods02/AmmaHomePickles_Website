@@ -42,8 +42,12 @@ def normalize_product_image_url(value, api_base_url: str = "https://api.ammahome
             parts.query,
             parts.fragment,
         ))
-    if host == "api.ammahomepickles.in" and parts.scheme == "http":
-        return urlunsplit(("https", parts.netloc, parts.path, parts.query, parts.fragment))
+    if parts.scheme == "http":
+        if host in {"api.ammahomepickles.in", "www.ammahomepickles.in", "ammahomepickles.in"}:
+            return urlunsplit(("https", parts.netloc, parts.path, parts.query, parts.fragment))
+        # Android production builds disallow cleartext HTTP image requests.
+        # Unknown insecure hosts are omitted so the UI can show its safe fallback.
+        return None
     return raw
 
 
