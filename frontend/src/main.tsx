@@ -1167,13 +1167,13 @@ function Home() {
               <div className="app-download-actions">
                 <a
                   className="app-download-button"
-                  href="https://github.com/ammahomefoods02/AMMA-HOME-FOODS-APP/releases/download/v1.8/app-release.apk"
-                  aria-label="Download Amma Home Foods Android app version 1.8"
+                  href="https://github.com/ammahomefoods02/AMMA-HOME-FOODS-APP/releases/download/1.9/Amma-Home-Foods-v1.9.apk"
+                  aria-label="Download Amma Home Foods Android app version 1.9"
                 >
                   <span className="app-download-button-icon" aria-hidden="true">↓</span>
                   <span><small>OFFICIAL ANDROID APP</small><strong>Download the App</strong></span>
                 </a>
-                <span className="app-download-version">Version 1.8 <i /> Android</span>
+                <span className="app-download-version">Version 1.9 <i /> Android</span>
               </div>
               <div className="app-download-points">
                 <span>✓ Easy ordering</span>
@@ -1184,7 +1184,7 @@ function Home() {
             <div className="app-download-qr-card">
               <div className="app-download-qr-frame">
                 <img
-                  src="https://api.qrserver.com/v1/create-qr-code/?size=240x240&format=svg&margin=8&data=https%3A%2F%2Fgithub.com%2Fammahomefoods02%2FAMMA-HOME-FOODS-APP%2Freleases%2Fdownload%2Fv1.8%2Fapp-release.apk"
+                  src="https://api.qrserver.com/v1/create-qr-code/?size=240x240&format=svg&margin=8&data=https%3A%2F%2Fgithub.com%2Fammahomefoods02%2FAMMA-HOME-FOODS-APP%2Freleases%2Fdownload%2Fv1.9%2Fapp-release.apk"
                   alt="QR code to download the official Amma Home Foods Android app"
                   loading="lazy"
                   width="200"
@@ -1193,7 +1193,7 @@ function Home() {
               </div>
               <strong>Scan to download</strong>
               <span>Open your phone camera and scan the code.</span>
-              <small>Official app · Android · v1.8</small>
+              <small>Official app · Android · v1.9</small>
             </div>
           </div>
         </section>
