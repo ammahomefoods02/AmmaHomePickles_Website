@@ -35,6 +35,7 @@ from app.admin_auth_challenges import challenge_record_id, challenge_is_active, 
 from app.otp_security import increment_otp_attempt, consume_otp
 from app.proxy_client_ip import resolve_client_ip
 from app.session_security import revoke_user_sessions
+from app.mobile_session_policy import mobile_session_role, mobile_session_is_valid
 from app.rate_limiting import should_bypass_rate_limit
 from app.datetime_utils import as_utc_datetime
 from app.password_reset_delivery import issue_password_reset_otp, PasswordResetEmailDeliveryError
@@ -299,12 +300,20 @@ def _require_allowed_auth_origin(request: Request):
 
 
 def _issue_mobile_access_token(user: dict) -> str:
-    """Issue a revocable, short-lived bearer token only for the native app."""
+    """Issue a revocable bearer token for a customer or a 2FA-verified admin."""
+    role = mobile_session_role(user)
+    if role is None:
+        raise ValueError("A valid customer or 2FA-enabled administrator is required.")
     created = now()
-    expires = created + timedelta(days=MOBILE_ACCESS_DAYS)
+    # Administrator bearer sessions are deliberately shorter than customer
+    # sessions because they can modify products, orders and customer records.
+    expires = created + (
+        timedelta(hours=12) if role == "admin"
+        else timedelta(days=MOBILE_ACCESS_DAYS)
+    )
     token = jwt.encode({
         "sub": str(user["_id"]),
-        "role": "customer",
+        "role": role,
         "purpose": "mobile_access",
         "aud": "amma-home-foods-android",
         "iss": "amma-home-foods-api",
@@ -314,7 +323,7 @@ def _issue_mobile_access_token(user: dict) -> str:
     }, JWT_SECRET, algorithm="HS256")
     db.sessions.insert_one({
         "user_id": str(user["_id"]),
-        "role": "customer",
+        "role": role,
         "token_hash": _hash_secret(token),
         "mobile_bearer": True,
         "created_at": created,
@@ -336,7 +345,9 @@ def _issue_login_session(
     _set_session_cookie(response, raw_token, expires)
     result = {"user": clean_doc(user), "csrf_token": csrf_token}
     origin = (request.headers.get("origin", "") if request else "").rstrip("/")
-    if str(user.get("role") or "customer").lower() == "customer" and origin in MOBILE_APP_ORIGINS:
+    if origin in MOBILE_APP_ORIGINS and mobile_session_role(user):
+        # Admin tokens are only eligible after the existing 2FA setup/verify
+        # endpoints have marked admin_2fa_enabled and completed verification.
         result["access_token"] = _issue_mobile_access_token(user)
     return result
 
@@ -439,12 +450,14 @@ def auth(request: Request, authorization: Optional[str] = Header(None)):
                 if IS_PRODUCTION:
                     raise HTTPException(401, "Invalid or expired mobile session")
             else:
-                if payload.get("purpose") != "mobile_access" or payload.get("role") != "customer":
+                token_role = str(payload.get("role") or "").lower()
+                if payload.get("purpose") != "mobile_access" or token_role not in {"customer", "admin"}:
                     raise HTTPException(401, "Invalid mobile session")
                 try:
                     mobile_session = db.sessions.find_one({
                         "token_hash": _hash_secret(bearer),
                         "mobile_bearer": True,
+                        "role": token_role,
                         "revoked_at": None,
                         "expires_at": {"$gt": now()},
                     })
@@ -455,8 +468,13 @@ def auth(request: Request, authorization: Optional[str] = Header(None)):
                 if not mobile_session or user_id is None:
                     raise HTTPException(401, "Mobile session has expired or signed out")
                 user = db.users.find_one({"_id": user_id})
-                if not user or str(user.get("role") or "customer").lower() != "customer":
-                    raise HTTPException(401, "Customer account not found")
+                if not user or not mobile_session_is_valid(
+                    token_role,
+                    mobile_session.get("role"),
+                    user.get("role"),
+                    user.get("admin_2fa_enabled"),
+                ):
+                    raise HTTPException(401, "Mobile account or security policy no longer permits this session")
                 db.sessions.update_one(
                     {"_id": mobile_session["_id"], "revoked_at": None},
                     {"$set": {"last_activity_at": now()}},
