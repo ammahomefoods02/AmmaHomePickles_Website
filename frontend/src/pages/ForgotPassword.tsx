@@ -4,7 +4,9 @@ import { ArrowLeft, Mail, ShieldCheck, Loader2 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import "./AuthFlow.css";
 
-const API = (import.meta.env.PROD && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(import.meta.env.VITE_API_URL || "") ? "https://api.ammahomepickles.in/api" : import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000/api" : "https://api.ammahomepickles.in/api")).replace(/\/$/, "");
+const configuredApi = String(import.meta.env.VITE_API_URL || "").trim();
+const unsafeProductionApi = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(configuredApi) || /\.onrender\.com(?:\/|$)/i.test(configuredApi);
+const API = (import.meta.env.PROD && unsafeProductionApi ? "https://api.ammahomepickles.in/api" : configuredApi || (import.meta.env.DEV ? "http://localhost:8000/api" : "https://api.ammahomepickles.in/api")).replace(/\/$/, "");
 
 export default function ForgotPassword() {
   const nav = useNavigate();
