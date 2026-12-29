@@ -5,7 +5,7 @@ import { Link, useNavigate } from "react-router-dom";
 import "./AuthFlow.css";
 
 const API = (
-  import.meta.env.VITE_API_URL || "http://localhost:8000/api"
+  import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000/api" : "https://api.ammahomepickles.in/api")
 ).replace(/\/$/, "");
 
 export default function ForgotPassword() {
