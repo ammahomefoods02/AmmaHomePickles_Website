@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 
@@ -6,7 +6,7 @@ type Variant = { weight: string; price: number };
 type Product = { _id: string; name: string; category: string; images?: string[]; prices?: Variant[]; variants?: Variant[]; is_active?: boolean };
 type Line = { product_id: string; weight: string; quantity: number };
 
-export default function BulkOrder({ onAdd }: { onAdd: (product: Product, weight: string, quantity?: number) => void }) {
+export default function BulkOrder({ onAdd }: { onAdd: (product: any, weight: string, quantity?: number) => void }) {
   const nav = useNavigate();
   const [products, setProducts] = useState<Product[]>([]);
   const [lines, setLines] = useState<Line[]>([{ product_id: "", weight: "", quantity: 10 }]);
@@ -18,7 +18,7 @@ export default function BulkOrder({ onAdd }: { onAdd: (product: Product, weight:
   const totalPacks = useMemo(() => lines.reduce((sum, line) => sum + Number(line.quantity || 0), 0), [lines]);
   const updateLine = (index: number, patch: Partial<Line>) => setLines((old) => old.map((line, i) => i === index ? { ...line, ...patch } : line));
   const addLine = () => { const p = products[0]; if (p) setLines((old) => [...old, { product_id: p._id, weight: getVariants(p)[0]?.weight || "", quantity: 10 }]); };
-  const submitEnquiry = async (e: React.FormEvent) => {
+  const submitEnquiry = async (e: FormEvent) => {
     e.preventDefault(); setBusy(true); setMessage("");
     try {
       const result = await api("/bulk-orders", { method: "POST", body: JSON.stringify({ name, phone, email: email || null, city, pincode, required_date: requiredDate || null, occasion: "Sankranti 2027", notes, products: lines }) });
