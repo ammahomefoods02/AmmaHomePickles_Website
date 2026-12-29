@@ -8,6 +8,10 @@ class MobileSessionPolicyTests(unittest.TestCase):
         self.assertEqual(mobile_session_role({"role": "customer"}), "customer")
         self.assertTrue(mobile_session_is_valid("customer", "customer", "customer", False))
 
+    def test_legacy_customer_without_role_remains_compatible(self):
+        self.assertEqual(mobile_session_role({}), "customer")
+        self.assertTrue(mobile_session_is_valid("customer", "customer", None, False))
+
     def test_admin_mobile_session_requires_enabled_two_factor(self):
         self.assertIsNone(mobile_session_role({"role": "admin", "admin_2fa_enabled": False}))
         self.assertEqual(
