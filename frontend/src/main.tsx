@@ -1935,10 +1935,19 @@ function Login() {
     await handleAuthResponse(r);
   };
 
+  const isAdmin2faCodeValid = admin2faStep === "setup"
+    ? /^\d{6}$/.test(admin2faCode)
+    : /^(?:\d{6}|[A-F0-9]{8})$/i.test(admin2faCode);
+
   const submitAdmin2FA = async () => {
     setErr("");
-    if (!/^\d{6}$/.test(admin2faCode)) {
-      setErr("Enter the 6-digit authenticator code.");
+    const validCode = admin2faStep === "setup"
+      ? /^\d{6}$/.test(admin2faCode)
+      : /^(?:\d{6}|[A-F0-9]{8})$/i.test(admin2faCode);
+    if (!validCode) {
+      setErr(admin2faStep === "setup"
+        ? "Enter the 6-digit authenticator code."
+        : "Enter a 6-digit authenticator code or an unused 8-character recovery code.");
       return;
     }
     setLoading(true);
@@ -2220,19 +2229,20 @@ function Login() {
                   <p className="admin-2fa-secret">Manual setup key: <strong>{admin2faSecret}</strong></p>
                 </>
               ) : (
-                <p>Enter the current 6-digit code from your authenticator app.</p>
+                <p>Enter the current 6-digit authenticator code or an unused 8-character recovery code.</p>
               )}
               <input
                 required
-                inputMode="numeric"
+                inputMode={admin2faStep === "setup" ? "numeric" : "text"}
                 autoComplete="one-time-code"
-                maxLength={6}
-                placeholder="6-digit code"
+                autoCapitalize="characters"
+                maxLength={admin2faStep === "setup" ? 6 : 8}
+                placeholder={admin2faStep === "setup" ? "6-digit code" : "6-digit code or 8-character recovery code"}
                 value={admin2faCode}
-                onChange={(e) => setAdmin2faCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                style={{ textAlign: "center", letterSpacing: "8px", fontSize: "24px", fontWeight: 800 }}
+                onChange={(e) => setAdmin2faCode(e.target.value.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8).toUpperCase())}
+                style={{ textAlign: "center", letterSpacing: "5px", fontSize: "22px", fontWeight: 800 }}
               />
-              <button type="button" onClick={submitAdmin2FA} className="btn primary wide" disabled={loading || admin2faCode.length !== 6}>
+              <button type="button" onClick={submitAdmin2FA} className="btn primary wide" disabled={loading || !isAdmin2faCodeValid}>
                 {loading ? "Verifying..." : admin2faStep === "setup" ? "Enable 2FA" : "Verify & Continue"}
               </button>
             </div>
