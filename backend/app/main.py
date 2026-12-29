@@ -36,6 +36,7 @@ from app.otp_security import increment_otp_attempt, consume_otp
 from app.proxy_client_ip import resolve_client_ip
 from app.session_security import revoke_user_sessions
 from app.mobile_session_policy import mobile_session_role, mobile_session_is_valid
+from app.coupon_schedule import coupon_schedule_error
 from app.rate_limiting import should_bypass_rate_limit
 from app.datetime_utils import as_utc_datetime
 from app.password_reset_delivery import issue_password_reset_otp, PasswordResetEmailDeliveryError
@@ -6307,10 +6308,9 @@ def create_order(x:OrderIn,u=Depends(auth)):
             raise HTTPException(400, f"Minimum order value is ₹{float(c.get('min_subtotal', 0)):.0f}")
         if int(c.get("used_count",0)) >= int(c.get("max_uses",1)):
             raise HTTPException(400, "Coupon usage limit reached")
-        if c.get("starts_at") and str(c["starts_at"]) > now().isoformat():
-            raise HTTPException(400, "Coupon is not active yet")
-        if c.get("ends_at") and str(c["ends_at"]) < now().isoformat():
-            raise HTTPException(400, "Coupon has expired")
+        schedule_error = coupon_schedule_error(c, now())
+        if schedule_error:
+            raise HTTPException(400, schedule_error)
         discount = subtotal * float(c.get("discount_value",0)) / 100 if c.get("discount_type")=="percent" else float(c.get("discount_value",0))
         if c.get("max_discount") is not None:
             discount = min(discount, float(c["max_discount"]))
@@ -9150,8 +9150,9 @@ def validate_coupon(code:str,subtotal:float):
     c=db.coupons.find_one({"code":code.strip().upper(),"active":True})
     if not c: raise HTTPException(404,"Coupon not found or inactive")
     t=now()
-    if c.get("starts_at") and str(c["starts_at"])>t.isoformat(): raise HTTPException(400,"Coupon is not active yet")
-    if c.get("ends_at") and str(c["ends_at"])<t.isoformat(): raise HTTPException(400,"Coupon has expired")
+    schedule_error = coupon_schedule_error(c, t)
+    if schedule_error:
+        raise HTTPException(400, schedule_error)
     if subtotal<float(c.get("min_subtotal",0)): raise HTTPException(400,f"Minimum order value is ₹{c.get('min_subtotal',0):.0f}")
     used=int(c.get("used_count",0))
     if used>=int(c.get("max_uses",1)): raise HTTPException(400,"Coupon usage limit reached")
