@@ -83,9 +83,9 @@ import SEO from "./components/SEO";
 import { CampaignExperience, CampaignStudio, GlobalFestiveEffects, PushOptIn } from "./components/CampaignSuite";
 import WhatsAppAutomationPanel from "./components/admin/WhatsAppAutomation";
 
-const API = (
-  import.meta.env.VITE_API_URL || "http://localhost:8000/api"
-).replace(/\/$/, "");
+const configuredApi = String(import.meta.env.VITE_API_URL || "").trim();
+const unsafeProductionApi = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(configuredApi) || /\.onrender\.com(?:\/|$)/i.test(configuredApi);
+const API = (import.meta.env.PROD && unsafeProductionApi ? "https://api.ammahomepickles.in/api" : configuredApi || (import.meta.env.DEV ? "http://localhost:8000/api" : "https://api.ammahomepickles.in/api")).replace(/\/$/, "");
 function formatIST(value: any): string {
   if (!value) return "";
 
@@ -1107,7 +1107,7 @@ function Home() {
                   >
                     <div className="productGlow" />
                     <div className="jar">
-                      <img src={p.images?.[0] || "/placeholder.jpg"} />
+                      <img src={p.images?.[0] || "/logo.jpg"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} />
                     </div>
                     <div className="productMeta">
                       <span>{p.category}</span>
@@ -1655,7 +1655,7 @@ function Home() {
                 className={i === 0 ? "galleryitem large" : "galleryitem"}
                 key={x._id}
               >
-                <img src={x.images?.[0] || "/placeholder.jpg"} />
+                <img src={x.images?.[0] || "/logo.jpg"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} />
                 <div>
                   <b>{x.name}</b>
                   <small>{x.category}</small>
@@ -1728,7 +1728,7 @@ const v = variants.find((x) => x.weight === w) || variants[0];
     <motion.article className="pcard" whileHover={{ y: -7 }}>
       <Link to={`/product/${p._id}`}>
         <div className="pimage">
-          <img src={p.images?.[0] || "/placeholder.jpg"} />
+          <img src={p.images?.[0] || "/logo.jpg"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} />
           <span>{p.category}</span>
         </div>
         <div className="pbody">
@@ -1788,7 +1788,7 @@ function ProductDetail() {
       <Nav />
       <main className="detail">
         <div className="detailimg">
-          <img src={p.images?.[0] || "/placeholder.jpg"} />
+          <img src={p.images?.[0] || "/logo.jpg"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} />
         </div>
         <div className="detailcopy">
           <span className="eyebrow">{p.category}</span>
@@ -1935,10 +1935,19 @@ function Login() {
     await handleAuthResponse(r);
   };
 
+  const isAdmin2faCodeValid = admin2faStep === "setup"
+    ? /^\d{6}$/.test(admin2faCode)
+    : /^(?:\d{6}|[A-F0-9]{8})$/i.test(admin2faCode);
+
   const submitAdmin2FA = async () => {
     setErr("");
-    if (!/^\d{6}$/.test(admin2faCode)) {
-      setErr("Enter the 6-digit authenticator code.");
+    const validCode = admin2faStep === "setup"
+      ? /^\d{6}$/.test(admin2faCode)
+      : /^(?:\d{6}|[A-F0-9]{8})$/i.test(admin2faCode);
+    if (!validCode) {
+      setErr(admin2faStep === "setup"
+        ? "Enter the 6-digit authenticator code."
+        : "Enter a 6-digit authenticator code or an unused 8-character recovery code.");
       return;
     }
     setLoading(true);
@@ -2220,19 +2229,20 @@ function Login() {
                   <p className="admin-2fa-secret">Manual setup key: <strong>{admin2faSecret}</strong></p>
                 </>
               ) : (
-                <p>Enter the current 6-digit code from your authenticator app.</p>
+                <p>Enter the current 6-digit authenticator code or an unused 8-character recovery code.</p>
               )}
               <input
                 required
-                inputMode="numeric"
+                inputMode={admin2faStep === "setup" ? "numeric" : "text"}
                 autoComplete="one-time-code"
-                maxLength={6}
-                placeholder="6-digit code"
+                autoCapitalize="characters"
+                maxLength={admin2faStep === "setup" ? 6 : 8}
+                placeholder={admin2faStep === "setup" ? "6-digit code" : "6-digit code or 8-character recovery code"}
                 value={admin2faCode}
-                onChange={(e) => setAdmin2faCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                style={{ textAlign: "center", letterSpacing: "8px", fontSize: "24px", fontWeight: 800 }}
+                onChange={(e) => setAdmin2faCode(e.target.value.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8).toUpperCase())}
+                style={{ textAlign: "center", letterSpacing: "5px", fontSize: "22px", fontWeight: 800 }}
               />
-              <button type="button" onClick={submitAdmin2FA} className="btn primary wide" disabled={loading || admin2faCode.length !== 6}>
+              <button type="button" onClick={submitAdmin2FA} className="btn primary wide" disabled={loading || !isAdmin2faCodeValid}>
                 {loading ? "Verifying..." : admin2faStep === "setup" ? "Enable 2FA" : "Verify & Continue"}
               </button>
             </div>
@@ -2587,7 +2597,7 @@ const grandTotal = total + deliveryCharge;
             <div>
               {cart.map((x: CartItem) => (
                 <div className="cartrow" key={`${x.product._id}-${x.weight}`}>
-                  <img src={x.product.images?.[0] || "/placeholder.jpg"} />
+                  <img src={x.product.images?.[0] || "/logo.jpg"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} />
                   <div>
                     <h3>{x.product.name}</h3>
                     <p>{x.weight}</p>
@@ -7434,7 +7444,7 @@ function ProductAdmin({ products, reload }: any) {
     p?.photo ||
     "";
 
-  if (!raw) return "/placeholder.jpg";
+  if (!raw) return "/logo.jpg";
 
   // Already a complete URL
   if (/^https?:\/\//i.test(raw)) return raw;
@@ -7757,7 +7767,7 @@ function ProductAdmin({ products, reload }: any) {
                 }}
                 onError={(e) => {
                   e.currentTarget.src =
-                    "/placeholder.jpg";
+                    "/logo.jpg";
                 }}
               />
             </div>
@@ -8052,7 +8062,7 @@ function ProductAdmin({ products, reload }: any) {
               alt={p.name}
               onError={(e) => {
                 e.currentTarget.src =
-                  "/placeholder.jpg";
+                  "/logo.jpg";
               }}
             />
 

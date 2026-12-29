@@ -35,6 +35,14 @@ from app.admin_auth_challenges import challenge_record_id, challenge_is_active, 
 from app.otp_security import increment_otp_attempt, consume_otp
 from app.proxy_client_ip import resolve_client_ip
 from app.session_security import revoke_user_sessions
+from app.mobile_session_policy import mobile_session_role, mobile_session_is_valid
+from app.coupon_schedule import coupon_schedule_error
+from app.product_images import normalize_product_images
+from app.money_utils import round_rupees, rupees_to_paise
+from app.rate_limiting import should_bypass_rate_limit
+from app.datetime_utils import as_utc_datetime
+from app.password_reset_delivery import issue_password_reset_otp, PasswordResetEmailDeliveryError
+from app.home_content import DEFAULT_HOME_CONTENT, normalize_home_content
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
@@ -44,9 +52,25 @@ DB_NAME=os.getenv("DATABASE_NAME","amma-home-pickles-app")
 MONGO_URI=os.getenv("MONGO_URI","")
 JWT_SECRET=os.getenv("JWT_SECRET","CHANGE_ME")
 FRONTEND_URL=os.getenv("FRONTEND_URL","http://localhost:5173")
-BACKEND_URL=os.getenv("BACKEND_URL","http://localhost:8000")
+BACKEND_URL=os.getenv("BACKEND_URL","https://api.ammahomepickles.in").rstrip("/")
 
 # Permanent product-image storage using Cloudinary.
+def clean_product_doc(document: dict):
+    """Normalize legacy image fields before exposing a product to either client."""
+    if not isinstance(document, dict):
+        return clean_doc(document)
+    normalized = dict(document)
+    images = normalize_product_images(normalized.get("images"), BACKEND_URL)
+    if not images:
+        images = normalize_product_images(normalized.get("image"), BACKEND_URL)
+    normalized["images"] = images
+    if images:
+        normalized["image"] = images[0]
+    elif "image" in normalized:
+        normalized["image"] = None
+    return clean_doc(normalized)
+
+
 cloudinary.config(
     cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME","").strip(),
     api_key=os.getenv("CLOUDINARY_API_KEY","").strip(),
@@ -295,12 +319,20 @@ def _require_allowed_auth_origin(request: Request):
 
 
 def _issue_mobile_access_token(user: dict) -> str:
-    """Issue a revocable, short-lived bearer token only for the native app."""
+    """Issue a revocable bearer token for a customer or a 2FA-verified admin."""
+    role = mobile_session_role(user)
+    if role is None:
+        raise ValueError("A valid customer or 2FA-enabled administrator is required.")
     created = now()
-    expires = created + timedelta(days=MOBILE_ACCESS_DAYS)
+    # Administrator bearer sessions are deliberately shorter than customer
+    # sessions because they can modify products, orders and customer records.
+    expires = created + (
+        timedelta(hours=12) if role == "admin"
+        else timedelta(days=MOBILE_ACCESS_DAYS)
+    )
     token = jwt.encode({
         "sub": str(user["_id"]),
-        "role": "customer",
+        "role": role,
         "purpose": "mobile_access",
         "aud": "amma-home-foods-android",
         "iss": "amma-home-foods-api",
@@ -310,7 +342,7 @@ def _issue_mobile_access_token(user: dict) -> str:
     }, JWT_SECRET, algorithm="HS256")
     db.sessions.insert_one({
         "user_id": str(user["_id"]),
-        "role": "customer",
+        "role": role,
         "token_hash": _hash_secret(token),
         "mobile_bearer": True,
         "created_at": created,
@@ -332,7 +364,9 @@ def _issue_login_session(
     _set_session_cookie(response, raw_token, expires)
     result = {"user": clean_doc(user), "csrf_token": csrf_token}
     origin = (request.headers.get("origin", "") if request else "").rstrip("/")
-    if str(user.get("role") or "customer").lower() == "customer" and origin in MOBILE_APP_ORIGINS:
+    if origin in MOBILE_APP_ORIGINS and mobile_session_role(user):
+        # Admin tokens are only eligible after the existing 2FA setup/verify
+        # endpoints have marked admin_2fa_enabled and completed verification.
         result["access_token"] = _issue_mobile_access_token(user)
     return result
 
@@ -435,12 +469,14 @@ def auth(request: Request, authorization: Optional[str] = Header(None)):
                 if IS_PRODUCTION:
                     raise HTTPException(401, "Invalid or expired mobile session")
             else:
-                if payload.get("purpose") != "mobile_access" or payload.get("role") != "customer":
+                token_role = str(payload.get("role") or "").lower()
+                if payload.get("purpose") != "mobile_access" or token_role not in {"customer", "admin"}:
                     raise HTTPException(401, "Invalid mobile session")
                 try:
                     mobile_session = db.sessions.find_one({
                         "token_hash": _hash_secret(bearer),
                         "mobile_bearer": True,
+                        "role": token_role,
                         "revoked_at": None,
                         "expires_at": {"$gt": now()},
                     })
@@ -451,8 +487,13 @@ def auth(request: Request, authorization: Optional[str] = Header(None)):
                 if not mobile_session or user_id is None:
                     raise HTTPException(401, "Mobile session has expired or signed out")
                 user = db.users.find_one({"_id": user_id})
-                if not user or str(user.get("role") or "customer").lower() != "customer":
-                    raise HTTPException(401, "Customer account not found")
+                if not user or not mobile_session_is_valid(
+                    token_role,
+                    mobile_session.get("role"),
+                    user.get("role"),
+                    user.get("admin_2fa_enabled"),
+                ):
+                    raise HTTPException(401, "Mobile account or security policy no longer permits this session")
                 db.sessions.update_one(
                     {"_id": mobile_session["_id"], "revoked_at": None},
                     {"$set": {"last_activity_at": now()}},
@@ -795,16 +836,18 @@ def _evolution_go_request(path: str, phone: str, payload: dict) -> bool:
         )
 
         if response.status_code >= 400:
-            print("EVOLUTION GO WhatsApp response=", response.text[:1000])
+            # Provider bodies can include device/recipient details. Never log raw
+            # response payloads, request URLs, API keys, or webhook tokens.
+            print("EVOLUTION GO WhatsApp send rejected", {"status_code": response.status_code})
             return False
 
         return True
 
     except requests.RequestException as e:
-        print("EVOLUTION GO WhatsApp network error:", type(e).__name__, str(e))
+        print("EVOLUTION GO WhatsApp network error:", type(e).__name__)
         return False
     except Exception as e:
-        print("EVOLUTION GO WhatsApp error:", str(e))
+        print("EVOLUTION GO WhatsApp error:", type(e).__name__)
         return False
 
 
@@ -2663,6 +2706,10 @@ def apply_rate_limit(request: Request):
     path = request.url.path.rstrip("/") or "/"
     rate_key_path = path
     method = request.method.upper()
+    # Browser CORS preflight must reach CORSMiddleware and must not consume
+    # the rate-limit budget of the actual request (for example password reset).
+    if should_bypass_rate_limit(method):
+        return
     fail_closed = (
         path.startswith("/api/auth/")
         or path == "/api/orders"
@@ -2754,7 +2801,8 @@ def security_event(event_type: str, request: Optional[Request] = None, detail: s
         # into hundreds of admin emails.
         key = dedup_key or f"{event_type}:{ip}"
         recent = db.security_alert_dedup.find_one({"_id": key})
-        if not recent or recent.get("sent_at", datetime.min.replace(tzinfo=timezone.utc)) < now() - timedelta(minutes=15):
+        sent_at = as_utc_datetime((recent or {}).get("sent_at"))
+        if sent_at is None or sent_at < now() - timedelta(minutes=15):
             db.security_alert_dedup.update_one(
                 {"_id": key},
                 {"$set": {"sent_at": now(), "event_type": event_type}},
@@ -3530,125 +3578,86 @@ def logout(request: Request, response: Response, u=Depends(auth)):
 
 @app.post("/api/auth/forgot-password")
 def forgot_password(x: ForgotPasswordIn):
-
     email = str(x.email).strip().lower()
+    user = db.users.find_one({"email": email})
 
-    user = db.users.find_one({
-        "email": email
-    })
-
-    # Do not reveal whether account exists.
+    # Do not reveal whether an account exists.
     if not user:
         return {
             "ok": True,
-            "message": (
-                "If an account exists for this email, "
-                "a verification OTP has been sent."
-            )
+            "message": "If an account exists for this email, a verification OTP has been sent.",
         }
 
     otp = f"{secrets.randbelow(1000000):06d}"
-
-    expires_at = now() + timedelta(minutes=10)
-
-    db.password_otps.delete_many({
-        "email": email
-    })
-
-    db.password_otps.insert_one({
+    created_at = now()
+    expires_at = created_at + timedelta(minutes=10)
+    customer_name = html.escape(str(user.get("name") or "Customer")[:120])
+    email_html = f"""
+    <div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;padding:32px;color:#173628">
+      <div style="border:1px solid #e6eee8;border-radius:20px;padding:30px">
+        <div style="font-size:13px;font-weight:800;letter-spacing:2px;color:#98752f">AMMA HOME FOODS</div>
+        <h2>Password Reset</h2>
+        <p>Hello {customer_name},</p>
+        <p>Use the verification code below to reset your password.</p>
+        <div style="margin:25px 0;padding:22px;text-align:center;background:#f3f7f3;border-radius:16px">
+          <div style="font-size:36px;font-weight:900;letter-spacing:9px">{otp}</div>
+        </div>
+        <p>This OTP expires in <b>10 minutes</b>.</p>
+        <p>If you did not request this change, you can ignore this email.</p>
+      </div>
+    </div>
+    """
+    record = {
         "email": email,
         "otp_hash": otp_digest(email, otp),
         "verification_attempts": 0,
         "expires_at": expires_at,
-        "created_at": now(),
+        "created_at": created_at,
         "used": False,
-    })
-
-    customer_name = str(
-        user.get("name") or "Customer"
-    )
-
-    html = f"""
-    <div style="
-        font-family:Arial,sans-serif;
-        max-width:620px;
-        margin:auto;
-        padding:32px;
-        color:#173628;
-    ">
-
-        <div style="
-            border:1px solid #e6eee8;
-            border-radius:20px;
-            padding:30px;
-        ">
-
-            <div style="
-                font-size:13px;
-                font-weight:800;
-                letter-spacing:2px;
-                color:#98752f;
-            ">
-                AMMA HOME FOODS
-            </div>
-
-            <h2>Password Reset</h2>
-
-            <p>Hello {customer_name},</p>
-
-            <p>
-                Use the verification code below to reset your password.
-            </p>
-
-            <div style="
-                margin:25px 0;
-                padding:22px;
-                text-align:center;
-                background:#f3f7f3;
-                border-radius:16px;
-            ">
-                <div style="
-                    font-size:36px;
-                    font-weight:900;
-                    letter-spacing:9px;
-                ">
-                    {otp}
-                </div>
-            </div>
-
-            <p>
-                This OTP expires in <b>10 minutes</b>.
-            </p>
-
-        </div>
-    </div>
-    """
-
-    sent = send_resend_email(
-        email,
-        "Amma Home Foods — Password Reset OTP",
-        html,
-        purpose="security",
-    )
-
-    phone = str(user.get("phone") or "").strip()
-    otp_message = f"Amma Home Foods: Your password reset OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
-    whatsapp_sent = True if not phone else send_evolution_text(phone, otp_message)
-    sms_sent = True if not phone else send_textbee_sms(phone, otp_message)
-
-    if not sent or not whatsapp_sent or not sms_sent:
-        db.password_otps.delete_many({"email": email})
-
-        raise HTTPException(
-            status_code=502,
-            detail="Could not send password recovery OTP. Please try again."
-        )
-
-    return {
-        "ok": True,
-        "message": "A verification OTP has been sent to your registered email, WhatsApp, and SMS number."
     }
 
+    phone = str(user.get("phone") or "").strip()
+    supplementary = []
+    if phone:
+        otp_message = (
+            f"Amma Home Foods: Your password reset OTP is {otp}. "
+            "It expires in 10 minutes. Do not share this OTP with anyone."
+        )
+        supplementary = [
+            lambda: send_evolution_text(phone, otp_message),
+            lambda: send_textbee_sms(phone, otp_message),
+        ]
+
+    try:
+        delivery = issue_password_reset_otp(
+            db.password_otps,
+            record,
+            lambda: send_resend_email(
+                email,
+                "Amma Home Foods — Password Reset OTP",
+                email_html,
+                purpose="security",
+            ),
+            supplementary,
+        )
+    except PasswordResetEmailDeliveryError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail="Could not send password recovery email. Please try again.",
+        )
+
+    print(
+        "PASSWORD RESET OTP DELIVERY",
+        {
+            "email": "accepted",
+            "whatsapp": delivery["supplementary"][0] if len(delivery["supplementary"]) > 0 else None,
+            "sms": delivery["supplementary"][1] if len(delivery["supplementary"]) > 1 else None,
+        },
+    )
+    return {
+        "ok": True,
+        "message": "A password reset verification code has been sent to your registered email.",
+    }
 
 # =========================================================
 # VERIFY PASSWORD OTP
@@ -3675,7 +3684,10 @@ def verify_password_otp(
             detail="Enter a valid 6-digit OTP"
         )
 
-    record = db.password_otps.find_one({"email": email, "used": False})
+    record = db.password_otps.find_one(
+        {"email": email, "used": False},
+        sort=[("created_at", DESCENDING), ("_id", DESCENDING)],
+    )
     if not record:
         raise HTTPException(status_code=400, detail="Invalid or expired OTP")
     if int(record.get("verification_attempts", 0)) >= 5:
@@ -3685,20 +3697,8 @@ def verify_password_otp(
         db.password_otps.update_one({"_id": record["_id"]}, {"$inc": {"verification_attempts": 1}})
         raise HTTPException(status_code=400, detail="Invalid or expired OTP")
 
-    expires_at = record.get("expires_at")
-
-    if not expires_at:
-        raise HTTPException(
-            status_code=400,
-            detail="OTP has expired"
-        )
-
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(
-            tzinfo=timezone.utc
-        )
-
-    if expires_at < now():
+    expires_at = as_utc_datetime(record.get("expires_at"))
+    if expires_at is None or expires_at < now():
 
         db.password_otps.delete_one({
             "_id": record["_id"]
@@ -3745,12 +3745,16 @@ def reset_password(x: ResetPasswordIn):
     if len(new_password) < 8 or len(new_password) > 72:
         raise HTTPException(400, "Password must be between 8 and 72 characters")
 
-    record = db.password_otps.find_one({
-        "email": email,
-        "used": False,
-        "expires_at": {"$gt": current_time},
-    })
+    record = db.password_otps.find_one(
+        {"email": email, "used": False},
+        sort=[("created_at", DESCENDING), ("_id", DESCENDING)],
+    )
     if not record:
+        raise HTTPException(400, "Invalid or expired OTP")
+
+    expires_at = as_utc_datetime(record.get("expires_at"))
+    if expires_at is None or expires_at < current_time:
+        db.password_otps.delete_one({"_id": record["_id"]})
         raise HTTPException(400, "Invalid or expired OTP")
 
     attempt = increment_otp_attempt(
@@ -3825,7 +3829,7 @@ def products(
         ]
 
     result = [
-        clean_doc(x)
+        clean_product_doc(x)
         for x in db.products.find(query).sort(
             [("featured", DESCENDING), ("name", ASCENDING)]
         )
@@ -3839,7 +3843,7 @@ def home_showcase():
     cached = _public_catalog_cache_get(key)
     if cached is not None:
         return cached
-    result = [clean_doc(x) for x in db.products.find({"is_active":True,"show_home":True}).sort("gallery_order",ASCENDING)]
+    result = [clean_product_doc(x) for x in db.products.find({"is_active":True,"show_home":True}).sort("gallery_order",ASCENDING)]
     _public_catalog_cache_set(key, result)
     return result
 @app.get("/api/products/gallery")
@@ -3848,14 +3852,69 @@ def gallery():
     cached = _public_catalog_cache_get(key)
     if cached is not None:
         return cached
-    result = [clean_doc(x) for x in db.products.find({"is_active":True,"show_gallery":True}).sort("gallery_order",ASCENDING)]
+    result = [clean_product_doc(x) for x in db.products.find({"is_active":True,"show_gallery":True}).sort("gallery_order",ASCENDING)]
     _public_catalog_cache_set(key, result)
     return result
+
+@app.get("/api/products/new-arrivals")
+def new_arrivals(limit: int = 8):
+    """Return the most recently created active products for the Home screen."""
+    bounded_limit = max(1, min(int(limit or 8), 24))
+    cache_key = f"new-arrivals:{bounded_limit}"
+    cached = _public_catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    result = [
+        clean_product_doc(item)
+        for item in db.products.find({"is_active": True}).sort(
+            [("created_at", DESCENDING), ("_id", DESCENDING)]
+        ).limit(bounded_limit)
+    ]
+    _public_catalog_cache_set(cache_key, result)
+    return result
+
+
+def _read_home_content():
+    saved = db.settings.find_one({"_id": "home_content"})
+    payload = saved.get("content") if isinstance(saved, dict) else None
+    if not isinstance(payload, dict):
+        return normalize_home_content(DEFAULT_HOME_CONTENT)
+    try:
+        return normalize_home_content(payload)
+    except ValueError:
+        # A malformed legacy setting must not break the public Home screen.
+        return normalize_home_content(DEFAULT_HOME_CONTENT)
+
+
+@app.get("/api/home-content")
+def get_home_content():
+    return _read_home_content()
+
+
+@app.get("/api/admin/home-content")
+def get_admin_home_content(u=Depends(admin_user)):
+    return _read_home_content()
+
+
+@app.put("/api/admin/home-content")
+def update_admin_home_content(payload: dict = Body(...), u=Depends(admin_user)):
+    try:
+        content = normalize_home_content(payload)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    db.settings.update_one(
+        {"_id": "home_content"},
+        {"$set": {"content": content, "updated_at": now(), "updated_by": u["_id"]}},
+        upsert=True,
+    )
+    return content
+
+
 @app.get("/api/products/{pid}")
 def product(pid:str):
     x = find_product_by_reference(pid, active_only=False)
     if not x: raise HTTPException(404,"Product not found")
-    return clean_doc(x)
+    return clean_product_doc(x)
 
 @app.put("/api/admin/products/bulk-offers")
 def bulk_update_product_offers(x: BulkOfferIn, u=Depends(admin_user)):
@@ -3914,13 +3973,19 @@ def bulk_update_product_offers(x: BulkOfferIn, u=Depends(admin_user)):
 
 @app.post("/api/admin/products")
 def create_product(x:ProductIn, u=Depends(admin_user)):
-    d=x.model_dump(); d["created_at"]=now(); d["updated_at"]=now()
+    d=x.model_dump()
+    d["images"] = normalize_product_images(d.get("images") or d.get("image"), BACKEND_URL)
+    d["image"] = d["images"][0] if d["images"] else None
+    d["created_at"]=now(); d["updated_at"]=now()
     r=db.products.insert_one(d); d["_id"]=r.inserted_id
     _public_catalog_cache_invalidate()
-    return clean_doc(d)
+    return clean_product_doc(d)
 @app.put("/api/admin/products/{pid}")
 def update_product(pid:str,x:ProductIn,u=Depends(admin_user)):
-    d=x.model_dump(); d["updated_at"]=now()
+    d=x.model_dump()
+    d["images"] = normalize_product_images(d.get("images") or d.get("image"), BACKEND_URL)
+    d["image"] = d["images"][0] if d["images"] else None
+    d["updated_at"]=now()
     r=db.products.update_one({"_id":__import__("bson").ObjectId(pid)},{"$set":d})
     if not r.matched_count: raise HTTPException(404,"Product not found")
     _public_catalog_cache_invalidate()
@@ -3981,7 +4046,7 @@ async def product_image(
         raise HTTPException(400, "Uploaded file is not a valid supported image")
 
     # Store product images permanently in Cloudinary.
-    # Render's local filesystem is not reliable as permanent storage.
+    # Hosting-platform local filesystems are not reliable as permanent storage.
     cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME","").strip()
     cloud_api_key = os.getenv("CLOUDINARY_API_KEY","").strip()
     cloud_api_secret = os.getenv("CLOUDINARY_API_SECRET","").strip()
@@ -3990,7 +4055,7 @@ async def product_image(
         raise HTTPException(
             503,
             "Permanent image storage is not configured. Add CLOUDINARY_CLOUD_NAME, "
-            "CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in Render."
+            "CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in the deployment environment."
         )
 
     try:
@@ -6048,7 +6113,7 @@ def expire_abandoned_razorpay_orders():
             # Never convert an order to failed when provider state is unknown.
             continue
 
-        expected_amount = int(round(float(order.get("total", 0)) * 100))
+        expected_amount = rupees_to_paise(order.get("total", 0))
         captured = next((
             payment for payment in payments
             if payment.get("status") == "captured"
@@ -6134,6 +6199,15 @@ def expire_abandoned_razorpay_orders():
 
         if result.modified_count != 1:
             continue
+        coupon_code = str((order.get("coupon") or {}).get("code") or "").strip().upper()
+        if coupon_code:
+            try:
+                db.coupons.update_one(
+                    {"code": coupon_code, "used_count": {"$gt": 0}},
+                    {"$inc": {"used_count": -1}, "$set": {"updated_at": payment_failed_at}},
+                )
+            except Exception as exc:
+                print("ABANDONED ORDER COUPON RELEASE ERROR:", type(exc).__name__)
         expired_count += 1
         latest = db.orders.find_one({"_id": order["_id"]})
         try:
@@ -6224,6 +6298,9 @@ def pricing_quote(x: PricingQuoteIn):
 
 @app.post("/api/orders")
 def create_order(x:OrderIn,u=Depends(auth)):
+    payment_method = str(x.payment_method or "cod").strip().lower()
+    if payment_method not in {"cod", "razorpay"}:
+        raise HTTPException(400, "Unsupported payment method")
     expire_abandoned_razorpay_orders()
 
     if not x.items: raise HTTPException(400,"Cart is empty")
@@ -6242,6 +6319,10 @@ def create_order(x:OrderIn,u=Depends(auth)):
         subtotal+=price*it.quantity
         regular_subtotal+=regular*it.quantity
         product_discount+=line_discount
+    subtotal = round_rupees(subtotal)
+    regular_subtotal = round_rupees(regular_subtotal)
+    product_discount = round_rupees(product_discount)
+
             # DELIVERY CHARGE
     delivery_settings = db.settings.find_one(
         {"key": "delivery"}
@@ -6251,32 +6332,64 @@ def create_order(x:OrderIn,u=Depends(auth)):
     }
 
     if delivery_settings.get("enabled", False):
-        delivery = float(delivery_settings.get("charge", 0))
+        try:
+            delivery = round_rupees(delivery_settings.get("charge", 0))
+        except ValueError:
+            raise HTTPException(503, "Delivery charge configuration is invalid")
+        if delivery < 0:
+            raise HTTPException(503, "Delivery charge configuration is invalid")
     else:
-        delivery = 0
+        delivery = 0.0
 
     # SERVER-AUTHORITATIVE COUPON CALCULATION
     coupon_code = (x.coupon_code or "").strip().upper()
     discount = 0.0
     coupon_snapshot = None
+    coupon_max_uses = None
     if coupon_code:
         c = db.coupons.find_one({"code": coupon_code, "active": True})
         if not c:
             raise HTTPException(400, "Coupon not found or inactive")
-        if subtotal < float(c.get("min_subtotal", 0)):
-            raise HTTPException(400, f"Minimum order value is ₹{float(c.get('min_subtotal', 0)):.0f}")
-        if int(c.get("used_count",0)) >= int(c.get("max_uses",1)):
+        try:
+            min_subtotal = round_rupees(c.get("min_subtotal", 0))
+            coupon_max_uses = int(c.get("max_uses", 1))
+            used_count = int(c.get("used_count", 0))
+            discount_value = round_rupees(c.get("discount_value", 0))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Coupon configuration is invalid")
+        if min_subtotal < 0 or coupon_max_uses < 1 or discount_value <= 0:
+            raise HTTPException(400, "Coupon configuration is invalid")
+        if subtotal < min_subtotal:
+            raise HTTPException(400, f"Minimum order value is ₹{min_subtotal:.0f}")
+        if used_count >= coupon_max_uses:
             raise HTTPException(400, "Coupon usage limit reached")
-        if c.get("starts_at") and str(c["starts_at"]) > now().isoformat():
-            raise HTTPException(400, "Coupon is not active yet")
-        if c.get("ends_at") and str(c["ends_at"]) < now().isoformat():
-            raise HTTPException(400, "Coupon has expired")
-        discount = subtotal * float(c.get("discount_value",0)) / 100 if c.get("discount_type")=="percent" else float(c.get("discount_value",0))
+        schedule_error = coupon_schedule_error(c, now())
+        if schedule_error:
+            raise HTTPException(400, schedule_error)
+        if c.get("discount_type") == "percent":
+            if discount_value > 100:
+                raise HTTPException(400, "Coupon configuration is invalid")
+            discount = subtotal * discount_value / 100
+        elif c.get("discount_type") == "fixed":
+            discount = discount_value
+        else:
+            raise HTTPException(400, "Coupon configuration is invalid")
         if c.get("max_discount") is not None:
-            discount = min(discount, float(c["max_discount"]))
-        discount = min(discount, subtotal)
-        coupon_snapshot = {"code":coupon_code,"discount":round(discount,2),"discount_type":c.get("discount_type"),"discount_value":c.get("discount_value")}
-    total = max(0, subtotal - discount + delivery)
+            try:
+                max_discount = round_rupees(c["max_discount"])
+            except ValueError:
+                raise HTTPException(400, "Coupon configuration is invalid")
+            if max_discount <= 0:
+                raise HTTPException(400, "Coupon configuration is invalid")
+            discount = min(discount, max_discount)
+        discount = round_rupees(min(discount, subtotal))
+        coupon_snapshot = {
+            "code": coupon_code,
+            "discount": discount,
+            "discount_type": c.get("discount_type"),
+            "discount_value": discount_value,
+        }
+    total = round_rupees(max(0, subtotal - discount + delivery))
 
     # DELIVERY ADDRESS
     shipping = None
@@ -6343,24 +6456,24 @@ def create_order(x:OrderIn,u=Depends(auth)):
         "subtotal": round(subtotal, 2),
         "regular_subtotal": round(regular_subtotal, 2),
         "product_discount": round(product_discount, 2),
-        "delivery_charge": delivery,
-        "discount": discount,
+        "delivery_charge": round_rupees(delivery),
+        "discount": round_rupees(discount),
         "coupon": coupon_snapshot,
         "total": total,
-        "payment_method": x.payment_method,
+        "payment_method": payment_method,
         "payment_status": (
-    "pending" if x.payment_method == "cod" else "payment_pending"
+    "pending" if payment_method == "cod" else "payment_pending"
 ),
 
 "payment_created_at": (
-    now() if x.payment_method == "razorpay" else None
+    now() if payment_method == "razorpay" else None
 ),
 "payment_verified_at": None,
 "cod_collected_at": None,
 
 "status": (
     "pending"
-    if x.payment_method == "cod"
+    if payment_method == "cod"
     else "payment_pending"
 ),
 "notes": x.notes,
@@ -6371,7 +6484,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
     {
         "status": (
     "pending"
-    if x.payment_method == "cod"
+    if payment_method == "cod"
     else "payment_pending"
 ),
         "at": now(),
@@ -6379,7 +6492,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
     }
 ]
     }
-    if x.payment_method == "razorpay":
+    if payment_method == "razorpay":
         rz = razorpay.Client(
             auth=(
                 os.getenv("RAZORPAY_KEY_ID", ""),
@@ -6388,7 +6501,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
         )
 
         ro = rz.order.create({
-            "amount": int(total * 100),
+            "amount": rupees_to_paise(total),
             "currency": "INR",
             "receipt": d["order_number"],
             "notes": {
@@ -6405,14 +6518,36 @@ def create_order(x:OrderIn,u=Depends(auth)):
 
     r = db.orders.insert_one(d)
     d["_id"] = r.inserted_id
-    if x.payment_method == "cod":
+    if coupon_snapshot:
+        try:
+            reservation = db.coupons.update_one(
+                {
+                    "code": coupon_code,
+                    "active": True,
+                    "$or": [
+                        {"used_count": {"$lt": coupon_max_uses}},
+                        {"used_count": {"$exists": False}},
+                        {"used_count": None},
+                    ],
+                },
+                {
+                    "$inc": {"used_count": 1},
+                    "$set": {"updated_at": now()},
+                },
+            )
+        except Exception as exc:
+            db.orders.delete_one({"_id": r.inserted_id})
+            print("COUPON USAGE RESERVATION ERROR:", type(exc).__name__)
+            raise HTTPException(503, "Coupon could not be reserved. Please retry.")
+        if reservation.matched_count != 1:
+            db.orders.delete_one({"_id": r.inserted_id})
+            raise HTTPException(409, "Coupon usage limit reached. Please retry.")
+    if payment_method == "cod":
         record_customer_order_notification(d, "payment_cod_pending")
     try:
         send_order_status_android_push(d, d["status"])
     except Exception as exc:
         print("ANDROID ORDER CREATED PUSH ERROR:", type(exc).__name__)
-    if coupon_snapshot:
-        db.coupons.update_one({"code": coupon_code}, {"$inc":{"used_count":1}})
 
     # Shiprocket creation is ALWAYS manual from the Admin panel.
     # Customer order/payment status is independent from Shiprocket status.
@@ -6421,12 +6556,12 @@ def create_order(x:OrderIn,u=Depends(auth)):
         "pending": True,
         "reason": (
             "waiting_for_admin_shipment_creation"
-            if x.payment_method == "cod"
+            if payment_method == "cod"
             else "waiting_for_razorpay_payment"
         ),
     }
 
-    if x.payment_method == "cod":
+    if payment_method == "cod":
         enqueue_job("order_confirmation", {"order_id": str(d["_id"]), "email_kind": "order_confirmation"}, dedupe_key=f"order-confirmation:{d['_id']}")
         enqueue_job("admin_order_alert", {"order_id": str(d["_id"])}, dedupe_key=f"admin-order-alert:{d['_id']}")
         email_result = {"queued": True}
@@ -6436,7 +6571,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
     return {
         "id": str(r.inserted_id),
         "order_number": d["order_number"],
-        "amount": int(total * 100),
+        "amount": rupees_to_paise(total),
         "currency": "INR",
         "razorpay_order_id": d.get("razorpay_order_id"),
         "key_id": os.getenv("RAZORPAY_KEY_ID"),
@@ -6520,7 +6655,7 @@ def verify_payment(
             )
 
         expected_amount = int(
-            round(float(order["total"]) * 100)
+            rupees_to_paise(order["total"])
         )
 
         actual_amount = int(
@@ -6668,7 +6803,7 @@ def reconcile_razorpay_payment(oid: str, u=Depends(auth)):
         print("RAZORPAY PAYMENT RECONCILIATION ERROR:", type(exc).__name__)
         raise HTTPException(502, "Unable to check payment status with Razorpay. Please retry.")
 
-    expected_amount = int(round(float(order.get("total", 0)) * 100))
+    expected_amount = rupees_to_paise(order.get("total", 0))
     captured = next((
         payment for payment in payments
         if payment.get("status") == "captured"
@@ -7000,7 +7135,7 @@ def admin_reconcile_razorpay_order_by_number(order_number: str, u=Depends(admin_
         print("ADMIN RAZORPAY RECOVERY ERROR:", type(exc).__name__)
         raise HTTPException(502, "Unable to verify payment with Razorpay. No order changes were made.")
 
-    expected_amount = int(round(float(order.get("total", 0)) * 100))
+    expected_amount = rupees_to_paise(order.get("total", 0))
     captured = next((
         payment for payment in payments
         if payment.get("status") == "captured"
@@ -7193,7 +7328,7 @@ def email_logs(u=Depends(admin_user)):
     return [clean_doc(x) for x in db.email_logs.find({}).sort("created_at",DESCENDING).limit(500)]
 @app.get("/api/admin/products")
 def admin_products(u=Depends(admin_user)):
-    return [clean_doc(x) for x in db.products.find({}).sort("created_at",DESCENDING)]
+    return [clean_product_doc(x) for x in db.products.find({}).sort("created_at",DESCENDING)]
     # ---------- ADMIN DATABASE COLLECTIONS ----------
 # Collections containing authentication credentials, OTP challenges, or
 # server-side sessions are intentionally unavailable through the generic
@@ -7301,7 +7436,7 @@ async def razorpay_webhook(
 
         # Validate the captured payment against the stored order.
         try:
-            expected_amount = int(round(float(order["total"]) * 100))
+            expected_amount = rupees_to_paise(order["total"])
             actual_amount = int(payment_amount)
         except (KeyError, TypeError, ValueError):
             return {"ok": False, "reason": "invalid_payment_amount"}
@@ -9099,8 +9234,27 @@ def create_coupon(x:CouponIn,u=Depends(admin_user)):
     code=x.code.strip().upper()
     if not re.fullmatch(r"[A-Z0-9_-]{3,32}",code): raise HTTPException(400,"Invalid coupon code")
     if x.discount_type not in {"percent","fixed"}: raise HTTPException(400,"Invalid discount type")
-    if x.discount_type=="percent" and not 0<x.discount_value<=100: raise HTTPException(400,"Percent must be 1-100")
-    d=x.model_dump(); d["code"]=code; d["created_at"]=now(); d["updated_at"]=now()
+    try:
+        discount_value = round_rupees(x.discount_value)
+        min_subtotal = round_rupees(x.min_subtotal)
+        max_uses = int(x.max_uses)
+        max_discount = round_rupees(x.max_discount) if x.max_discount is not None else None
+    except (TypeError, ValueError):
+        raise HTTPException(400,"Invalid coupon amounts or usage limit")
+    if discount_value <= 0 or min_subtotal < 0 or max_uses < 1:
+        raise HTTPException(400,"Coupon values and usage limit must be positive")
+    if x.discount_type=="percent" and discount_value > 100:
+        raise HTTPException(400,"Percent must be between 1 and 100")
+    if max_discount is not None and max_discount <= 0:
+        raise HTTPException(400,"Maximum discount must be positive")
+    d=x.model_dump()
+    d["code"]=code
+    d["discount_value"]=discount_value
+    d["min_subtotal"]=min_subtotal
+    d["max_uses"]=max_uses
+    d["max_discount"]=max_discount
+    d["used_count"]=0
+    d["created_at"]=now(); d["updated_at"]=now()
     try: r=db.coupons.insert_one(d)
     except Exception: raise HTTPException(409,"Coupon code already exists")
     return {"ok":True,"id":str(r.inserted_id),"code":code}
@@ -9109,16 +9263,42 @@ def create_coupon(x:CouponIn,u=Depends(admin_user)):
 def validate_coupon(code:str,subtotal:float):
     c=db.coupons.find_one({"code":code.strip().upper(),"active":True})
     if not c: raise HTTPException(404,"Coupon not found or inactive")
+    try:
+        subtotal_value = round_rupees(subtotal)
+        min_subtotal = round_rupees(c.get("min_subtotal", 0))
+        discount_value = round_rupees(c.get("discount_value", 0))
+        max_uses = int(c.get("max_uses", 1))
+        used = int(c.get("used_count", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Coupon configuration is invalid")
+    if subtotal_value < 0 or min_subtotal < 0 or discount_value <= 0 or max_uses < 1:
+        raise HTTPException(400, "Coupon configuration is invalid")
     t=now()
-    if c.get("starts_at") and str(c["starts_at"])>t.isoformat(): raise HTTPException(400,"Coupon is not active yet")
-    if c.get("ends_at") and str(c["ends_at"])<t.isoformat(): raise HTTPException(400,"Coupon has expired")
-    if subtotal<float(c.get("min_subtotal",0)): raise HTTPException(400,f"Minimum order value is ₹{c.get('min_subtotal',0):.0f}")
-    used=int(c.get("used_count",0))
-    if used>=int(c.get("max_uses",1)): raise HTTPException(400,"Coupon usage limit reached")
-    discount=subtotal*float(c["discount_value"])/100 if c["discount_type"]=="percent" else float(c["discount_value"])
-    if c.get("max_discount") is not None: discount=min(discount,float(c["max_discount"]))
-    discount=min(discount,subtotal)
-    return {"valid":True,"code":c["code"],"discount":round(discount,2),"subtotal":subtotal}
+    schedule_error = coupon_schedule_error(c, t)
+    if schedule_error:
+        raise HTTPException(400, schedule_error)
+    if subtotal_value < min_subtotal:
+        raise HTTPException(400,f"Minimum order value is ₹{min_subtotal:.0f}")
+    if used >= max_uses:
+        raise HTTPException(400,"Coupon usage limit reached")
+    if c.get("discount_type") == "percent":
+        if discount_value > 100:
+            raise HTTPException(400,"Coupon configuration is invalid")
+        discount = subtotal_value * discount_value / 100
+    elif c.get("discount_type") == "fixed":
+        discount = discount_value
+    else:
+        raise HTTPException(400,"Coupon configuration is invalid")
+    if c.get("max_discount") is not None:
+        try:
+            max_discount = round_rupees(c["max_discount"])
+        except ValueError:
+            raise HTTPException(400,"Coupon configuration is invalid")
+        if max_discount <= 0:
+            raise HTTPException(400,"Coupon configuration is invalid")
+        discount = min(discount,max_discount)
+    discount=round_rupees(min(discount,subtotal_value))
+    return {"valid":True,"code":c["code"],"discount":discount,"subtotal":subtotal_value}
 
 @app.post("/api/admin/campaigns/broadcast")
 def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):

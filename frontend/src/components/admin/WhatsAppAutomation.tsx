@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Activity, CheckCircle2, CircleAlert, Clipboard, LoaderCircle,
+  Activity, CheckCircle2, CircleAlert, LoaderCircle,
   MessageCircle, RefreshCw, Save, Send, Settings2, CalendarDays,
   IndianRupee, Phone, PackageCheck, Link2, Clock3,
 } from "lucide-react";
@@ -206,7 +206,7 @@ export default function WhatsAppAutomationPanel({ api }: Props) {
   };
 
   const providerReady = Boolean(provider?.provider_configured);
-  const webhookReady = Boolean(provider?.webhook_url && provider?.webhook_secret_configured);
+  const webhookReady = Boolean(provider?.public_backend_configured && provider?.webhook_secret_configured);
   const pendingEvents = useMemo(() => events.filter((e) => !["completed", "cancelled"].includes(e.status)).length, [events]);
 
   const updateEventField = (id: string, key: string, value: any) =>
@@ -246,7 +246,7 @@ export default function WhatsAppAutomationPanel({ api }: Props) {
               <div><small>Inbound failed</small><strong>{Number(provider?.failed_inbound_count || 0)}</strong></div>
               <div><small>Active sessions / events</small><strong>{Number(provider?.active_sessions || 0)} / {Number(provider?.event_orders_count || 0)}</strong></div>
             </div>
-            {provider?.webhook_url && <div className="wa-webhook-url"><span>{provider.webhook_url}</span><button type="button" onClick={() => navigator.clipboard?.writeText(provider.webhook_url)} title="Copy webhook URL"><Clipboard size={15}/></button></div>}
+            
             <div className="wa-actions">
               <button type="button" className="wa-primary" onClick={testConnection} disabled={!!busy}><Activity size={16}/>{busy === "connection" ? "Testing…" : "Test connection"}</button>
               <button type="button" className="wa-secondary" onClick={configureWebhook} disabled={!!busy || !providerReady || !webhookReady}><Link2 size={16}/>{busy === "webhook" ? "Configuring…" : "Auto-configure webhook"}</button>

@@ -728,7 +728,6 @@ def install_whatsapp_automation(
             **cfg,
             "provider_configured": bool(api_base() and api_key()),
             "webhook_secret_configured": bool(webhook_token()),
-            "webhook_url": webhook_url(),
             "public_backend_configured": bool(public_backend_url()),
             "razorpay_configured": bool(os.getenv("RAZORPAY_KEY_ID", "").strip() and os.getenv("RAZORPAY_KEY_SECRET", "").strip()),
             "pending_inbound_count": db.whatsapp_inbound_messages.count_documents({"status": "pending"}),
@@ -785,10 +784,13 @@ def install_whatsapp_automation(
                 raise HTTPException(502, f"Evolution Go webhook setup returned HTTP {response.status_code}.")
             db.settings.update_one(
                 {"key": "whatsapp_automation"},
-                {"$set": {"key": "whatsapp_automation", "webhook_configured_at": now(), "webhook_url": url}},
+                {
+                    "$set": {"key": "whatsapp_automation", "webhook_configured_at": now()},
+                    "$unset": {"webhook_url": ""},
+                },
                 upsert=True,
             )
-            return {"ok": True, "webhook_url": url, "configured_at": now().isoformat()}
+            return {"ok": True, "configured_at": now().isoformat()}
         except requests.RequestException:
             raise HTTPException(502, "Could not configure the Evolution Go webhook. Check the service and instance token.")
 
