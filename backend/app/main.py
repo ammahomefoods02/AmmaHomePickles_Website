@@ -6369,6 +6369,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
     if not x.items: raise HTTPException(400,"Cart is empty")
     items=[]; subtotal=0.0; regular_subtotal=0.0; product_discount=0.0
     for it in x.items:
+        if x.is_bulk_order and it.quantity < 10:
+            raise HTTPException(400, "Each bulk product must meet the minimum of 10 packs.")
         try: p=find_product_by_reference(it.product_id, active_only=True)
         except: p=None
         if not p: raise HTTPException(400,"Product unavailable")
