@@ -166,6 +166,7 @@ const applyCoupon = async () => {
           payment_method: method,
           coupon_code: appliedCoupon?.code || null,
           is_bulk_order: isBulkOrder,
+          bulk_campaign_id: isBulkOrder ? sessionStorage.getItem("ahf:bulk-campaign-id") : null,
         }),
       });
 
@@ -220,6 +221,8 @@ const applyCoupon = async () => {
     localStorage.removeItem("cart");
     localStorage.removeItem("checkoutAddressId");
     sessionStorage.removeItem("ahf:bulk-checkout");
+    sessionStorage.removeItem("ahf:bulk-campaign-id");
+    sessionStorage.removeItem("ahf:bulk-campaign");
 
     nav(`/success/${order.id}`);
   } catch (e: any) {
