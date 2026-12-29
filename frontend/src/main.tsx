@@ -84,7 +84,7 @@ import { CampaignExperience, CampaignStudio, GlobalFestiveEffects, PushOptIn } f
 import WhatsAppAutomationPanel from "./components/admin/WhatsAppAutomation";
 
 const API = (
-  import.meta.env.VITE_API_URL || "http://localhost:8000/api"
+  import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000/api" : "https://api.ammahomepickles.in/api")
 ).replace(/\/$/, "");
 function formatIST(value: any): string {
   if (!value) return "";
@@ -1107,7 +1107,7 @@ function Home() {
                   >
                     <div className="productGlow" />
                     <div className="jar">
-                      <img src={p.images?.[0] || "/placeholder.jpg"} />
+                      <img src={p.images?.[0] || "/logo.jpg"} />
                     </div>
                     <div className="productMeta">
                       <span>{p.category}</span>
@@ -1655,7 +1655,7 @@ function Home() {
                 className={i === 0 ? "galleryitem large" : "galleryitem"}
                 key={x._id}
               >
-                <img src={x.images?.[0] || "/placeholder.jpg"} />
+                <img src={x.images?.[0] || "/logo.jpg"} />
                 <div>
                   <b>{x.name}</b>
                   <small>{x.category}</small>
@@ -1728,7 +1728,7 @@ const v = variants.find((x) => x.weight === w) || variants[0];
     <motion.article className="pcard" whileHover={{ y: -7 }}>
       <Link to={`/product/${p._id}`}>
         <div className="pimage">
-          <img src={p.images?.[0] || "/placeholder.jpg"} />
+          <img src={p.images?.[0] || "/logo.jpg"} />
           <span>{p.category}</span>
         </div>
         <div className="pbody">
@@ -1788,7 +1788,7 @@ function ProductDetail() {
       <Nav />
       <main className="detail">
         <div className="detailimg">
-          <img src={p.images?.[0] || "/placeholder.jpg"} />
+          <img src={p.images?.[0] || "/logo.jpg"} />
         </div>
         <div className="detailcopy">
           <span className="eyebrow">{p.category}</span>
@@ -2587,7 +2587,7 @@ const grandTotal = total + deliveryCharge;
             <div>
               {cart.map((x: CartItem) => (
                 <div className="cartrow" key={`${x.product._id}-${x.weight}`}>
-                  <img src={x.product.images?.[0] || "/placeholder.jpg"} />
+                  <img src={x.product.images?.[0] || "/logo.jpg"} />
                   <div>
                     <h3>{x.product.name}</h3>
                     <p>{x.weight}</p>
@@ -7434,7 +7434,7 @@ function ProductAdmin({ products, reload }: any) {
     p?.photo ||
     "";
 
-  if (!raw) return "/placeholder.jpg";
+  if (!raw) return "/logo.jpg";
 
   // Already a complete URL
   if (/^https?:\/\//i.test(raw)) return raw;
@@ -7757,7 +7757,7 @@ function ProductAdmin({ products, reload }: any) {
                 }}
                 onError={(e) => {
                   e.currentTarget.src =
-                    "/placeholder.jpg";
+                    "/logo.jpg";
                 }}
               />
             </div>
@@ -8052,7 +8052,7 @@ function ProductAdmin({ products, reload }: any) {
               alt={p.name}
               onError={(e) => {
                 e.currentTarget.src =
-                  "/placeholder.jpg";
+                  "/logo.jpg";
               }}
             />
 
