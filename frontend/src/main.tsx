@@ -70,6 +70,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import "./style.css";
 import { formatINR } from "./lib/currency";
 import PremiumCheckout from "./pages/Checkout";
+import BulkQuoteCheckout from "./pages/BulkQuoteCheckout";
 import BulkOrder from "./pages/BulkOrder";
 import PremiumSuccess from "./pages/OrderSuccess";
 import PremiumTrackOrder from "./pages/TrackOrder";
@@ -83,6 +84,7 @@ import SEO from "./components/SEO";
 import { CampaignExperience, CampaignStudio, GlobalFestiveEffects, PushOptIn } from "./components/CampaignSuite";
 import WhatsAppAutomationPanel from "./components/admin/WhatsAppAutomation";
 import HomeContentManager from "./components/admin/HomeContentManager";
+import BulkOrdersAdmin from "./components/admin/BulkOrdersAdmin";
 
 const configuredApi = String(import.meta.env.VITE_API_URL || "").trim();
 const unsafeProductionApi = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(configuredApi) || /\.onrender\.com(?:\/|$)/i.test(configuredApi);
@@ -363,7 +365,7 @@ function Provider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("ahf-session-expired", handleSessionExpired);
   }, []);
   useEffect(() => localStorage.setItem("cart", JSON.stringify(cart)), [cart]);
-  const add = (p: Product, w: string) => {
+  const add = (p: Product, w: string, quantity = 1) => {
     const canonicalVariants = Array.isArray(p.prices) && p.prices.length
       ? p.prices.map((priceEntry: any) => {
           const old = (p.variants || []).find((x) => String(x.weight) === String(priceEntry.weight));
@@ -378,10 +380,10 @@ function Provider({ children }: { children: React.ReactNode }) {
       const i = c.findIndex((x) => x.product._id === p._id && x.weight === w);
       if (i >= 0) {
         const n = [...c];
-        n[i] = { ...n[i], product: normalizedProduct, price: currentPricing.price, quantity: n[i].quantity + 1 };
+        n[i] = { ...n[i], product: normalizedProduct, price: currentPricing.price, quantity: n[i].quantity + Math.max(1, Number(quantity) || 1) };
         return n;
       }
-      return [...c, { product: normalizedProduct, weight: w, price: currentPricing.price, quantity: 1 }];
+      return [...c, { product: normalizedProduct, weight: w, price: currentPricing.price, quantity: Math.max(1, Number(quantity) || 1) }];
     });
     showToast(currentPricing.live ? `${p.name} added · offer applied, save ${formatINR(currentPricing.saved)}.` : `${p.name} added to your cart.`);
   };
@@ -5663,6 +5665,7 @@ function Admin() {
     title: "MARKETING",
     items: [
       ["campaigns", "Festival Campaigns", Sparkles],
+      ["bulk-orders", "Festival Bulk Orders", ShoppingBag],
     ],
   },
   {
@@ -6767,6 +6770,7 @@ function Admin() {
           {tab === "campaigns" && (
             <CampaignStudio />
           )}
+          {tab === "bulk-orders" && <BulkOrdersAdmin />}
           {tab === "home-content" && <HomeContentManager api={api} />}
 
           {tab === "delivery" && (
@@ -8212,6 +8216,8 @@ function ProductAdmin({ products, reload }: any) {
   );
 }
 
+function BulkOrderRoute() { const { add } = useApp(); return <BulkOrder onAdd={add} />; }
+
 function App() {
   return (
     <Provider>
@@ -8234,7 +8240,8 @@ function App() {
         <Route path="/cart" element={<Cart />} />
         <Route path="/delivery" element={<DeliveryDetails />} />
         <Route path="/checkout" element={<PremiumCheckout />} />
-        <Route path="/bulk-order" element={<BulkOrder />} />
+        <Route path="/bulk-quote/:token" element={<BulkQuoteCheckout />} />
+        <Route path="/bulk-order" element={<BulkOrderRoute />} />
         <Route path="/privacy" element={<LegalPolicyPage />} />
         <Route path="/terms" element={<LegalPolicyPage />} />
         <Route path="/refund-policy" element={<LegalPolicyPage />} />

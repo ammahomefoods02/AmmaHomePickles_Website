@@ -693,6 +693,7 @@ class OrderIn(BaseModel):
     payment_method: Literal["cod", "razorpay"] = "cod"
     notes: str = ""
     coupon_code: Optional[str] = None
+    is_bulk_order: bool = False
 
 
 class PricingQuoteItem(BaseModel):
@@ -6361,11 +6362,15 @@ def create_order(x:OrderIn,u=Depends(auth)):
     payment_method = str(x.payment_method or "cod").strip().lower()
     if payment_method not in {"cod", "razorpay"}:
         raise HTTPException(400, "Unsupported payment method")
+    if x.is_bulk_order and payment_method != "razorpay":
+        raise HTTPException(400, "Bulk orders require full online payment before production.")
     expire_abandoned_razorpay_orders()
 
     if not x.items: raise HTTPException(400,"Cart is empty")
     items=[]; subtotal=0.0; regular_subtotal=0.0; product_discount=0.0
     for it in x.items:
+        if x.is_bulk_order and it.quantity < 10:
+            raise HTTPException(400, "Each bulk product must meet the minimum of 10 packs.")
         try: p=find_product_by_reference(it.product_id, active_only=True)
         except: p=None
         if not p: raise HTTPException(400,"Product unavailable")
@@ -6537,6 +6542,9 @@ def create_order(x:OrderIn,u=Depends(auth)):
     else "payment_pending"
 ),
 "notes": x.notes,
+        "is_bulk_order": bool(x.is_bulk_order),
+        "bulk_order_status": "awaiting_payment" if x.is_bulk_order else None,
+        "production_status": "blocked_pending_payment" if x.is_bulk_order else None,
 "created_at": now(),
 "updated_at": now(),
 
@@ -6790,6 +6798,17 @@ def verify_payment(
                 409,
                 "Order payment state changed; please refresh and check your order"
             )
+
+    if order.get("is_bulk_order") and order.get("bulk_enquiry_id"):
+        db.bulk_order_enquiries.update_one(
+            {"_id": order["bulk_enquiry_id"], "quote_paid_order_id": order["_id"]},
+            {"$set": {"status": "converted", "paid_at": payment_verified_at, "updated_at": payment_verified_at}}
+        )
+        db.orders.update_one(
+            {"_id": order["_id"], "payment_status": "paid"},
+            {"$set": {"bulk_order_status": "paid_awaiting_production", "production_status": "scheduled", "updated_at": payment_verified_at}}
+        )
+        order = db.orders.find_one({"_id": order["_id"]}) or order
 
     # Store and push the successful payment event once payment verification succeeds.
     try:
@@ -10191,3 +10210,286 @@ try:
     )
 except Exception as automation_install_error:
     print("WHATSAPP AUTOMATION ROUTE INSTALL ERROR:", type(automation_install_error).__name__)
+
+
+# ---------- SANKRANTI / FESTIVAL BULK ORDERS ----------
+class BulkEnquiryItemIn(BaseModel):
+    product_id: str = Field(min_length=1, max_length=64)
+    weight: str = Field(min_length=1, max_length=80)
+    quantity: int = Field(ge=1, le=100000)
+
+class BulkEnquiryIn(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    phone: str = Field(min_length=10, max_length=15)
+    email: Optional[EmailStr] = None
+    city: str = Field(min_length=2, max_length=120)
+    pincode: str = Field(default="", max_length=10)
+    required_date: Optional[str] = Field(default=None, max_length=40)
+    occasion: str = Field(default="Sankranti 2027", max_length=100)
+    notes: str = Field(default="", max_length=2000)
+    products: list[BulkEnquiryItemIn] = Field(min_length=1, max_length=100)
+
+class BulkEnquiryUpdateIn(BaseModel):
+    status: Literal["new", "reviewing", "quoted", "accepted", "converted", "rejected", "closed"]
+    quoted_total: Optional[float] = Field(default=None, ge=0, le=10000000)
+    admin_note: str = Field(default="", max_length=2000)
+    quote_expires_at: Optional[str] = Field(default=None, max_length=40)
+
+class BulkProductionUpdateIn(BaseModel):
+    production_status: Literal["scheduled", "in_preparation", "quality_check", "packed", "ready_to_dispatch", "dispatched", "delivered", "on_hold"]
+
+@app.get("/api/bulk-orders/catalogue")
+def bulk_order_catalogue():
+    """Return the live active catalogue; never duplicate product records."""
+    rows = db.products.find({"is_active": True}).sort([("category", ASCENDING), ("name", ASCENDING)])
+    return [clean_product_doc(row) for row in rows]
+
+@app.post("/api/bulk-orders")
+def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
+    if not normalize_indian_mobile(payload.phone):
+        raise HTTPException(400, "Enter a valid Indian mobile number.")
+    snapshots = []
+    for row in payload.products:
+        product = find_product_by_reference(row.product_id, active_only=True)
+        if not product:
+            raise HTTPException(400, "One or more selected products are unavailable.")
+        variant = next((v for v in product_catalog_variants(product) if str(v.get("weight")) == row.weight), None)
+        if not variant:
+            raise HTTPException(400, f"Selected pack size is unavailable for {product.get('name', 'product')}.")
+        pricing = variant_price_snapshot(product, variant)
+        snapshots.append({
+            "product_id": product["_id"], "name": product.get("name", ""),
+            "category": product.get("category", ""), "images": product.get("images") or [],
+            "weight": row.weight, "quantity": row.quantity,
+            "catalogue_price": float(pricing["price"]),
+        })
+    now_at = now()
+    doc = {
+        "enquiry_number": "AHF-BULK-" + now_at.strftime("%Y%m%d") + "-" + secrets.token_hex(3).upper(),
+        "campaign": "Sankranti 2027", "name": payload.name.strip(),
+        "phone": payload.phone.strip(), "email": str(payload.email).strip().lower() if payload.email else "",
+        "city": payload.city.strip(), "pincode": payload.pincode.strip(),
+        "required_date": payload.required_date, "occasion": payload.occasion.strip(),
+        "notes": payload.notes.strip(), "products": snapshots,
+        "status": "new", "quoted_total": None, "payment_policy": "full_payment_before_production",
+        "created_at": now_at, "updated_at": now_at,
+        "source_ip_hash": hashlib.sha256(request_ip(request).encode()).hexdigest()[:24],
+    }
+    result = db.bulk_order_enquiries.insert_one(doc)
+    doc["_id"] = result.inserted_id
+    return {"ok": True, "message": "Bulk enquiry received. Our team will review your request and contact you.", "enquiry": clean_doc(doc)}
+
+@app.get("/api/admin/bulk-orders/enquiries")
+def admin_bulk_enquiries(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.bulk_order_enquiries.find({}).sort("created_at", DESCENDING).limit(500)]
+
+@app.patch("/api/admin/bulk-orders/enquiries/{enquiry_id}")
+def admin_update_bulk_enquiry(enquiry_id: str, payload: BulkEnquiryUpdateIn, u=Depends(admin_user)):
+    try:
+        oid = __import__("bson").ObjectId(enquiry_id)
+    except Exception:
+        raise HTTPException(400, "Invalid enquiry ID")
+    enquiry = db.bulk_order_enquiries.find_one({"_id": oid})
+    if not enquiry:
+        raise HTTPException(404, "Bulk enquiry not found")
+    if payload.status in {"quoted", "accepted", "converted"} and (payload.quoted_total is None or payload.quoted_total <= 0):
+        raise HTTPException(400, "A valid quotation amount is required for this status.")
+    update = {
+        "status": payload.status, "quoted_total": payload.quoted_total,
+        "admin_note": payload.admin_note.strip(), "quote_expires_at": payload.quote_expires_at,
+        "updated_at": now(), "updated_by": u["_id"],
+    }
+    response = {"ok": True}
+    if payload.status == "quoted":
+        raw_token = secrets.token_urlsafe(32)
+        update["quote_token_hash"] = hashlib.sha256(raw_token.encode()).hexdigest()
+        update["quote_created_at"] = now()
+        update["quote_expires_at"] = payload.quote_expires_at or (now() + timedelta(days=7)).isoformat()
+        update["quote_paid_order_id"] = None
+        base_url = os.getenv("PUBLIC_SITE_URL", "https://www.ammahomepickles.in").rstrip("/")
+        response["quote_url"] = f"{base_url}/bulk-quote/{raw_token}"
+        response["quote_link_expires_at"] = update["quote_expires_at"]
+    db.bulk_order_enquiries.update_one({"_id": oid}, {"$set": update})
+    response["enquiry"] = clean_doc(db.bulk_order_enquiries.find_one({"_id": oid}))
+    return response
+
+@app.get("/api/bulk-orders/quote/{token}")
+def get_bulk_quote(token: str):
+    if len(token) < 32 or len(token) > 128:
+        raise HTTPException(404, "Quotation link is invalid or expired.")
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    enquiry = db.bulk_order_enquiries.find_one({"quote_token_hash": token_hash})
+    if not enquiry or enquiry.get("status") != "quoted":
+        raise HTTPException(404, "Quotation link is invalid or no longer available.")
+    expiry = enquiry.get("quote_expires_at")
+    if expiry:
+        try:
+            expiry_dt = expiry if isinstance(expiry, datetime) else datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+            if expiry_dt.tzinfo and now().tzinfo:
+                expired = expiry_dt <= now()
+            else:
+                expired = expiry_dt.replace(tzinfo=None) <= now().replace(tzinfo=None)
+            if expired:
+                raise HTTPException(410, "This quotation has expired. Please contact Amma Home Foods.")
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(410, "This quotation has expired. Please contact Amma Home Foods.")
+    if enquiry.get("quote_paid_order_id"):
+        raise HTTPException(409, "This quotation has already been used.")
+    return {
+        "enquiry_number": enquiry.get("enquiry_number"),
+        "campaign": enquiry.get("campaign"),
+        "name": enquiry.get("name"),
+        "phone": enquiry.get("phone"),
+        "city": enquiry.get("city"),
+        "pincode": enquiry.get("pincode"),
+        "products": enquiry.get("products", []),
+        "quoted_total": float(enquiry.get("quoted_total") or 0),
+        "quote_expires_at": expiry,
+        "payment_policy": "Full payment is required before production.",
+    }
+
+class BulkQuoteCheckoutIn(BaseModel):
+    address_id: str = Field(min_length=1, max_length=64)
+
+@app.post("/api/bulk-orders/quote/{token}/checkout")
+def checkout_bulk_quote(token: str, payload: BulkQuoteCheckoutIn, u=Depends(auth)):
+    if len(token) < 32 or len(token) > 128:
+        raise HTTPException(404, "Quotation link is invalid or expired.")
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    enquiry = db.bulk_order_enquiries.find_one({"quote_token_hash": token_hash, "status": "quoted"})
+    if not enquiry:
+        raise HTTPException(404, "Quotation link is invalid or already used.")
+    existing_order_id = enquiry.get("quote_paid_order_id")
+    if existing_order_id:
+        existing_order = db.orders.find_one({"_id": existing_order_id, "user_id": u["_id"]})
+        if not existing_order:
+            raise HTTPException(409, "This quotation checkout is already being processed.")
+        if existing_order.get("payment_status") == "paid":
+            raise HTTPException(409, "This quotation has already been paid.")
+        if existing_order.get("payment_status") != "payment_pending":
+            raise HTTPException(409, "This quotation checkout cannot be resumed. Please contact Amma Home Foods.")
+        return {
+            "id": str(existing_order["_id"]), "order_number": existing_order["order_number"],
+            "key_id": os.getenv("RAZORPAY_KEY_ID", ""),
+            "amount": rupees_to_paise(existing_order["total"]), "currency": "INR",
+            "razorpay_order_id": existing_order["razorpay_order_id"],
+        }
+    expiry = enquiry.get("quote_expires_at")
+    if expiry:
+        try:
+            expiry_dt = expiry if isinstance(expiry, datetime) else datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+            if expiry_dt.replace(tzinfo=None) <= now().replace(tzinfo=None):
+                raise HTTPException(410, "This quotation has expired.")
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(410, "This quotation has expired.")
+    customer_email = str(u.get("email") or "").strip().lower()
+    customer_phone = str(u.get("phone") or "").strip()
+    enquiry_email = str(enquiry.get("email") or "").strip().lower()
+    enquiry_phone = str(enquiry.get("phone") or "").strip()
+    if not ((enquiry_email and customer_email == enquiry_email) or (enquiry_phone and normalize_indian_mobile(customer_phone) == normalize_indian_mobile(enquiry_phone))):
+        raise HTTPException(403, "Sign in with the same email address or mobile number used for this quotation.")
+    try:
+        address = db.addresses.find_one({
+            "_id": __import__("bson").ObjectId(payload.address_id),
+            "user_id": {"$in": _customer_address_owner_ids(u)}
+        })
+    except Exception:
+        address = None
+    if not address:
+        raise HTTPException(400, "Choose a valid saved delivery address in your account.")
+    account_phone = str(u.get("phone") or "").strip()
+    if not normalize_indian_mobile(account_phone):
+        raise HTTPException(400, "Add a valid mobile number to your account before payment.")
+    shipping = {k: address.get(k) for k in ["label", "name", "phone", "address", "city", "state", "pincode"]}
+    shipping["phone"] = account_phone
+    quoted_total = round_rupees(enquiry.get("quoted_total") or 0)
+    if quoted_total <= 0:
+        raise HTTPException(400, "This quotation does not have a valid amount.")
+    product_rows = enquiry.get("products") or []
+    catalogue_total = sum(float(p.get("catalogue_price") or 0) * int(p.get("quantity") or 0) for p in product_rows)
+    if not product_rows or catalogue_total <= 0:
+        raise HTTPException(400, "Quotation product details are incomplete.")
+    order_items = []
+    allocated = 0.0
+    for index, p in enumerate(product_rows):
+        quantity = int(p.get("quantity") or 0)
+        if quantity < 1:
+            raise HTTPException(400, "Quotation contains an invalid quantity.")
+        if index == len(product_rows) - 1:
+            line_total = round(quoted_total - allocated, 2)
+        else:
+            line_total = round(quoted_total * (float(p.get("catalogue_price") or 0) * quantity) / catalogue_total, 2)
+            allocated += line_total
+        order_items.append({
+            "product_id": p.get("product_id"), "name": p.get("name"),
+            "weight": p.get("weight"), "quantity": quantity,
+            "price": round(line_total / quantity, 2),
+            "quoted_line_total": line_total,
+            "catalogue_price": float(p.get("catalogue_price") or 0),
+        })
+    number = order_number()
+    rz = razorpay.Client(auth=(os.getenv("RAZORPAY_KEY_ID", ""), os.getenv("RAZORPAY_KEY_SECRET", "")))
+    try:
+        razorpay_order = rz.order.create({
+            "amount": rupees_to_paise(quoted_total), "currency": "INR",
+            "receipt": number,
+            "notes": {"order_number": number, "bulk_enquiry": str(enquiry.get("enquiry_number") or "")[:256], "customer_name": str(u.get("name") or "")[:256]},
+        })
+    except Exception as exc:
+        print("BULK QUOTE RAZORPAY CREATE ERROR:", type(exc).__name__)
+        raise HTTPException(502, "Unable to start secure payment. Please retry.")
+    stamp = now()
+    order_doc = {
+        "order_number": number, "user_id": u["_id"],
+        "customer_name": u.get("name") or enquiry.get("name") or "Customer",
+        "email": customer_email, "phone": account_phone, "shipping": shipping,
+        "items": order_items, "subtotal": quoted_total, "regular_subtotal": catalogue_total,
+        "product_discount": max(0, round(catalogue_total - quoted_total, 2)),
+        "delivery_charge": 0, "discount": 0, "coupon": None, "total": quoted_total,
+        "payment_method": "razorpay", "payment_status": "payment_pending",
+        "payment_created_at": stamp, "payment_verified_at": None, "cod_collected_at": None,
+        "status": "payment_pending", "notes": f"Bulk quotation {enquiry.get('enquiry_number')}",
+        "is_bulk_order": True, "bulk_order_status": "awaiting_payment",
+        "production_status": "blocked_pending_payment",
+        "bulk_enquiry_id": enquiry["_id"], "razorpay_order_id": razorpay_order["id"],
+        "created_at": stamp, "updated_at": stamp,
+        "status_history": [{"status": "payment_pending", "at": stamp, "source": "bulk_quote_checkout"}],
+    }
+    inserted = db.orders.insert_one(order_doc)
+    db.bulk_order_enquiries.update_one(
+        {"_id": enquiry["_id"], "status": "quoted", "quote_token_hash": token_hash, "quote_paid_order_id": None},
+        {"$set": {"quote_paid_order_id": inserted.inserted_id, "updated_at": stamp}}
+    )
+    return {
+        "id": str(inserted.inserted_id), "order_number": number,
+        "key_id": os.getenv("RAZORPAY_KEY_ID", ""),
+        "amount": rupees_to_paise(quoted_total), "currency": "INR",
+        "razorpay_order_id": razorpay_order["id"],
+    }
+
+@app.get("/api/admin/bulk-orders/orders")
+def admin_bulk_orders(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.orders.find({"is_bulk_order": True}).sort("created_at", DESCENDING).limit(500)]
+
+@app.patch("/api/admin/bulk-orders/orders/{order_id}/production")
+def admin_update_bulk_production(order_id: str, payload: BulkProductionUpdateIn, u=Depends(admin_user)):
+    try:
+        oid = __import__("bson").ObjectId(order_id)
+    except Exception:
+        raise HTTPException(400, "Invalid order ID")
+    order = db.orders.find_one({"_id": oid, "is_bulk_order": True})
+    if not order:
+        raise HTTPException(404, "Bulk order not found")
+    if order.get("payment_status") != "paid":
+        raise HTTPException(409, "Full payment must be verified before production can begin.")
+    stamp = now()
+    db.orders.update_one({"_id": oid, "is_bulk_order": True}, {"$set": {
+        "production_status": payload.production_status,
+        "bulk_order_status": payload.production_status,
+        "updated_at": stamp, "production_updated_by": u["_id"],
+    }, "$push": {"status_history": {"status": payload.production_status, "at": stamp, "source": "admin_bulk_production"}}})
+    return {"ok": True, "order": clean_doc(db.orders.find_one({"_id": oid}))}
