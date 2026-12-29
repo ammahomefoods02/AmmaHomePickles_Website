@@ -10283,12 +10283,167 @@ def admin_update_bulk_enquiry(enquiry_id: str, payload: BulkEnquiryUpdateIn, u=D
         raise HTTPException(404, "Bulk enquiry not found")
     if payload.status in {"quoted", "accepted", "converted"} and (payload.quoted_total is None or payload.quoted_total <= 0):
         raise HTTPException(400, "A valid quotation amount is required for this status.")
-    db.bulk_order_enquiries.update_one({"_id": oid}, {"$set": {
+    update = {
         "status": payload.status, "quoted_total": payload.quoted_total,
         "admin_note": payload.admin_note.strip(), "quote_expires_at": payload.quote_expires_at,
         "updated_at": now(), "updated_by": u["_id"],
-    }})
-    return {"ok": True, "enquiry": clean_doc(db.bulk_order_enquiries.find_one({"_id": oid}))}
+    }
+    response = {"ok": True}
+    if payload.status == "quoted":
+        raw_token = secrets.token_urlsafe(32)
+        update["quote_token_hash"] = hashlib.sha256(raw_token.encode()).hexdigest()
+        update["quote_created_at"] = now()
+        update["quote_expires_at"] = payload.quote_expires_at or (now() + timedelta(days=7)).isoformat()
+        update["quote_paid_order_id"] = None
+        base_url = os.getenv("PUBLIC_SITE_URL", "https://www.ammahomepickles.in").rstrip("/")
+        response["quote_url"] = f"{base_url}/bulk-quote/{raw_token}"
+        response["quote_link_expires_at"] = update["quote_expires_at"]
+    db.bulk_order_enquiries.update_one({"_id": oid}, {"$set": update})
+    response["enquiry"] = clean_doc(db.bulk_order_enquiries.find_one({"_id": oid}))
+    return response
+
+@app.get("/api/bulk-orders/quote/{token}")
+def get_bulk_quote(token: str):
+    if len(token) < 32 or len(token) > 128:
+        raise HTTPException(404, "Quotation link is invalid or expired.")
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    enquiry = db.bulk_order_enquiries.find_one({"quote_token_hash": token_hash})
+    if not enquiry or enquiry.get("status") != "quoted":
+        raise HTTPException(404, "Quotation link is invalid or no longer available.")
+    expiry = enquiry.get("quote_expires_at")
+    if expiry:
+        try:
+            expiry_dt = expiry if isinstance(expiry, datetime) else datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+            if expiry_dt.tzinfo and now().tzinfo:
+                expired = expiry_dt <= now()
+            else:
+                expired = expiry_dt.replace(tzinfo=None) <= now().replace(tzinfo=None)
+            if expired:
+                raise HTTPException(410, "This quotation has expired. Please contact Amma Home Foods.")
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(410, "This quotation has expired. Please contact Amma Home Foods.")
+    if enquiry.get("quote_paid_order_id"):
+        raise HTTPException(409, "This quotation has already been used.")
+    return {
+        "enquiry_number": enquiry.get("enquiry_number"),
+        "campaign": enquiry.get("campaign"),
+        "name": enquiry.get("name"),
+        "phone": enquiry.get("phone"),
+        "city": enquiry.get("city"),
+        "pincode": enquiry.get("pincode"),
+        "products": enquiry.get("products", []),
+        "quoted_total": float(enquiry.get("quoted_total") or 0),
+        "quote_expires_at": expiry,
+        "payment_policy": "Full payment is required before production.",
+    }
+
+class BulkQuoteCheckoutIn(BaseModel):
+    address_id: str = Field(min_length=1, max_length=64)
+
+@app.post("/api/bulk-orders/quote/{token}/checkout")
+def checkout_bulk_quote(token: str, payload: BulkQuoteCheckoutIn, u=Depends(auth)):
+    if len(token) < 32 or len(token) > 128:
+        raise HTTPException(404, "Quotation link is invalid or expired.")
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    enquiry = db.bulk_order_enquiries.find_one({"quote_token_hash": token_hash, "status": "quoted"})
+    if not enquiry or enquiry.get("quote_paid_order_id"):
+        raise HTTPException(404, "Quotation link is invalid or already used.")
+    expiry = enquiry.get("quote_expires_at")
+    if expiry:
+        try:
+            expiry_dt = expiry if isinstance(expiry, datetime) else datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+            if expiry_dt.replace(tzinfo=None) <= now().replace(tzinfo=None):
+                raise HTTPException(410, "This quotation has expired.")
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(410, "This quotation has expired.")
+    customer_email = str(u.get("email") or "").strip().lower()
+    customer_phone = str(u.get("phone") or "").strip()
+    enquiry_email = str(enquiry.get("email") or "").strip().lower()
+    enquiry_phone = str(enquiry.get("phone") or "").strip()
+    if not ((enquiry_email and customer_email == enquiry_email) or (enquiry_phone and normalize_indian_mobile(customer_phone) == normalize_indian_mobile(enquiry_phone))):
+        raise HTTPException(403, "Sign in with the same email address or mobile number used for this quotation.")
+    try:
+        address = db.addresses.find_one({
+            "_id": __import__("bson").ObjectId(payload.address_id),
+            "user_id": {"$in": _customer_address_owner_ids(u)}
+        })
+    except Exception:
+        address = None
+    if not address:
+        raise HTTPException(400, "Choose a valid saved delivery address in your account.")
+    account_phone = str(u.get("phone") or "").strip()
+    if not normalize_indian_mobile(account_phone):
+        raise HTTPException(400, "Add a valid mobile number to your account before payment.")
+    shipping = {k: address.get(k) for k in ["label", "name", "phone", "address", "city", "state", "pincode"]}
+    shipping["phone"] = account_phone
+    quoted_total = round_rupees(enquiry.get("quoted_total") or 0)
+    if quoted_total <= 0:
+        raise HTTPException(400, "This quotation does not have a valid amount.")
+    product_rows = enquiry.get("products") or []
+    catalogue_total = sum(float(p.get("catalogue_price") or 0) * int(p.get("quantity") or 0) for p in product_rows)
+    if not product_rows or catalogue_total <= 0:
+        raise HTTPException(400, "Quotation product details are incomplete.")
+    order_items = []
+    allocated = 0.0
+    for index, p in enumerate(product_rows):
+        quantity = int(p.get("quantity") or 0)
+        if quantity < 1:
+            raise HTTPException(400, "Quotation contains an invalid quantity.")
+        if index == len(product_rows) - 1:
+            line_total = round(quoted_total - allocated, 2)
+        else:
+            line_total = round(quoted_total * (float(p.get("catalogue_price") or 0) * quantity) / catalogue_total, 2)
+            allocated += line_total
+        order_items.append({
+            "product_id": p.get("product_id"), "name": p.get("name"),
+            "weight": p.get("weight"), "quantity": quantity,
+            "price": round(line_total / quantity, 2),
+            "quoted_line_total": line_total,
+            "catalogue_price": float(p.get("catalogue_price") or 0),
+        })
+    number = order_number()
+    rz = razorpay.Client(auth=(os.getenv("RAZORPAY_KEY_ID", ""), os.getenv("RAZORPAY_KEY_SECRET", "")))
+    try:
+        razorpay_order = rz.order.create({
+            "amount": rupees_to_paise(quoted_total), "currency": "INR",
+            "receipt": number,
+            "notes": {"order_number": number, "bulk_enquiry": str(enquiry.get("enquiry_number") or "")[:256], "customer_name": str(u.get("name") or "")[:256]},
+        })
+    except Exception as exc:
+        print("BULK QUOTE RAZORPAY CREATE ERROR:", type(exc).__name__)
+        raise HTTPException(502, "Unable to start secure payment. Please retry.")
+    stamp = now()
+    order_doc = {
+        "order_number": number, "user_id": u["_id"],
+        "customer_name": u.get("name") or enquiry.get("name") or "Customer",
+        "email": customer_email, "phone": account_phone, "shipping": shipping,
+        "items": order_items, "subtotal": quoted_total, "regular_subtotal": catalogue_total,
+        "product_discount": max(0, round(catalogue_total - quoted_total, 2)),
+        "delivery_charge": 0, "discount": 0, "coupon": None, "total": quoted_total,
+        "payment_method": "razorpay", "payment_status": "payment_pending",
+        "payment_created_at": stamp, "payment_verified_at": None, "cod_collected_at": None,
+        "status": "payment_pending", "notes": f"Bulk quotation {enquiry.get('enquiry_number')}",
+        "is_bulk_order": True, "bulk_order_status": "awaiting_payment",
+        "production_status": "blocked_pending_payment",
+        "bulk_enquiry_id": enquiry["_id"], "razorpay_order_id": razorpay_order["id"],
+        "created_at": stamp, "updated_at": stamp,
+        "status_history": [{"status": "payment_pending", "at": stamp, "source": "bulk_quote_checkout"}],
+    }
+    inserted = db.orders.insert_one(order_doc)
+    db.bulk_order_enquiries.update_one(
+        {"_id": enquiry["_id"], "status": "quoted", "quote_token_hash": token_hash, "quote_paid_order_id": None},
+        {"$set": {"quote_paid_order_id": inserted.inserted_id, "status": "accepted", "updated_at": stamp}}
+    )
+    return {
+        "id": str(inserted.inserted_id), "order_number": number,
+        "key_id": os.getenv("RAZORPAY_KEY_ID", ""),
+        "amount": rupees_to_paise(quoted_total), "currency": "INR",
+        "razorpay_order_id": razorpay_order["id"],
+    }
 
 @app.get("/api/admin/bulk-orders/orders")
 def admin_bulk_orders(u=Depends(admin_user)):
