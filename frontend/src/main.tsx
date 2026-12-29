@@ -1107,7 +1107,7 @@ function Home() {
                   >
                     <div className="productGlow" />
                     <div className="jar">
-                      <img src={p.images?.[0] || "/logo.jpg"} />
+                      <img src={p.images?.[0] || "/logo.jpg"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} />
                     </div>
                     <div className="productMeta">
                       <span>{p.category}</span>
@@ -1655,7 +1655,7 @@ function Home() {
                 className={i === 0 ? "galleryitem large" : "galleryitem"}
                 key={x._id}
               >
-                <img src={x.images?.[0] || "/logo.jpg"} />
+                <img src={x.images?.[0] || "/logo.jpg"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} />
                 <div>
                   <b>{x.name}</b>
                   <small>{x.category}</small>
@@ -1728,7 +1728,7 @@ const v = variants.find((x) => x.weight === w) || variants[0];
     <motion.article className="pcard" whileHover={{ y: -7 }}>
       <Link to={`/product/${p._id}`}>
         <div className="pimage">
-          <img src={p.images?.[0] || "/logo.jpg"} />
+          <img src={p.images?.[0] || "/logo.jpg"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} />
           <span>{p.category}</span>
         </div>
         <div className="pbody">
@@ -1788,7 +1788,7 @@ function ProductDetail() {
       <Nav />
       <main className="detail">
         <div className="detailimg">
-          <img src={p.images?.[0] || "/logo.jpg"} />
+          <img src={p.images?.[0] || "/logo.jpg"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} />
         </div>
         <div className="detailcopy">
           <span className="eyebrow">{p.category}</span>
@@ -2597,7 +2597,7 @@ const grandTotal = total + deliveryCharge;
             <div>
               {cart.map((x: CartItem) => (
                 <div className="cartrow" key={`${x.product._id}-${x.weight}`}>
-                  <img src={x.product.images?.[0] || "/logo.jpg"} />
+                  <img src={x.product.images?.[0] || "/logo.jpg"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} />
                   <div>
                     <h3>{x.product.name}</h3>
                     <p>{x.weight}</p>
