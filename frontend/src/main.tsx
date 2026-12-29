@@ -491,10 +491,12 @@ function Nav() {
     {
       label: "Pickles",
       icon: <span>◇</span>,
-      action: () => {
-        setServicesOpen(false);
-        nav("/pickles");
-      },
+      action: () => { setServicesOpen(false); nav("/pickles"); },
+    },
+    {
+      label: "Festival Bulk Orders",
+      icon: <span>✦</span>,
+      action: () => { setServicesOpen(false); nav("/bulk-orders"); },
     },
     {
       label: "Menu",
@@ -546,6 +548,7 @@ function Nav() {
           <Link to="/">Home</Link>
           <Link to="/pindi-vantalu">Pindi Vantalu</Link>
           <Link to="/pickles">Pickles</Link>
+          <Link to="/bulk-orders" className="festival-nav-link">Festival Bulk Orders</Link>
           <button onClick={() => scroll("about")}>About</button>
           <button onClick={() => scroll("menu")}>Menu</button>
           <button onClick={() => scroll("gallery")}>Gallery</button>
@@ -8241,7 +8244,8 @@ function App() {
         <Route path="/delivery" element={<DeliveryDetails />} />
         <Route path="/checkout" element={<PremiumCheckout />} />
         <Route path="/bulk-quote/:token" element={<BulkQuoteCheckout />} />
-        <Route path="/bulk-order" element={<BulkOrderRoute />} />
+        <Route path="/bulk-orders" element={<BulkOrderRoute />} />
+        <Route path="/bulk-order" element={<Navigate to="/bulk-orders" replace />} />
         <Route path="/privacy" element={<LegalPolicyPage />} />
         <Route path="/terms" element={<LegalPolicyPage />} />
         <Route path="/refund-policy" element={<LegalPolicyPage />} />
