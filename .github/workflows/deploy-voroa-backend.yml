@@ -1,12 +1,7 @@
-﻿name: Deploy Amma Home Foods Backend to Voroa
+name: Deploy Amma Home Foods Backend to Voroa
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "backend/**"
-      - ".github/workflows/deploy-voroa-backend.yml"
+  workflow_dispatch:
 
 jobs:
   deploy:
