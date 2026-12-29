@@ -38,6 +38,7 @@ from app.session_security import revoke_user_sessions
 from app.mobile_session_policy import mobile_session_role, mobile_session_is_valid
 from app.coupon_schedule import coupon_schedule_error
 from app.product_images import normalize_product_images
+from app.money_utils import round_rupees, rupees_to_paise
 from app.rate_limiting import should_bypass_rate_limit
 from app.datetime_utils import as_utc_datetime
 from app.password_reset_delivery import issue_password_reset_otp, PasswordResetEmailDeliveryError
@@ -6112,7 +6113,7 @@ def expire_abandoned_razorpay_orders():
             # Never convert an order to failed when provider state is unknown.
             continue
 
-        expected_amount = int(round(float(order.get("total", 0)) * 100))
+        expected_amount = rupees_to_paise(order.get("total", 0))
         captured = next((
             payment for payment in payments
             if payment.get("status") == "captured"
@@ -6288,6 +6289,9 @@ def pricing_quote(x: PricingQuoteIn):
 
 @app.post("/api/orders")
 def create_order(x:OrderIn,u=Depends(auth)):
+    payment_method = str(payment_method or "cod").strip().lower()
+    if payment_method not in {"cod", "razorpay"}:
+        raise HTTPException(400, "Unsupported payment method")
     expire_abandoned_razorpay_orders()
 
     if not x.items: raise HTTPException(400,"Cart is empty")
@@ -6306,6 +6310,10 @@ def create_order(x:OrderIn,u=Depends(auth)):
         subtotal+=price*it.quantity
         regular_subtotal+=regular*it.quantity
         product_discount+=line_discount
+    subtotal = round_rupees(subtotal)
+    regular_subtotal = round_rupees(regular_subtotal)
+    product_discount = round_rupees(product_discount)
+
             # DELIVERY CHARGE
     delivery_settings = db.settings.find_one(
         {"key": "delivery"}
@@ -6315,31 +6323,64 @@ def create_order(x:OrderIn,u=Depends(auth)):
     }
 
     if delivery_settings.get("enabled", False):
-        delivery = float(delivery_settings.get("charge", 0))
+        try:
+            delivery = round_rupees(delivery_settings.get("charge", 0))
+        except ValueError:
+            raise HTTPException(503, "Delivery charge configuration is invalid")
+        if delivery < 0:
+            raise HTTPException(503, "Delivery charge configuration is invalid")
     else:
-        delivery = 0
+        delivery = 0.0
 
     # SERVER-AUTHORITATIVE COUPON CALCULATION
     coupon_code = (x.coupon_code or "").strip().upper()
     discount = 0.0
     coupon_snapshot = None
+    coupon_max_uses = None
     if coupon_code:
         c = db.coupons.find_one({"code": coupon_code, "active": True})
         if not c:
             raise HTTPException(400, "Coupon not found or inactive")
-        if subtotal < float(c.get("min_subtotal", 0)):
-            raise HTTPException(400, f"Minimum order value is ₹{float(c.get('min_subtotal', 0)):.0f}")
-        if int(c.get("used_count",0)) >= int(c.get("max_uses",1)):
+        try:
+            min_subtotal = round_rupees(c.get("min_subtotal", 0))
+            coupon_max_uses = int(c.get("max_uses", 1))
+            used_count = int(c.get("used_count", 0))
+            discount_value = round_rupees(c.get("discount_value", 0))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Coupon configuration is invalid")
+        if min_subtotal < 0 or coupon_max_uses < 1 or discount_value <= 0:
+            raise HTTPException(400, "Coupon configuration is invalid")
+        if subtotal < min_subtotal:
+            raise HTTPException(400, f"Minimum order value is ₹{min_subtotal:.0f}")
+        if used_count >= coupon_max_uses:
             raise HTTPException(400, "Coupon usage limit reached")
         schedule_error = coupon_schedule_error(c, now())
         if schedule_error:
             raise HTTPException(400, schedule_error)
-        discount = subtotal * float(c.get("discount_value",0)) / 100 if c.get("discount_type")=="percent" else float(c.get("discount_value",0))
+        if c.get("discount_type") == "percent":
+            if discount_value > 100:
+                raise HTTPException(400, "Coupon configuration is invalid")
+            discount = subtotal * discount_value / 100
+        elif c.get("discount_type") == "fixed":
+            discount = discount_value
+        else:
+            raise HTTPException(400, "Coupon configuration is invalid")
         if c.get("max_discount") is not None:
-            discount = min(discount, float(c["max_discount"]))
-        discount = min(discount, subtotal)
-        coupon_snapshot = {"code":coupon_code,"discount":round(discount,2),"discount_type":c.get("discount_type"),"discount_value":c.get("discount_value")}
-    total = max(0, subtotal - discount + delivery)
+            try:
+                max_discount = round_rupees(c["max_discount"])
+            except ValueError:
+                raise HTTPException(400, "Coupon configuration is invalid")
+            if max_discount <= 0:
+                raise HTTPException(400, "Coupon configuration is invalid")
+            discount = min(discount, max_discount)
+        discount = round_rupees(min(discount, subtotal))
+        coupon_snapshot = {
+            "code": coupon_code,
+            "discount": discount,
+            "discount_type": c.get("discount_type"),
+            "discount_value": discount_value,
+        }
+    total = round_rupees(max(0, subtotal - discount + delivery))
 
     # DELIVERY ADDRESS
     shipping = None
@@ -6406,24 +6447,24 @@ def create_order(x:OrderIn,u=Depends(auth)):
         "subtotal": round(subtotal, 2),
         "regular_subtotal": round(regular_subtotal, 2),
         "product_discount": round(product_discount, 2),
-        "delivery_charge": delivery,
-        "discount": discount,
+        "delivery_charge": round_rupees(delivery),
+        "discount": round_rupees(discount),
         "coupon": coupon_snapshot,
         "total": total,
-        "payment_method": x.payment_method,
+        "payment_method": payment_method,
         "payment_status": (
-    "pending" if x.payment_method == "cod" else "payment_pending"
+    "pending" if payment_method == "cod" else "payment_pending"
 ),
 
 "payment_created_at": (
-    now() if x.payment_method == "razorpay" else None
+    now() if payment_method == "razorpay" else None
 ),
 "payment_verified_at": None,
 "cod_collected_at": None,
 
 "status": (
     "pending"
-    if x.payment_method == "cod"
+    if payment_method == "cod"
     else "payment_pending"
 ),
 "notes": x.notes,
@@ -6434,7 +6475,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
     {
         "status": (
     "pending"
-    if x.payment_method == "cod"
+    if payment_method == "cod"
     else "payment_pending"
 ),
         "at": now(),
@@ -6442,7 +6483,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
     }
 ]
     }
-    if x.payment_method == "razorpay":
+    if payment_method == "razorpay":
         rz = razorpay.Client(
             auth=(
                 os.getenv("RAZORPAY_KEY_ID", ""),
@@ -6451,7 +6492,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
         )
 
         ro = rz.order.create({
-            "amount": int(total * 100),
+            "amount": rupees_to_paise(total),
             "currency": "INR",
             "receipt": d["order_number"],
             "notes": {
@@ -6468,14 +6509,35 @@ def create_order(x:OrderIn,u=Depends(auth)):
 
     r = db.orders.insert_one(d)
     d["_id"] = r.inserted_id
-    if x.payment_method == "cod":
+    if coupon_snapshot:
+        try:
+            reservation = db.coupons.update_one(
+                {
+                    "code": coupon_code,
+                    "active": True,
+                    "$or": [
+                        {"used_count": {"$lt": coupon_max_uses}},
+                        {"used_count": {"$exists": False}},
+                    ],
+                },
+                {
+                    "$inc": {"used_count": 1},
+                    "$set": {"updated_at": now()},
+                },
+            )
+        except Exception as exc:
+            db.orders.delete_one({"_id": r.inserted_id})
+            print("COUPON USAGE RESERVATION ERROR:", type(exc).__name__)
+            raise HTTPException(503, "Coupon could not be reserved. Please retry.")
+        if reservation.matched_count != 1:
+            db.orders.delete_one({"_id": r.inserted_id})
+            raise HTTPException(409, "Coupon usage limit reached. Please retry.")
+    if payment_method == "cod":
         record_customer_order_notification(d, "payment_cod_pending")
     try:
         send_order_status_android_push(d, d["status"])
     except Exception as exc:
         print("ANDROID ORDER CREATED PUSH ERROR:", type(exc).__name__)
-    if coupon_snapshot:
-        db.coupons.update_one({"code": coupon_code}, {"$inc":{"used_count":1}})
 
     # Shiprocket creation is ALWAYS manual from the Admin panel.
     # Customer order/payment status is independent from Shiprocket status.
@@ -6484,12 +6546,12 @@ def create_order(x:OrderIn,u=Depends(auth)):
         "pending": True,
         "reason": (
             "waiting_for_admin_shipment_creation"
-            if x.payment_method == "cod"
+            if payment_method == "cod"
             else "waiting_for_razorpay_payment"
         ),
     }
 
-    if x.payment_method == "cod":
+    if payment_method == "cod":
         enqueue_job("order_confirmation", {"order_id": str(d["_id"]), "email_kind": "order_confirmation"}, dedupe_key=f"order-confirmation:{d['_id']}")
         enqueue_job("admin_order_alert", {"order_id": str(d["_id"])}, dedupe_key=f"admin-order-alert:{d['_id']}")
         email_result = {"queued": True}
@@ -6499,7 +6561,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
     return {
         "id": str(r.inserted_id),
         "order_number": d["order_number"],
-        "amount": int(total * 100),
+        "amount": rupees_to_paise(total),
         "currency": "INR",
         "razorpay_order_id": d.get("razorpay_order_id"),
         "key_id": os.getenv("RAZORPAY_KEY_ID"),
@@ -6583,7 +6645,7 @@ def verify_payment(
             )
 
         expected_amount = int(
-            round(float(order["total"]) * 100)
+            rupees_to_paise(order["total"])
         )
 
         actual_amount = int(
@@ -6731,7 +6793,7 @@ def reconcile_razorpay_payment(oid: str, u=Depends(auth)):
         print("RAZORPAY PAYMENT RECONCILIATION ERROR:", type(exc).__name__)
         raise HTTPException(502, "Unable to check payment status with Razorpay. Please retry.")
 
-    expected_amount = int(round(float(order.get("total", 0)) * 100))
+    expected_amount = rupees_to_paise(order.get("total", 0))
     captured = next((
         payment for payment in payments
         if payment.get("status") == "captured"
@@ -7063,7 +7125,7 @@ def admin_reconcile_razorpay_order_by_number(order_number: str, u=Depends(admin_
         print("ADMIN RAZORPAY RECOVERY ERROR:", type(exc).__name__)
         raise HTTPException(502, "Unable to verify payment with Razorpay. No order changes were made.")
 
-    expected_amount = int(round(float(order.get("total", 0)) * 100))
+    expected_amount = rupees_to_paise(order.get("total", 0))
     captured = next((
         payment for payment in payments
         if payment.get("status") == "captured"
@@ -7364,7 +7426,7 @@ async def razorpay_webhook(
 
         # Validate the captured payment against the stored order.
         try:
-            expected_amount = int(round(float(order["total"]) * 100))
+            expected_amount = rupees_to_paise(order["total"])
             actual_amount = int(payment_amount)
         except (KeyError, TypeError, ValueError):
             return {"ok": False, "reason": "invalid_payment_amount"}
@@ -9162,8 +9224,27 @@ def create_coupon(x:CouponIn,u=Depends(admin_user)):
     code=x.code.strip().upper()
     if not re.fullmatch(r"[A-Z0-9_-]{3,32}",code): raise HTTPException(400,"Invalid coupon code")
     if x.discount_type not in {"percent","fixed"}: raise HTTPException(400,"Invalid discount type")
-    if x.discount_type=="percent" and not 0<x.discount_value<=100: raise HTTPException(400,"Percent must be 1-100")
-    d=x.model_dump(); d["code"]=code; d["created_at"]=now(); d["updated_at"]=now()
+    try:
+        discount_value = round_rupees(x.discount_value)
+        min_subtotal = round_rupees(x.min_subtotal)
+        max_uses = int(x.max_uses)
+        max_discount = round_rupees(x.max_discount) if x.max_discount is not None else None
+    except (TypeError, ValueError):
+        raise HTTPException(400,"Invalid coupon amounts or usage limit")
+    if discount_value <= 0 or min_subtotal < 0 or max_uses < 1:
+        raise HTTPException(400,"Coupon values and usage limit must be positive")
+    if x.discount_type=="percent" and discount_value > 100:
+        raise HTTPException(400,"Percent must be between 1 and 100")
+    if max_discount is not None and max_discount <= 0:
+        raise HTTPException(400,"Maximum discount must be positive")
+    d=x.model_dump()
+    d["code"]=code
+    d["discount_value"]=discount_value
+    d["min_subtotal"]=min_subtotal
+    d["max_uses"]=max_uses
+    d["max_discount"]=max_discount
+    d["used_count"]=0
+    d["created_at"]=now(); d["updated_at"]=now()
     try: r=db.coupons.insert_one(d)
     except Exception: raise HTTPException(409,"Coupon code already exists")
     return {"ok":True,"id":str(r.inserted_id),"code":code}
@@ -9172,17 +9253,42 @@ def create_coupon(x:CouponIn,u=Depends(admin_user)):
 def validate_coupon(code:str,subtotal:float):
     c=db.coupons.find_one({"code":code.strip().upper(),"active":True})
     if not c: raise HTTPException(404,"Coupon not found or inactive")
+    try:
+        subtotal_value = round_rupees(subtotal)
+        min_subtotal = round_rupees(c.get("min_subtotal", 0))
+        discount_value = round_rupees(c.get("discount_value", 0))
+        max_uses = int(c.get("max_uses", 1))
+        used = int(c.get("used_count", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Coupon configuration is invalid")
+    if subtotal_value < 0 or min_subtotal < 0 or discount_value <= 0 or max_uses < 1:
+        raise HTTPException(400, "Coupon configuration is invalid")
     t=now()
     schedule_error = coupon_schedule_error(c, t)
     if schedule_error:
         raise HTTPException(400, schedule_error)
-    if subtotal<float(c.get("min_subtotal",0)): raise HTTPException(400,f"Minimum order value is ₹{c.get('min_subtotal',0):.0f}")
-    used=int(c.get("used_count",0))
-    if used>=int(c.get("max_uses",1)): raise HTTPException(400,"Coupon usage limit reached")
-    discount=subtotal*float(c["discount_value"])/100 if c["discount_type"]=="percent" else float(c["discount_value"])
-    if c.get("max_discount") is not None: discount=min(discount,float(c["max_discount"]))
-    discount=min(discount,subtotal)
-    return {"valid":True,"code":c["code"],"discount":round(discount,2),"subtotal":subtotal}
+    if subtotal_value < min_subtotal:
+        raise HTTPException(400,f"Minimum order value is ₹{min_subtotal:.0f}")
+    if used >= max_uses:
+        raise HTTPException(400,"Coupon usage limit reached")
+    if c.get("discount_type") == "percent":
+        if discount_value > 100:
+            raise HTTPException(400,"Coupon configuration is invalid")
+        discount = subtotal_value * discount_value / 100
+    elif c.get("discount_type") == "fixed":
+        discount = discount_value
+    else:
+        raise HTTPException(400,"Coupon configuration is invalid")
+    if c.get("max_discount") is not None:
+        try:
+            max_discount = round_rupees(c["max_discount"])
+        except ValueError:
+            raise HTTPException(400,"Coupon configuration is invalid")
+        if max_discount <= 0:
+            raise HTTPException(400,"Coupon configuration is invalid")
+        discount = min(discount,max_discount)
+    discount=round_rupees(min(discount,subtotal_value))
+    return {"valid":True,"code":c["code"],"discount":discount,"subtotal":subtotal_value}
 
 @app.post("/api/admin/campaigns/broadcast")
 def campaign_broadcast(x:BroadcastIn,u=Depends(admin_user)):
