@@ -37,6 +37,7 @@ from app.proxy_client_ip import resolve_client_ip
 from app.session_security import revoke_user_sessions
 from app.mobile_session_policy import mobile_session_role, mobile_session_is_valid
 from app.coupon_schedule import coupon_schedule_error
+from app.product_images import normalize_product_images
 from app.rate_limiting import should_bypass_rate_limit
 from app.datetime_utils import as_utc_datetime
 from app.password_reset_delivery import issue_password_reset_otp, PasswordResetEmailDeliveryError
@@ -50,9 +51,26 @@ DB_NAME=os.getenv("DATABASE_NAME","amma-home-pickles-app")
 MONGO_URI=os.getenv("MONGO_URI","")
 JWT_SECRET=os.getenv("JWT_SECRET","CHANGE_ME")
 FRONTEND_URL=os.getenv("FRONTEND_URL","http://localhost:5173")
-BACKEND_URL=os.getenv("BACKEND_URL","http://localhost:8000")
+BACKEND_URL=os.getenv("BACKEND_URL","https://api.ammahomepickles.in").rstrip("/")
 
 # Permanent product-image storage using Cloudinary.
+def clean_product_doc(document: dict):
+    """Normalize legacy image fields before exposing a product to either client."""
+    if not isinstance(document, dict):
+        return clean_doc(document)
+    normalized = dict(document)
+    image_source = normalized.get("images")
+    if not image_source:
+        image_source = normalized.get("image")
+    images = normalize_product_images(image_source, BACKEND_URL)
+    normalized["images"] = images
+    if images:
+        normalized["image"] = images[0]
+    elif "image" in normalized:
+        normalized["image"] = None
+    return clean_doc(normalized)
+
+
 cloudinary.config(
     cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME","").strip(),
     api_key=os.getenv("CLOUDINARY_API_KEY","").strip(),
@@ -3811,7 +3829,7 @@ def products(
         ]
 
     result = [
-        clean_doc(x)
+        clean_product_doc(x)
         for x in db.products.find(query).sort(
             [("featured", DESCENDING), ("name", ASCENDING)]
         )
@@ -3825,7 +3843,7 @@ def home_showcase():
     cached = _public_catalog_cache_get(key)
     if cached is not None:
         return cached
-    result = [clean_doc(x) for x in db.products.find({"is_active":True,"show_home":True}).sort("gallery_order",ASCENDING)]
+    result = [clean_product_doc(x) for x in db.products.find({"is_active":True,"show_home":True}).sort("gallery_order",ASCENDING)]
     _public_catalog_cache_set(key, result)
     return result
 @app.get("/api/products/gallery")
@@ -3834,7 +3852,7 @@ def gallery():
     cached = _public_catalog_cache_get(key)
     if cached is not None:
         return cached
-    result = [clean_doc(x) for x in db.products.find({"is_active":True,"show_gallery":True}).sort("gallery_order",ASCENDING)]
+    result = [clean_product_doc(x) for x in db.products.find({"is_active":True,"show_gallery":True}).sort("gallery_order",ASCENDING)]
     _public_catalog_cache_set(key, result)
     return result
 
@@ -3847,7 +3865,7 @@ def new_arrivals(limit: int = 8):
     if cached is not None:
         return cached
     result = [
-        clean_doc(item)
+        clean_product_doc(item)
         for item in db.products.find({"is_active": True}).sort(
             [("created_at", DESCENDING), ("_id", DESCENDING)]
         ).limit(bounded_limit)
@@ -3896,7 +3914,7 @@ def update_admin_home_content(payload: dict = Body(...), u=Depends(admin_user)):
 def product(pid:str):
     x = find_product_by_reference(pid, active_only=False)
     if not x: raise HTTPException(404,"Product not found")
-    return clean_doc(x)
+    return clean_product_doc(x)
 
 @app.put("/api/admin/products/bulk-offers")
 def bulk_update_product_offers(x: BulkOfferIn, u=Depends(admin_user)):
@@ -3955,13 +3973,19 @@ def bulk_update_product_offers(x: BulkOfferIn, u=Depends(admin_user)):
 
 @app.post("/api/admin/products")
 def create_product(x:ProductIn, u=Depends(admin_user)):
-    d=x.model_dump(); d["created_at"]=now(); d["updated_at"]=now()
+    d=x.model_dump()
+    d["images"] = normalize_product_images(d.get("images") or d.get("image"), BACKEND_URL)
+    d["image"] = d["images"][0] if d["images"] else None
+    d["created_at"]=now(); d["updated_at"]=now()
     r=db.products.insert_one(d); d["_id"]=r.inserted_id
     _public_catalog_cache_invalidate()
-    return clean_doc(d)
+    return clean_product_doc(d)
 @app.put("/api/admin/products/{pid}")
 def update_product(pid:str,x:ProductIn,u=Depends(admin_user)):
-    d=x.model_dump(); d["updated_at"]=now()
+    d=x.model_dump()
+    d["images"] = normalize_product_images(d.get("images") or d.get("image"), BACKEND_URL)
+    d["image"] = d["images"][0] if d["images"] else None
+    d["updated_at"]=now()
     r=db.products.update_one({"_id":__import__("bson").ObjectId(pid)},{"$set":d})
     if not r.matched_count: raise HTTPException(404,"Product not found")
     _public_catalog_cache_invalidate()
@@ -4022,7 +4046,7 @@ async def product_image(
         raise HTTPException(400, "Uploaded file is not a valid supported image")
 
     # Store product images permanently in Cloudinary.
-    # Render's local filesystem is not reliable as permanent storage.
+    # Hosting-platform local filesystems are not reliable as permanent storage.
     cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME","").strip()
     cloud_api_key = os.getenv("CLOUDINARY_API_KEY","").strip()
     cloud_api_secret = os.getenv("CLOUDINARY_API_SECRET","").strip()
@@ -4031,7 +4055,7 @@ async def product_image(
         raise HTTPException(
             503,
             "Permanent image storage is not configured. Add CLOUDINARY_CLOUD_NAME, "
-            "CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in Render."
+            "CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in the deployment environment."
         )
 
     try:
@@ -7233,7 +7257,7 @@ def email_logs(u=Depends(admin_user)):
     return [clean_doc(x) for x in db.email_logs.find({}).sort("created_at",DESCENDING).limit(500)]
 @app.get("/api/admin/products")
 def admin_products(u=Depends(admin_user)):
-    return [clean_doc(x) for x in db.products.find({}).sort("created_at",DESCENDING)]
+    return [clean_product_doc(x) for x in db.products.find({}).sort("created_at",DESCENDING)]
     # ---------- ADMIN DATABASE COLLECTIONS ----------
 # Collections containing authentication credentials, OTP challenges, or
 # server-side sessions are intentionally unavailable through the generic
