@@ -33,3 +33,29 @@ jobs:
         run: npm audit --omit=dev --audit-level=moderate
       - name: Build production frontend
         run: npm run build
+
+  refresh-react-router-lock:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'fix/complete-api-app-recovery-2026-12-29'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Refresh patched React Router lockfile
+        run: npm install react-router-dom@7.18.8 --save-exact
+      - name: Upload generated package files
+        uses: actions/upload-artifact@v4
+        with:
+          name: website-react-router-lockfile
+          path: |
+            frontend/package.json
+            frontend/package-lock.json
+          if-no-files-found: error
