@@ -7,6 +7,7 @@ on:
       - security/recursive-response-sanitization
       - fix/android-customer-notification-feed-2026-12
       - security/atomic-signup-otp
+      - fix/api-runtime-issues-2026-12-29
     paths:
       - "backend/**"
       - ".github/workflows/backend-security-tests.yml"
