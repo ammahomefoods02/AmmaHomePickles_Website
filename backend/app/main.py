@@ -6799,6 +6799,17 @@ def verify_payment(
                 "Order payment state changed; please refresh and check your order"
             )
 
+    if order.get("is_bulk_order") and order.get("bulk_enquiry_id"):
+        db.bulk_order_enquiries.update_one(
+            {"_id": order["bulk_enquiry_id"], "quote_paid_order_id": order["_id"]},
+            {"$set": {"status": "converted", "paid_at": payment_verified_at, "updated_at": payment_verified_at}}
+        )
+        db.orders.update_one(
+            {"_id": order["_id"], "payment_status": "paid"},
+            {"$set": {"bulk_order_status": "paid_awaiting_production", "production_status": "scheduled", "updated_at": payment_verified_at}}
+        )
+        order = db.orders.find_one({"_id": order["_id"]}) or order
+
     # Store and push the successful payment event once payment verification succeeds.
     try:
         send_order_status_android_push(order, "payment_success")
@@ -10348,8 +10359,23 @@ def checkout_bulk_quote(token: str, payload: BulkQuoteCheckoutIn, u=Depends(auth
         raise HTTPException(404, "Quotation link is invalid or expired.")
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     enquiry = db.bulk_order_enquiries.find_one({"quote_token_hash": token_hash, "status": "quoted"})
-    if not enquiry or enquiry.get("quote_paid_order_id"):
+    if not enquiry:
         raise HTTPException(404, "Quotation link is invalid or already used.")
+    existing_order_id = enquiry.get("quote_paid_order_id")
+    if existing_order_id:
+        existing_order = db.orders.find_one({"_id": existing_order_id, "user_id": u["_id"]})
+        if not existing_order:
+            raise HTTPException(409, "This quotation checkout is already being processed.")
+        if existing_order.get("payment_status") == "paid":
+            raise HTTPException(409, "This quotation has already been paid.")
+        if existing_order.get("payment_status") != "payment_pending":
+            raise HTTPException(409, "This quotation checkout cannot be resumed. Please contact Amma Home Foods.")
+        return {
+            "id": str(existing_order["_id"]), "order_number": existing_order["order_number"],
+            "key_id": os.getenv("RAZORPAY_KEY_ID", ""),
+            "amount": rupees_to_paise(existing_order["total"]), "currency": "INR",
+            "razorpay_order_id": existing_order["razorpay_order_id"],
+        }
     expiry = enquiry.get("quote_expires_at")
     if expiry:
         try:
@@ -10436,7 +10462,7 @@ def checkout_bulk_quote(token: str, payload: BulkQuoteCheckoutIn, u=Depends(auth
     inserted = db.orders.insert_one(order_doc)
     db.bulk_order_enquiries.update_one(
         {"_id": enquiry["_id"], "status": "quoted", "quote_token_hash": token_hash, "quote_paid_order_id": None},
-        {"$set": {"quote_paid_order_id": inserted.inserted_id, "status": "accepted", "updated_at": stamp}}
+        {"$set": {"quote_paid_order_id": inserted.inserted_id, "updated_at": stamp}}
     )
     return {
         "id": str(inserted.inserted_id), "order_number": number,
