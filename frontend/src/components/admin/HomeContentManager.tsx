@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Image as ImageIcon, Plus, RefreshCw, Save, Trash2, Upload, Eye } from "lucide-react";
 
 type HomeSlide = {
@@ -68,6 +68,7 @@ export default function HomeContentManager({ api }: Props) {
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState<string | null>(null);
   const [previews, setPreviews] = useState<Record<string, string>>({});
+  const previewUrls = useRef<Record<string, string>>({});
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = async () => {
@@ -84,9 +85,9 @@ export default function HomeContentManager({ api }: Props) {
   };
 
   useEffect(() => { void load(); }, []);
-  useEffect(() => () => { Object.values(previews).forEach((url) => URL.revokeObjectURL(url)); }, [previews]);
+  useEffect(() => () => { Object.values(previewUrls.current).forEach((url) => URL.revokeObjectURL(url)); }, []);
 
-  const update = <K extends keyof HomeContent>(key: K, value: HomeContent[K]) =>
+  const update = <K extends keyof HomeContent,>(key: K, value: HomeContent[K]) =>
     setContent((current) => ({ ...current, [key]: value }));
   const updateSlide = <K extends keyof HomeSlide>(id: string, key: K, value: HomeSlide[K]) =>
     setContent((current) => ({ ...current, slides: current.slides.map((slide) => slide.id === id ? { ...slide, [key]: value } : slide) }));
@@ -114,10 +115,9 @@ export default function HomeContentManager({ api }: Props) {
       return;
     }
     const localPreview = URL.createObjectURL(file);
-    setPreviews((current) => {
-      if (current[slide.id]) URL.revokeObjectURL(current[slide.id]);
-      return { ...current, [slide.id]: localPreview };
-    });
+    if (previewUrls.current[slide.id]) URL.revokeObjectURL(previewUrls.current[slide.id]);
+    previewUrls.current[slide.id] = localPreview;
+    setPreviews((current) => ({ ...current, [slide.id]: localPreview }));
     setUploading(slide.id);
     setNotice(null);
     try {
@@ -126,12 +126,9 @@ export default function HomeContentManager({ api }: Props) {
       const result = await api("/admin/home-content/image", { method: "POST", body });
       if (!result?.url || !String(result.url).startsWith("https://")) throw new Error("Image storage did not return a secure URL.");
       updateSlide(slide.id, "image_url", result.url);
-      setPreviews((current) => {
-        const next = { ...current };
-        if (next[slide.id]) URL.revokeObjectURL(next[slide.id]);
-        delete next[slide.id];
-        return next;
-      });
+      if (previewUrls.current[slide.id]) URL.revokeObjectURL(previewUrls.current[slide.id]);
+      delete previewUrls.current[slide.id];
+      setPreviews((current) => { const next = { ...current }; delete next[slide.id]; return next; });
       setNotice({ ok: true, text: "Banner image uploaded securely. Save Home Content to publish it." });
     } catch (error: any) {
       setNotice({ ok: false, text: error?.message || "Image upload failed." });
