@@ -36,6 +36,7 @@ class ProductImageNormalizationTests(unittest.TestCase):
 
     def test_rejects_non_url_values(self):
         self.assertIsNone(normalize_product_image_url("not-an-image"))
+        self.assertIsNone(normalize_product_image_url("http://untrusted.example/image.jpg"))
         self.assertEqual(normalize_product_images(None), [])
 
 
