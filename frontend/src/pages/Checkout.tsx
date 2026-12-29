@@ -52,6 +52,7 @@ export default function Checkout() {
   const cart: CartItem[] = JSON.parse(
     localStorage.getItem("cart") || "[]",
   );
+  const isBulkOrder = typeof sessionStorage !== "undefined" && sessionStorage.getItem("ahf:bulk-checkout") === "1";
 
   const pricingFor = (item: CartItem) => {
     const variant = item.product.variants?.find((v) => String(v.weight) === String(item.weight));
@@ -141,6 +142,8 @@ const applyCoupon = async () => {
       return;
     }
 
+    if (isBulkOrder && method !== "razorpay") { setError("Bulk orders require full online payment before production."); return; }
+
     if (!selected) {
       setError("Please select a delivery address.");
       nav("/delivery");
@@ -162,6 +165,7 @@ const applyCoupon = async () => {
           address_id: selected,
           payment_method: method,
           coupon_code: appliedCoupon?.code || null,
+          is_bulk_order: isBulkOrder,
         }),
       });
 
@@ -215,6 +219,7 @@ const applyCoupon = async () => {
     setLastOrder(order.order_number);
     localStorage.removeItem("cart");
     localStorage.removeItem("checkoutAddressId");
+    sessionStorage.removeItem("ahf:bulk-checkout");
 
     nav(`/success/${order.id}`);
   } catch (e: any) {
@@ -374,7 +379,7 @@ const applyCoupon = async () => {
                   <span className="radio-dot" />
                 </button>
 
-                <button
+                {!isBulkOrder && <button
                   className={`payment-option ${
                     method === "cod" ? "selected" : ""
                   }`}
@@ -388,7 +393,7 @@ const applyCoupon = async () => {
                     <span>Pay when your order arrives</span>
                   </div>
                   <span className="radio-dot" />
-                </button>
+                </button>}
               </div>
             </motion.div>
           </section>
