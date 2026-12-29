@@ -10,7 +10,7 @@ DEFAULT_HOME_CONTENT = {
         "id": "welcome-banner",
         "type": "banner",
         "enabled": True,
-        "image_url": "https://www.ammahomepickles.in/assets/hero-pickles-BoanxIPh.jpg",
+        "image_url": "https://www.ammahomepickles.in/logo.jpg",
         "badge": "Loved by home-food lovers",
         "title": "Homemade taste, beautifully packed.",
         "subtitle": "Authentic Telangana flavours prepared with care.",
