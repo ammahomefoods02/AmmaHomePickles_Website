@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Image as ImageIcon, Plus, RefreshCw, Save, Trash2, Upload, Eye } from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Image as ImageIcon, Plus, RefreshCw, Save, Trash2, Eye } from "lucide-react";
 
 type HomeSlide = {
   id: string;
@@ -43,20 +43,20 @@ const defaults: HomeContent = {
   }],
 };
 
-const field: React.CSSProperties = {
+const field: CSSProperties = {
   width: "100%", boxSizing: "border-box", padding: "11px 12px",
   border: "1px solid #dfe5de", borderRadius: 10, background: "#fff",
   color: "#26372d", fontSize: 13,
 };
-const label: React.CSSProperties = {
+const label: CSSProperties = {
   display: "grid", gap: 6, color: "#425248", fontSize: 12, fontWeight: 700,
 };
-const primary: React.CSSProperties = {
+const primary: CSSProperties = {
   display: "inline-flex", alignItems: "center", justifyContent: "center",
   gap: 8, border: 0, borderRadius: 10, padding: "11px 15px",
   background: "#245b3b", color: "#fff", fontWeight: 700, cursor: "pointer",
 };
-const secondary: React.CSSProperties = {
+const secondary: CSSProperties = {
   display: "inline-flex", alignItems: "center", justifyContent: "center",
   gap: 8, border: "1px solid #dfe5de", borderRadius: 10, padding: "10px 13px",
   background: "#fff", color: "#405047", fontWeight: 650, cursor: "pointer",
@@ -89,7 +89,7 @@ export default function HomeContentManager({ api }: Props) {
 
   const update = <K extends keyof HomeContent,>(key: K, value: HomeContent[K]) =>
     setContent((current) => ({ ...current, [key]: value }));
-  const updateSlide = <K extends keyof HomeSlide>(id: string, key: K, value: HomeSlide[K]) =>
+  const updateSlide = <K extends keyof HomeSlide,>(id: string, key: K, value: HomeSlide[K]) =>
     setContent((current) => ({ ...current, slides: current.slides.map((slide) => slide.id === id ? { ...slide, [key]: value } : slide) }));
 
   const addSlide = () => {
