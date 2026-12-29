@@ -6199,6 +6199,15 @@ def expire_abandoned_razorpay_orders():
 
         if result.modified_count != 1:
             continue
+        coupon_code = str((order.get("coupon") or {}).get("code") or "").strip().upper()
+        if coupon_code:
+            try:
+                db.coupons.update_one(
+                    {"code": coupon_code, "used_count": {"$gt": 0}},
+                    {"$inc": {"used_count": -1}, "$set": {"updated_at": payment_failed_at}},
+                )
+            except Exception as exc:
+                print("ABANDONED ORDER COUPON RELEASE ERROR:", type(exc).__name__)
         expired_count += 1
         latest = db.orders.find_one({"_id": order["_id"]})
         try:
