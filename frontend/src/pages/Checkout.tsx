@@ -273,7 +273,7 @@ const applyCoupon = async () => {
           <div>
             <span className="eyebrow">AMMA HOME FOODS</span>
             <h1>Secure Checkout</h1>
-            <p>Fresh homemade goodness, delivered to your door.</p>
+            <p>{isBulkOrder ? "Festival bulk order · 100% payment required before production." : "Fresh homemade goodness, delivered to your door."}</p>
           </div>
 
           <div className="secure-badge">
