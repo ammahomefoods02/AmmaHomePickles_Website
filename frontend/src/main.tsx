@@ -82,6 +82,7 @@ import PasswordSuccess from "./pages/PasswordSuccess";
 import SEO from "./components/SEO";
 import { CampaignExperience, CampaignStudio, GlobalFestiveEffects, PushOptIn } from "./components/CampaignSuite";
 import WhatsAppAutomationPanel from "./components/admin/WhatsAppAutomation";
+import HomeContentManager from "./components/admin/HomeContentManager";
 
 const configuredApi = String(import.meta.env.VITE_API_URL || "").trim();
 const unsafeProductionApi = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(configuredApi) || /\.onrender\.com(?:\/|$)/i.test(configuredApi);
@@ -5654,6 +5655,7 @@ function Admin() {
   items: [
     ["products", "Products", Boxes],
     ["delivery", "Delivery Settings", Truck],
+    ["home-content", "Home Page Manager", ImageIcon],
   ],
 },
   {
@@ -6764,6 +6766,7 @@ function Admin() {
           {tab === "campaigns" && (
             <CampaignStudio />
           )}
+          {tab === "home-content" && <HomeContentManager api={api} />}
 
           {tab === "delivery" && (
   <section className="accountcard">
