@@ -8529,23 +8529,13 @@ def shiprocket_refresh(
     try:
         oid_obj = __import__("bson").ObjectId(oid)
     except Exception:
-        raise HTTPException(
-            400,
-            "Invalid order ID"
-        )
+        raise HTTPException(400, "Invalid order ID")
 
-    o = db.orders.find_one(
-        {"_id": oid_obj}
-    )
-
+    o = db.orders.find_one({"_id": oid_obj})
     if not o:
-        raise HTTPException(
-            404,
-            "Order not found"
-        )
+        raise HTTPException(404, "Order not found")
 
-    awb = o.get("awb")
-
+    awb = str(o.get("awb") or o.get("awb_code") or "").strip()
     if not awb:
         return {
             "ok": True,
@@ -8555,36 +8545,149 @@ def shiprocket_refresh(
 
     try:
         tok = shiprocket_token()
-
         rr = requests.get(
             f"https://apiv2.shiprocket.in/v1/external/courier/track/awb/{awb}",
-            headers={
-                "Authorization": f"Bearer {tok}"
-            },
+            headers={"Authorization": f"Bearer {tok}"},
             timeout=20,
         )
-
         rr.raise_for_status()
-
         data = rr.json()
 
-        db.orders.update_one(
-            {"_id": o["_id"]},
-            {
-                "$set": {
-                    "shiprocket_tracking": data,
-                    "updated_at": now(),
+        tracking_data = data.get("tracking_data") if isinstance(data, dict) else {}
+        if not isinstance(tracking_data, dict):
+            tracking_data = {}
+        shipment_tracks = tracking_data.get("shipment_track") or data.get("shipment_track") or []
+        current_track = shipment_tracks[0] if isinstance(shipment_tracks, list) and shipment_tracks and isinstance(shipment_tracks[0], dict) else {}
+        raw_status = (
+            current_track.get("current_status")
+            or current_track.get("shipment_status")
+            or current_track.get("status")
+            or tracking_data.get("track_status")
+            or data.get("current_status")
+            or ""
+        )
+        raw_status_text = str(raw_status).strip()
+        status_key = raw_status_text.lower().replace("-", "_").replace(" ", "_")
+        status_map = {
+            "pickup_generated": "ready_to_ship",
+            "pickup_scheduled": "ready_to_ship",
+            "pickup_queued": "ready_to_ship",
+            "ready_to_ship": "ready_to_ship",
+            "picked_up": "shipped",
+            "pickup_done": "shipped",
+            "shipped": "shipped",
+            "in_transit": "in_transit",
+            "reached_destination": "in_transit",
+            "out_for_delivery": "out_for_delivery",
+            "delivered": "delivered",
+            "cancelled": "cancelled",
+            "canceled": "cancelled",
+            "rto_delivered": "returned",
+            "return_to_origin_delivered": "returned",
+        }
+        mapped_status = status_map.get(status_key, status_key)
+
+        raw_activities = (
+            tracking_data.get("shipment_track_activities")
+            or tracking_data.get("activities")
+            or data.get("shipment_track_activities")
+            or []
+        )
+        if not isinstance(raw_activities, list):
+            raw_activities = []
+
+        normalized_activities = []
+        for activity in raw_activities[:50]:
+            if not isinstance(activity, dict):
+                continue
+            activity_status = str(activity.get("status") or activity.get("activity") or "").strip()
+            activity_date = activity.get("date") or activity.get("activity_date") or activity.get("created_at")
+            location = str(activity.get("location") or activity.get("location_name") or "").strip()
+            normalized_activities.append({
+                "activity": activity_status or "Shipment update",
+                "status": activity_status,
+                "location": location[:200],
+                "date": str(activity_date or ""),
+            })
+
+        existing_history = o.get("tracking_history") if isinstance(o.get("tracking_history"), list) else []
+        history = list(existing_history)
+        known = {
+            (str(item.get("status") or item.get("activity") or ""), str(item.get("date") or item.get("at") or ""), str(item.get("location") or ""))
+            for item in history if isinstance(item, dict)
+        }
+        for activity in normalized_activities:
+            key = (activity["status"], activity["date"], activity["location"])
+            if key not in known:
+                history.append(activity)
+                known.add(key)
+        history = history[-100:]
+
+        current_location = (
+            current_track.get("current_location")
+            or current_track.get("location")
+            or tracking_data.get("current_location")
+            or ""
+        )
+        estimated_delivery = (
+            current_track.get("etd")
+            or current_track.get("estimated_delivery")
+            or tracking_data.get("etd")
+            or ""
+        )
+        courier_name = (
+            current_track.get("courier_name")
+            or current_track.get("courier")
+            or o.get("courier")
+            or o.get("courier_name")
+        )
+        latest_activity_date = normalized_activities[0].get("date") if normalized_activities else None
+        stamp = now()
+        set_values = {
+            "shiprocket_tracking": data,
+            "tracking_history": history,
+            "last_tracking_update": latest_activity_date or stamp,
+            "updated_at": stamp,
+        }
+        if raw_status_text:
+            set_values["shiprocket_raw_status"] = raw_status_text[:120]
+            set_values["shiprocket_status"] = mapped_status
+            if mapped_status in STATUS:
+                set_values["status"] = mapped_status
+        if current_location:
+            set_values["current_location"] = str(current_location)[:200]
+        if estimated_delivery:
+            set_values["estimated_delivery"] = str(estimated_delivery)[:100]
+        if courier_name:
+            set_values["courier"] = str(courier_name)[:120]
+        set_values["awb"] = awb
+        set_values["awb_code"] = awb
+
+        update_doc = {"$set": set_values}
+        if mapped_status in STATUS and mapped_status != str(o.get("status") or ""):
+            update_doc["$push"] = {
+                "status_history": {
+                    "status": mapped_status,
+                    "at": stamp,
+                    "source": "shiprocket_tracking_refresh",
                 }
             }
-        )
+        db.orders.update_one({"_id": o["_id"]}, update_doc)
+        latest = db.orders.find_one({"_id": o["_id"]})
+        return {
+            "ok": True,
+            "shiprocket_tracking": data,
+            "order": clean_doc(latest),
+        }
 
-        return data
-
-    except Exception as e:
-        raise HTTPException(
-            502,
-            f"Shiprocket tracking error: {e}"
-        )
+    except requests.HTTPError as exc:
+        code = getattr(exc.response, "status_code", None)
+        raise HTTPException(502, f"Shiprocket tracking request failed{f' (HTTP {code})' if code else ''}")
+    except requests.RequestException:
+        raise HTTPException(502, "Could not connect to Shiprocket tracking service")
+    except Exception as exc:
+        print("[SHIPROCKET] tracking refresh failed:", type(exc).__name__)
+        raise HTTPException(502, "Shiprocket tracking refresh failed")
 
 
 @app.post("/api/admin/orders/{oid}/shiprocket/cancel")
