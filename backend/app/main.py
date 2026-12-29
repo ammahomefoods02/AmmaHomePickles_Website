@@ -694,6 +694,7 @@ class OrderIn(BaseModel):
     notes: str = ""
     coupon_code: Optional[str] = None
     is_bulk_order: bool = False
+    bulk_campaign_id: Optional[str] = None
 
 
 class PricingQuoteItem(BaseModel):
@@ -6364,13 +6365,30 @@ def create_order(x:OrderIn,u=Depends(auth)):
         raise HTTPException(400, "Unsupported payment method")
     if x.is_bulk_order and payment_method != "razorpay":
         raise HTTPException(400, "Bulk orders require full online payment before production.")
+    bulk_campaign = None
+    bulk_minimum = 10
+    if x.is_bulk_order and x.bulk_campaign_id:
+        try:
+            bulk_campaign_oid = __import__("bson").ObjectId(x.bulk_campaign_id)
+        except Exception:
+            raise HTTPException(400, "Invalid festival bulk campaign.")
+        bulk_campaign = db.bulk_order_campaigns.find_one({"_id": bulk_campaign_oid, "is_active": True})
+        if not bulk_campaign:
+            raise HTTPException(409, "This festival bulk campaign is no longer active.")
+        bulk_minimum = max(1, int(bulk_campaign.get("minimum_packs", 10) or 10))
+        start_at = parse_offer_datetime(bulk_campaign.get("start_at"))
+        end_at = parse_offer_datetime(bulk_campaign.get("end_at"))
+        if (start_at and start_at > now()) or (end_at and end_at < now()):
+            raise HTTPException(409, "This festival bulk campaign is outside its ordering period.")
+        if bulk_campaign.get("allow_direct_order") is False:
+            raise HTTPException(400, "Direct bulk ordering is disabled for this campaign.")
     expire_abandoned_razorpay_orders()
 
     if not x.items: raise HTTPException(400,"Cart is empty")
     items=[]; subtotal=0.0; regular_subtotal=0.0; product_discount=0.0
     for it in x.items:
-        if x.is_bulk_order and it.quantity < 10:
-            raise HTTPException(400, "Each bulk product must meet the minimum of 10 packs.")
+        if x.is_bulk_order and it.quantity < bulk_minimum:
+            raise HTTPException(400, f"Each bulk product must meet the minimum of {bulk_minimum} packs.")
         try: p=find_product_by_reference(it.product_id, active_only=True)
         except: p=None
         if not p: raise HTTPException(400,"Product unavailable")
@@ -6543,6 +6561,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
 ),
 "notes": x.notes,
         "is_bulk_order": bool(x.is_bulk_order),
+        "bulk_campaign_id": bulk_campaign.get("_id") if bulk_campaign else None,
+        "bulk_campaign_name": bulk_campaign.get("name") if bulk_campaign else ("Festival Bulk Order" if x.is_bulk_order else None),
         "bulk_order_status": "awaiting_payment" if x.is_bulk_order else None,
         "production_status": "blocked_pending_payment" if x.is_bulk_order else None,
 "created_at": now(),
@@ -10328,8 +10348,27 @@ def bulk_order_catalogue():
 def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
     if not normalize_indian_mobile(payload.phone):
         raise HTTPException(400, "Enter a valid Indian mobile number.")
+    bulk_campaign = None
+    bulk_minimum = 10
+    if payload.campaign_id:
+        try:
+            campaign_oid = __import__("bson").ObjectId(payload.campaign_id)
+        except Exception:
+            raise HTTPException(400, "Invalid festival bulk campaign.")
+        bulk_campaign = db.bulk_order_campaigns.find_one({"_id": campaign_oid, "is_active": True})
+        if not bulk_campaign:
+            raise HTTPException(409, "This festival bulk campaign is no longer active.")
+        bulk_minimum = max(1, int(bulk_campaign.get("minimum_packs", 10) or 10))
+        start_at = parse_offer_datetime(bulk_campaign.get("start_at"))
+        end_at = parse_offer_datetime(bulk_campaign.get("end_at"))
+        if (start_at and start_at > now()) or (end_at and end_at < now()):
+            raise HTTPException(409, "This festival bulk campaign is outside its enquiry period.")
+        if bulk_campaign.get("allow_enquiry") is False:
+            raise HTTPException(400, "Quotation enquiries are disabled for this campaign.")
     snapshots = []
     for row in payload.products:
+        if row.quantity < bulk_minimum:
+            raise HTTPException(400, f"Each bulk product must meet the minimum of {bulk_minimum} packs.")
         product = find_product_by_reference(row.product_id, active_only=True)
         if not product:
             raise HTTPException(400, "One or more selected products are unavailable.")
@@ -10346,7 +10385,7 @@ def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
     now_at = now()
     doc = {
         "enquiry_number": "AHF-BULK-" + now_at.strftime("%Y%m%d") + "-" + secrets.token_hex(3).upper(),
-        "campaign": payload.occasion.strip(), "campaign_id": payload.campaign_id, "name": payload.name.strip(),
+        "campaign": bulk_campaign.get("name") if bulk_campaign else payload.occasion.strip(), "campaign_id": bulk_campaign.get("_id") if bulk_campaign else None, "name": payload.name.strip(),
         "phone": payload.phone.strip(), "email": str(payload.email).strip().lower() if payload.email else "",
         "city": payload.city.strip(), "pincode": payload.pincode.strip(),
         "required_date": payload.required_date, "occasion": payload.occasion.strip(),
