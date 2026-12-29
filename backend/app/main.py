@@ -3642,7 +3642,10 @@ def verify_password_otp(
             detail="Enter a valid 6-digit OTP"
         )
 
-    record = db.password_otps.find_one({"email": email, "used": False})
+    record = db.password_otps.find_one(
+        {"email": email, "used": False},
+        sort=[("created_at", DESCENDING), ("_id", DESCENDING)],
+    )
     if not record:
         raise HTTPException(status_code=400, detail="Invalid or expired OTP")
     if int(record.get("verification_attempts", 0)) >= 5:
@@ -3700,12 +3703,16 @@ def reset_password(x: ResetPasswordIn):
     if len(new_password) < 8 or len(new_password) > 72:
         raise HTTPException(400, "Password must be between 8 and 72 characters")
 
-    record = db.password_otps.find_one({
-        "email": email,
-        "used": False,
-        "expires_at": {"$gt": current_time},
-    })
+    record = db.password_otps.find_one(
+        {"email": email, "used": False},
+        sort=[("created_at", DESCENDING), ("_id", DESCENDING)],
+    )
     if not record:
+        raise HTTPException(400, "Invalid or expired OTP")
+
+    expires_at = as_utc_datetime(record.get("expires_at"))
+    if expires_at is None or expires_at < current_time:
+        db.password_otps.delete_one({"_id": record["_id"]})
         raise HTTPException(400, "Invalid or expired OTP")
 
     attempt = increment_otp_attempt(
