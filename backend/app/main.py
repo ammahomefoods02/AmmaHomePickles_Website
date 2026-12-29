@@ -6392,6 +6392,13 @@ def create_order(x:OrderIn,u=Depends(auth)):
         try: p=find_product_by_reference(it.product_id, active_only=True)
         except: p=None
         if not p: raise HTTPException(400,"Product unavailable")
+        if bulk_campaign:
+            allowed_categories = bulk_campaign.get("categories") or []
+            allowed_products = [str(value) for value in (bulk_campaign.get("product_ids") or [])]
+            if allowed_categories and p.get("category") not in allowed_categories:
+                raise HTTPException(400, "This product is not included in the selected festival catalogue.")
+            if allowed_products and str(p.get("_id")) not in allowed_products:
+                raise HTTPException(400, "This product is not included in the selected festival catalogue.")
         variant=next((v for v in product_catalog_variants(p) if str(v.get("weight"))==str(it.weight)),None)
         if not variant: raise HTTPException(400,f"Variant unavailable: {p['name']} {it.weight}")
         pricing=variant_price_snapshot(p,variant)
@@ -10372,6 +10379,13 @@ def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
         product = find_product_by_reference(row.product_id, active_only=True)
         if not product:
             raise HTTPException(400, "One or more selected products are unavailable.")
+        if bulk_campaign:
+            allowed_categories = bulk_campaign.get("categories") or []
+            allowed_products = [str(value) for value in (bulk_campaign.get("product_ids") or [])]
+            if allowed_categories and product.get("category") not in allowed_categories:
+                raise HTTPException(400, "This product is not included in the selected festival catalogue.")
+            if allowed_products and str(product.get("_id")) not in allowed_products:
+                raise HTTPException(400, "This product is not included in the selected festival catalogue.")
         variant = next((v for v in product_catalog_variants(product) if str(v.get("weight")) == row.weight), None)
         if not variant:
             raise HTTPException(400, f"Selected pack size is unavailable for {product.get('name', 'product')}.")
