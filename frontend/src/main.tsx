@@ -82,6 +82,7 @@ import PasswordSuccess from "./pages/PasswordSuccess";
 import SEO from "./components/SEO";
 import { CampaignExperience, CampaignStudio, GlobalFestiveEffects, PushOptIn } from "./components/CampaignSuite";
 import WhatsAppAutomationPanel from "./components/admin/WhatsAppAutomation";
+import HomeContentManager from "./components/admin/HomeContentManager";
 
 const configuredApi = String(import.meta.env.VITE_API_URL || "").trim();
 const unsafeProductionApi = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(configuredApi) || /\.onrender\.com(?:\/|$)/i.test(configuredApi);
@@ -1041,9 +1042,22 @@ function Home() {
     [slide, setSlide] = useState(0),
     [gallery, setGallery] = useState<Product[]>([]),
     [q, setQ] = useState("");
+  const [homeContent, setHomeContent] = useState<any>(null);
+  const [homeSlideIndex, setHomeSlideIndex] = useState(0);
+  const [newArrivals, setNewArrivals] = useState<Product[]>([]);
+  const visibleHomeSlides = (homeContent?.slides || []).filter((item: any) =>
+    item?.enabled === true && (item.type !== "offer" || homeContent?.offers_enabled === true)
+  );
+  const activeHomeSlide = visibleHomeSlides[Math.min(homeSlideIndex, Math.max(visibleHomeSlides.length - 1, 0))];
   useEffect(() => {
-    api("/products/home-showcase").then(setFeatured);
-    api("/products/gallery").then(setGallery);
+    api("/products/home-showcase").then(setFeatured).catch(() => setFeatured([]));
+    api("/products/gallery").then(setGallery).catch(() => setGallery([]));
+    api("/home-content").then((data: any) => {
+      setHomeContent(data);
+      if (data?.new_arrivals_enabled) {
+        api("/products/new-arrivals?limit=8").then((items: any) => setNewArrivals(Array.isArray(items) ? items : [])).catch(() => setNewArrivals([]));
+      }
+    }).catch((error: any) => console.error("Unable to load Home page content:", error));
   }, []);
   useEffect(() => {
     if (featured.length) {
@@ -1054,6 +1068,11 @@ function Home() {
       return () => clearInterval(t);
     }
   }, [featured.length]);
+  useEffect(() => {
+    if (visibleHomeSlides.length < 2) { setHomeSlideIndex(0); return; }
+    const timer = setInterval(() => setHomeSlideIndex((current) => (current + 1) % visibleHomeSlides.length), 5000);
+    return () => clearInterval(timer);
+  }, [visibleHomeSlides.length]);
   useEffect(() => {
     const id = sessionStorage.getItem("scroll");
     if (id) {
@@ -1131,6 +1150,32 @@ function Home() {
             </div>
           </div>
         </section>
+        {homeContent?.enabled && homeContent?.carousel_enabled && activeHomeSlide && (
+          <section aria-label="Homepage promotions" style={{ maxWidth: 1180, margin: "28px auto", padding: "0 22px" }}>
+            <div style={{ position: "relative", minHeight: 270, overflow: "hidden", borderRadius: 24, background: "#263d2f", color: "#fff", boxShadow: "0 18px 50px rgba(25,45,32,.16)" }}>
+              <img key={activeHomeSlide.id} src={activeHomeSlide.image_url || "/logo.jpg"} alt={activeHomeSlide.title || "Amma Home Foods promotion"} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />
+              <div style={{ position: "absolute", inset: 0, background: "linear-gradient(90deg,rgba(0,0,0,.82),rgba(0,0,0,.38) 65%,rgba(0,0,0,.08))" }} />
+              <div style={{ position: "relative", zIndex: 1, maxWidth: 620, padding: "34px clamp(20px,5vw,52px)" }}>
+                {activeHomeSlide.badge && <span style={{ display: "inline-block", borderRadius: 30, padding: "7px 12px", background: "rgba(0,0,0,.32)", color: "#f2d57d", fontSize: 12, fontWeight: 700 }}>{activeHomeSlide.badge}</span>}
+                <h2 style={{ margin: "16px 0 10px", fontSize: "clamp(26px,4vw,42px)", lineHeight: 1.08, color: "#fff" }}>{activeHomeSlide.title}</h2>
+                {activeHomeSlide.subtitle && <p style={{ maxWidth: 520, color: "rgba(255,255,255,.82)", lineHeight: 1.6 }}>{activeHomeSlide.subtitle}</p>}
+                {activeHomeSlide.cta_text && <Link to={activeHomeSlide.target_path || "/pickles"} className="btn primary" style={{ display: "inline-flex", marginTop: 12 }}>{activeHomeSlide.cta_text} <ChevronRight /></Link>}
+              </div>
+              {visibleHomeSlides.length > 1 && <div style={{ position: "absolute", right: 18, bottom: 16, display: "flex", gap: 7, zIndex: 2 }}>{visibleHomeSlides.map((item: any, index: number) => <button key={item.id} type="button" aria-label={`Show promotion ${index + 1}`} onClick={() => setHomeSlideIndex(index)} style={{ width: index === homeSlideIndex ? 24 : 8, height: 8, border: 0, borderRadius: 20, background: index === homeSlideIndex ? "#f2d57d" : "rgba(255,255,255,.65)", cursor: "pointer" }} />)}</div>}
+            </div>
+          </section>
+        )}
+        {homeContent?.enabled && homeContent?.new_arrivals_enabled && newArrivals.length > 0 && (
+          <section className="section" aria-labelledby="new-arrivals-title">
+            <div className="sectionHead"><span>FRESH FROM OUR KITCHEN</span><h2 id="new-arrivals-title">{homeContent.new_arrivals_title || "Just Arrived"}</h2><p>Discover the latest additions to our homemade collection.</p></div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 16 }}>
+              {newArrivals.slice(0, 8).map((item) => <Link key={item._id} to={`/product/${item._id}`} style={{ display: "block", overflow: "hidden", border: "1px solid #e5e9e3", borderRadius: 16, background: "#fff", color: "#26372d", textDecoration: "none" }}>
+                <img src={item.images?.[0] || "/logo.jpg"} alt={item.name} onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/logo.jpg"; }} style={{ width: "100%", height: 170, objectFit: "cover", background: "#f1f3ee" }}/>
+                <div style={{ padding: 13 }}><strong>{item.name}</strong><p style={{ margin: "6px 0 0", color: "#617067", fontSize: 13 }}>{item.variants?.[0] ? `${formatINR(variantPricing(item, item.variants[0]).price)} / ${item.variants[0].weight}` : item.category}</p></div>
+              </Link>)}
+            </div>
+          </section>
+        )}
         <section className="trust">
           <div>
             <ShieldCheck />
@@ -5654,6 +5699,7 @@ function Admin() {
   items: [
     ["products", "Products", Boxes],
     ["delivery", "Delivery Settings", Truck],
+    ["home-content", "Home Page Manager", ImageIcon],
   ],
 },
   {
@@ -6764,6 +6810,7 @@ function Admin() {
           {tab === "campaigns" && (
             <CampaignStudio />
           )}
+          {tab === "home-content" && <HomeContentManager api={api} />}
 
           {tab === "delivery" && (
   <section className="accountcard">
