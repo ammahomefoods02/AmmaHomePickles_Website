@@ -6298,7 +6298,7 @@ def pricing_quote(x: PricingQuoteIn):
 
 @app.post("/api/orders")
 def create_order(x:OrderIn,u=Depends(auth)):
-    payment_method = str(payment_method or "cod").strip().lower()
+    payment_method = str(x.payment_method or "cod").strip().lower()
     if payment_method not in {"cod", "razorpay"}:
         raise HTTPException(400, "Unsupported payment method")
     expire_abandoned_razorpay_orders()
@@ -6527,6 +6527,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
                     "$or": [
                         {"used_count": {"$lt": coupon_max_uses}},
                         {"used_count": {"$exists": False}},
+                        {"used_count": None},
                     ],
                 },
                 {
