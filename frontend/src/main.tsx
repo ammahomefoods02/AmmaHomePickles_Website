@@ -1169,13 +1169,13 @@ function Home() {
               <div className="app-download-actions">
                 <a
                   className="app-download-button"
-                  href="https://github.com/ammahomefoods02/AMMA-HOME-FOODS-APP/releases/download/1.9/Amma-Home-Foods-v1.9.apk"
-                  aria-label="Download Amma Home Foods Android app version 1.9"
+                  href="https://github.com/ammahomefoods02/AMMA-HOME-FOODS-APP/releases/download/1.10/Amma-Home-Foods-v1.10.apk"
+                  aria-label="Download Amma Home Foods Android app version 1.10"
                 >
                   <span className="app-download-button-icon" aria-hidden="true">↓</span>
                   <span><small>OFFICIAL ANDROID APP</small><strong>Download the App</strong></span>
                 </a>
-                <span className="app-download-version">Version 1.9 <i /> Android</span>
+                <span className="app-download-version">Version 1.10 <i /> Android</span>
               </div>
               <div className="app-download-points">
                 <span>✓ Easy ordering</span>
@@ -1195,7 +1195,7 @@ function Home() {
               </div>
               <strong>Scan to download</strong>
               <span>Open your phone camera and scan the code.</span>
-              <small>Official app · Android · v1.9</small>
+              <small>Official app · Android · v1.10</small>
             </div>
           </div>
         </section>
