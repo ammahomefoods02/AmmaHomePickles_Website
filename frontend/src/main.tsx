@@ -7076,6 +7076,7 @@ function OrderDrawer({
   const [full, setFull] = useState<any>(o),
     [busy, setBusy] = useState(false),
     [msg, setMsg] = useState("");
+  const [courierId, setCourierId] = useState("");
   useEffect(() => {
     api(`/admin/orders/${o._id}`).then(setFull);
   }, [o._id]);
@@ -7105,15 +7106,63 @@ function OrderDrawer({
   };
   const ship = async () => {
     setBusy(true);
+    setMsg("");
     try {
-      const r = await api(`/admin/orders/${full._id}/shiprocket`, {
-        method: "POST",
-      });
-      setFull({ ...full, ...r, shiprocket: r });
-      setMsg("Shiprocket shipment created / refreshed");
+      const r = await api(`/admin/orders/${full._id}/shiprocket`, { method: "POST" });
+      const latest = r?.order || r;
+      setFull((current: any) => ({ ...current, ...latest, shiprocket: r }));
+      setMsg("Shiprocket order created. Assign a courier to generate the AWB.");
       await reload();
     } catch (e: any) {
-      setMsg(e.message);
+      setMsg(e.message || "Could not create the Shiprocket shipment.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const assignCourier = async () => {
+    setBusy(true);
+    setMsg("");
+    try {
+      const courier = courierId.trim();
+      const r = await api(`/admin/orders/${full._id}/shiprocket/assign`, {
+        method: "POST",
+        body: JSON.stringify(courier ? { courier_id: Number(courier) } : {}),
+      });
+      const latest = r?.order || {};
+      setFull((current: any) => ({ ...current, ...latest, awb: r?.awb || latest.awb, courier: r?.courier || latest.courier, tracking_url: r?.tracking_url || latest.tracking_url }));
+      setMsg(r?.awb ? "Courier assigned and AWB generated." : "Shiprocket accepted the courier assignment. Check the shipment response.");
+      await reload();
+    } catch (e: any) {
+      setMsg(e.message || "Courier assignment failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const refreshTracking = async () => {
+    setBusy(true);
+    setMsg("");
+    try {
+      const r = await api(`/admin/orders/${full._id}/shiprocket/refresh`, { method: "POST" });
+      if (r?.order) setFull((current: any) => ({ ...current, ...r.order }));
+      setMsg(r?.message || "Tracking information refreshed from Shiprocket.");
+      await reload();
+    } catch (e: any) {
+      setMsg(e.message || "Tracking refresh failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const cancelShipment = async () => {
+    if (!window.confirm("Cancel this Shiprocket shipment? This cannot be undone here.")) return;
+    setBusy(true);
+    setMsg("");
+    try {
+      await api(`/admin/orders/${full._id}/shiprocket/cancel`, { method: "POST" });
+      setFull((current: any) => ({ ...current, status: "cancelled", shiprocket_status: "cancelled" }));
+      setMsg("Shiprocket shipment cancellation requested.");
+      await reload();
+    } catch (e: any) {
+      setMsg(e.message || "Shipment cancellation failed.");
     } finally {
       setBusy(false);
     }
@@ -7232,39 +7281,78 @@ function OrderDrawer({
           )}
         </section>
         <section>
-          <h3>Shiprocket</h3>
+          <h3>Shiprocket Fulfilment</h3>
           <p>
-  Shipment ID: {full.shipment_id || "_"}
-  <br />
-
-  AWB: {full.awb || "_"}
-  <br />
-  Courier: {full.courier || "_"}
-  <br />
-
-  Status: {full.shiprocket_status || "_"}
-  <br />
-
-  Created:{" "}
-  {full.shiprocket_created_at
-    ? formatIST(full.shiprocket_created_at)
-    : "_"}
-</p>
-          <div className="draweractions">
-            <button className="btn secondary" disabled={busy} onClick={ship}>
-              {full.shipment_id ? "Refresh / Retry" : "Create Shipment"}
+            Shiprocket Order ID: {full.shiprocket_order_id || "_"}
+            <br />
+            Shipment ID: {full.shipment_id || "_"}
+            <br />
+            AWB: {full.awb || full.awb_code || "_"}
+            <br />
+            Courier: {full.courier || full.courier_name || "_"}
+            <br />
+            Shipment status: {full.shiprocket_status || "_"}
+            <br />
+            Current location: {full.current_location || "_"}
+            <br />
+            Expected delivery: {full.estimated_delivery || "_"}
+            <br />
+            Last tracking update: {full.last_tracking_update ? formatIST(full.last_tracking_update) : "_"}
+            <br />
+            Shipment created: {full.shiprocket_created_at ? formatIST(full.shiprocket_created_at) : "_"}
+          </p>
+          {!full.shipment_id && (
+            <button className="btn secondary wide" disabled={busy} onClick={ship}>
+              Create Shiprocket Shipment
             </button>
-            {full.tracking_url && (
-              <a
-                className="btn secondary"
-                href={full.tracking_url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Track Shipment
-              </a>
-            )}
-          </div>
+          )}
+          {full.shipment_id && (
+            <>
+              <div className="draweractions" style={{ marginTop: 10 }}>
+                <input
+                  aria-label="Optional Shiprocket courier ID"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  placeholder="Courier ID (optional)"
+                  value={courierId}
+                  onChange={(event) => setCourierId(event.target.value.replace(/[^0-9]/g, ""))}
+                  disabled={busy}
+                />
+                <button className="btn secondary" disabled={busy || Boolean(full.awb || full.awb_code)} onClick={assignCourier}>
+                  {full.awb || full.awb_code ? "AWB Assigned" : "Assign Courier / Generate AWB"}
+                </button>
+                <button className="btn secondary" disabled={busy || !(full.awb || full.awb_code)} onClick={refreshTracking}>
+                  <RefreshCw size={15} /> Refresh Tracking
+                </button>
+                {full.tracking_url && (
+                  <a className="btn secondary" href={full.tracking_url} target="_blank" rel="noreferrer">
+                    Track Shipment
+                  </a>
+                )}
+                {full.status !== "delivered" && full.status !== "cancelled" && full.shiprocket_status !== "cancelled" && (
+                  <button className="btn secondary" disabled={busy} onClick={cancelShipment}>
+                    Cancel Shipment
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+          {(full.tracking_history || []).length > 0 && (
+            <div className="tracking-history">
+              <h4>Courier tracking events</h4>
+              {(full.tracking_history || []).slice(0, 12).map((event: any, index: number) => (
+                <p key={index}>
+                  <b>{event.activity || event.status || "Shipment update"}</b>
+                  {event.location ? ` · ${event.location}` : ""}
+                  <br />
+                  <small>{event.date || event.at ? formatIST(event.date || event.at) : "Time unavailable"}</small>
+                </p>
+              ))}
+            </div>
+          )}
+          {full.tracking_url && (
+            <p><a href={full.tracking_url} target="_blank" rel="noreferrer">Open carrier tracking page</a></p>
+          )}
         </section>
         <section>
           <h3>Order Timeline</h3>
