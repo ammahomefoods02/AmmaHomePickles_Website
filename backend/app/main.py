@@ -694,6 +694,7 @@ class OrderIn(BaseModel):
     notes: str = ""
     coupon_code: Optional[str] = None
     is_bulk_order: bool = False
+    bulk_campaign_id: Optional[str] = None
 
 
 class PricingQuoteItem(BaseModel):
@@ -6364,16 +6365,40 @@ def create_order(x:OrderIn,u=Depends(auth)):
         raise HTTPException(400, "Unsupported payment method")
     if x.is_bulk_order and payment_method != "razorpay":
         raise HTTPException(400, "Bulk orders require full online payment before production.")
+    bulk_campaign = None
+    bulk_minimum = 10
+    if x.is_bulk_order and x.bulk_campaign_id:
+        try:
+            bulk_campaign_oid = __import__("bson").ObjectId(x.bulk_campaign_id)
+        except Exception:
+            raise HTTPException(400, "Invalid festival bulk campaign.")
+        bulk_campaign = db.bulk_order_campaigns.find_one({"_id": bulk_campaign_oid, "is_active": True})
+        if not bulk_campaign:
+            raise HTTPException(409, "This festival bulk campaign is no longer active.")
+        bulk_minimum = max(1, int(bulk_campaign.get("minimum_packs", 10) or 10))
+        start_at = parse_offer_datetime(bulk_campaign.get("start_at"))
+        end_at = parse_offer_datetime(bulk_campaign.get("end_at"))
+        if (start_at and start_at > now()) or (end_at and end_at < now()):
+            raise HTTPException(409, "This festival bulk campaign is outside its ordering period.")
+        if bulk_campaign.get("allow_direct_order") is False:
+            raise HTTPException(400, "Direct bulk ordering is disabled for this campaign.")
     expire_abandoned_razorpay_orders()
 
     if not x.items: raise HTTPException(400,"Cart is empty")
     items=[]; subtotal=0.0; regular_subtotal=0.0; product_discount=0.0
     for it in x.items:
-        if x.is_bulk_order and it.quantity < 10:
-            raise HTTPException(400, "Each bulk product must meet the minimum of 10 packs.")
+        if x.is_bulk_order and it.quantity < bulk_minimum:
+            raise HTTPException(400, f"Each bulk product must meet the minimum of {bulk_minimum} packs.")
         try: p=find_product_by_reference(it.product_id, active_only=True)
         except: p=None
         if not p: raise HTTPException(400,"Product unavailable")
+        if bulk_campaign:
+            allowed_categories = bulk_campaign.get("categories") or []
+            allowed_products = [str(value) for value in (bulk_campaign.get("product_ids") or [])]
+            if allowed_categories and p.get("category") not in allowed_categories:
+                raise HTTPException(400, "This product is not included in the selected festival catalogue.")
+            if allowed_products and str(p.get("_id")) not in allowed_products:
+                raise HTTPException(400, "This product is not included in the selected festival catalogue.")
         variant=next((v for v in product_catalog_variants(p) if str(v.get("weight"))==str(it.weight)),None)
         if not variant: raise HTTPException(400,f"Variant unavailable: {p['name']} {it.weight}")
         pricing=variant_price_snapshot(p,variant)
@@ -6543,6 +6568,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
 ),
 "notes": x.notes,
         "is_bulk_order": bool(x.is_bulk_order),
+        "bulk_campaign_id": bulk_campaign.get("_id") if bulk_campaign else None,
+        "bulk_campaign_name": bulk_campaign.get("name") if bulk_campaign else ("Festival Bulk Order" if x.is_bulk_order else None),
         "bulk_order_status": "awaiting_payment" if x.is_bulk_order else None,
         "production_status": "blocked_pending_payment" if x.is_bulk_order else None,
 "created_at": now(),
@@ -10212,6 +10239,85 @@ except Exception as automation_install_error:
     print("WHATSAPP AUTOMATION ROUTE INSTALL ERROR:", type(automation_install_error).__name__)
 
 
+# ---------- REUSABLE FESTIVAL BULK ORDERS ----------
+class BulkCampaignIn(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    slug: str = Field(min_length=2, max_length=120)
+    eyebrow: str = Field(default="AMMA HOME FOODS · FESTIVAL SPECIAL", max_length=120)
+    hero_title: str = Field(default="Festival Bulk Orders", max_length=140)
+    hero_subtitle: str = Field(default="Order our complete catalogue for celebrations, schools, offices and events.", max_length=600)
+    banner_image: str = Field(default="", max_length=1000)
+    start_at: Optional[str] = Field(default=None, max_length=40)
+    end_at: Optional[str] = Field(default=None, max_length=40)
+    is_active: bool = False
+    allow_direct_order: bool = True
+    allow_enquiry: bool = True
+    minimum_packs: int = Field(default=10, ge=1, le=10000)
+    payment_policy: Literal["full_payment_before_production"] = "full_payment_before_production"
+    categories: list[str] = Field(default_factory=list, max_length=30)
+    product_ids: list[str] = Field(default_factory=list, max_length=500)
+
+@app.get("/api/bulk-orders/active-campaign")
+def public_bulk_order_campaign():
+    current = now()
+    campaigns = list(db.bulk_order_campaigns.find({"is_active": True}).sort([("start_at", ASCENDING), ("updated_at", DESCENDING)]).limit(100))
+    live = []
+    upcoming = []
+    for campaign in campaigns:
+        start = parse_offer_datetime(campaign.get("start_at"))
+        end = parse_offer_datetime(campaign.get("end_at"))
+        if end and end < current:
+            continue
+        if start and start > current:
+            upcoming.append((start, campaign))
+        else:
+            live.append(campaign)
+    chosen = live[0] if live else (sorted(upcoming, key=lambda item: item[0])[0][1] if upcoming else None)
+    if not chosen:
+        return {
+            "name": "Festival Bulk Orders", "slug": "festival-bulk-orders",
+            "eyebrow": "AMMA HOME FOODS · FESTIVAL SPECIAL",
+            "hero_title": "Festival Bulk Orders",
+            "hero_subtitle": "Explore our complete catalogue and order in bulk for celebrations, schools, offices and events.",
+            "is_active": True, "allow_direct_order": True, "allow_enquiry": True,
+            "minimum_packs": 10, "categories": [], "product_ids": [],
+            "payment_policy": "full_payment_before_production",
+        }
+    return clean_doc(chosen)
+
+@app.get("/api/admin/bulk-orders/campaigns")
+def admin_bulk_campaigns(u=Depends(admin_user)):
+    return [clean_doc(x) for x in db.bulk_order_campaigns.find({}).sort([("updated_at", DESCENDING)])]
+
+@app.post("/api/admin/bulk-orders/campaigns")
+def admin_create_bulk_campaign(payload: BulkCampaignIn, u=Depends(admin_user)):
+    data = payload.model_dump()
+    if data["is_active"]:
+        db.bulk_order_campaigns.update_many({}, {"$set": {"is_active": False, "updated_at": now()}})
+    stamp = now()
+    data.update({"created_at": stamp, "updated_at": stamp, "created_by": u["_id"], "updated_by": u["_id"]})
+    result = db.bulk_order_campaigns.insert_one(data)
+    data["_id"] = result.inserted_id
+    return clean_doc(data)
+
+@app.put("/api/admin/bulk-orders/campaigns/{campaign_id}")
+def admin_update_bulk_campaign(campaign_id: str, payload: BulkCampaignIn, u=Depends(admin_user)):
+    try:
+        oid = __import__("bson").ObjectId(campaign_id)
+    except Exception:
+        raise HTTPException(400, "Invalid festival campaign ID")
+    if payload.is_active:
+        db.bulk_order_campaigns.update_many({"_id": {"$ne": oid}}, {"$set": {"is_active": False, "updated_at": now()}})
+    data = payload.model_dump()
+    data.update({"updated_at": now(), "updated_by": u["_id"]})
+    result = db.bulk_order_campaigns.find_one_and_update(
+        {"_id": oid}, {"$set": data},
+        return_document=__import__("pymongo").ReturnDocument.AFTER,
+    )
+    if not result:
+        raise HTTPException(404, "Festival bulk campaign not found")
+    return clean_doc(result)
+
 # ---------- SANKRANTI / FESTIVAL BULK ORDERS ----------
 class BulkEnquiryItemIn(BaseModel):
     product_id: str = Field(min_length=1, max_length=64)
@@ -10225,7 +10331,8 @@ class BulkEnquiryIn(BaseModel):
     city: str = Field(min_length=2, max_length=120)
     pincode: str = Field(default="", max_length=10)
     required_date: Optional[str] = Field(default=None, max_length=40)
-    occasion: str = Field(default="Sankranti 2027", max_length=100)
+    occasion: str = Field(default="Festival Bulk Order", max_length=100)
+    campaign_id: Optional[str] = Field(default=None, max_length=64)
     notes: str = Field(default="", max_length=2000)
     products: list[BulkEnquiryItemIn] = Field(min_length=1, max_length=100)
 
@@ -10248,11 +10355,37 @@ def bulk_order_catalogue():
 def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
     if not normalize_indian_mobile(payload.phone):
         raise HTTPException(400, "Enter a valid Indian mobile number.")
+    bulk_campaign = None
+    bulk_minimum = 10
+    if payload.campaign_id:
+        try:
+            campaign_oid = __import__("bson").ObjectId(payload.campaign_id)
+        except Exception:
+            raise HTTPException(400, "Invalid festival bulk campaign.")
+        bulk_campaign = db.bulk_order_campaigns.find_one({"_id": campaign_oid, "is_active": True})
+        if not bulk_campaign:
+            raise HTTPException(409, "This festival bulk campaign is no longer active.")
+        bulk_minimum = max(1, int(bulk_campaign.get("minimum_packs", 10) or 10))
+        start_at = parse_offer_datetime(bulk_campaign.get("start_at"))
+        end_at = parse_offer_datetime(bulk_campaign.get("end_at"))
+        if (start_at and start_at > now()) or (end_at and end_at < now()):
+            raise HTTPException(409, "This festival bulk campaign is outside its enquiry period.")
+        if bulk_campaign.get("allow_enquiry") is False:
+            raise HTTPException(400, "Quotation enquiries are disabled for this campaign.")
     snapshots = []
     for row in payload.products:
+        if row.quantity < bulk_minimum:
+            raise HTTPException(400, f"Each bulk product must meet the minimum of {bulk_minimum} packs.")
         product = find_product_by_reference(row.product_id, active_only=True)
         if not product:
             raise HTTPException(400, "One or more selected products are unavailable.")
+        if bulk_campaign:
+            allowed_categories = bulk_campaign.get("categories") or []
+            allowed_products = [str(value) for value in (bulk_campaign.get("product_ids") or [])]
+            if allowed_categories and product.get("category") not in allowed_categories:
+                raise HTTPException(400, "This product is not included in the selected festival catalogue.")
+            if allowed_products and str(product.get("_id")) not in allowed_products:
+                raise HTTPException(400, "This product is not included in the selected festival catalogue.")
         variant = next((v for v in product_catalog_variants(product) if str(v.get("weight")) == row.weight), None)
         if not variant:
             raise HTTPException(400, f"Selected pack size is unavailable for {product.get('name', 'product')}.")
@@ -10266,7 +10399,7 @@ def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
     now_at = now()
     doc = {
         "enquiry_number": "AHF-BULK-" + now_at.strftime("%Y%m%d") + "-" + secrets.token_hex(3).upper(),
-        "campaign": "Sankranti 2027", "name": payload.name.strip(),
+        "campaign": bulk_campaign.get("name") if bulk_campaign else payload.occasion.strip(), "campaign_id": bulk_campaign.get("_id") if bulk_campaign else None, "name": payload.name.strip(),
         "phone": payload.phone.strip(), "email": str(payload.email).strip().lower() if payload.email else "",
         "city": payload.city.strip(), "pincode": payload.pincode.strip(),
         "required_date": payload.required_date, "occasion": payload.occasion.strip(),

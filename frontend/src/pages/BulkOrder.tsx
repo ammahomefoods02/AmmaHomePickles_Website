@@ -1,64 +1,32 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
+import { ArrowRight, CalendarDays, Check, ClipboardList, Minus, Plus, Search, ShoppingBag, Truck } from "lucide-react";
 import { api } from "../lib/api";
-
-type Variant = { weight: string; price: number };
-type Product = { _id: string; name: string; category: string; images?: string[]; prices?: Variant[]; variants?: Variant[]; is_active?: boolean };
-type Line = { product_id: string; weight: string; quantity: number };
-
-export default function BulkOrder({ onAdd }: { onAdd: (product: any, weight: string, quantity?: number) => void }) {
-  const nav = useNavigate();
-  const [products, setProducts] = useState<Product[]>([]);
-  const [lines, setLines] = useState<Line[]>([{ product_id: "", weight: "", quantity: 10 }]);
-  const [name, setName] = useState(""); const [phone, setPhone] = useState(""); const [email, setEmail] = useState("");
-  const [city, setCity] = useState(""); const [pincode, setPincode] = useState(""); const [requiredDate, setRequiredDate] = useState("");
-  const [notes, setNotes] = useState(""); const [busy, setBusy] = useState(false); const [message, setMessage] = useState("");
-  useEffect(() => { api("/bulk-orders/catalogue").then((rows) => { const list = Array.isArray(rows) ? rows : []; setProducts(list); if (list[0]) setLines([{ product_id: list[0]._id, weight: (list[0].prices?.length ? list[0].prices : list[0].variants || [])[0]?.weight || "", quantity: 10 }]); }).catch((e) => setMessage(e.message || "Unable to load catalogue.")); }, []);
-  const getVariants = (p?: Product) => p ? (p.prices?.length ? p.prices : p.variants || []) : [];
-  const totalPacks = useMemo(() => lines.reduce((sum, line) => sum + Number(line.quantity || 0), 0), [lines]);
-  const updateLine = (index: number, patch: Partial<Line>) => setLines((old) => old.map((line, i) => i === index ? { ...line, ...patch } : line));
-  const addLine = () => { const p = products[0]; if (p) setLines((old) => [...old, { product_id: p._id, weight: getVariants(p)[0]?.weight || "", quantity: 10 }]); };
-  const submitEnquiry = async (e: FormEvent) => {
-    e.preventDefault(); setBusy(true); setMessage("");
-    try {
-      const result = await api("/bulk-orders", { method: "POST", body: JSON.stringify({ name, phone, email: email || null, city, pincode, required_date: requiredDate || null, occasion: "Sankranti 2027", notes, products: lines }) });
-      setMessage(result.message || "Bulk enquiry submitted successfully.");
-      setLines([{ product_id: products[0]?._id || "", weight: getVariants(products[0])[0]?.weight || "", quantity: 10 }]);
-    } catch (error: any) { setMessage(error.message || "Unable to submit enquiry."); }
-    finally { setBusy(false); }
-  };
-  const directCheckout = () => {
-    if (!lines.length || lines.some((x) => !x.product_id || !x.weight || x.quantity < 10)) { setMessage("Select valid products and at least 10 packs per product."); return; }
-    for (const line of lines) { const p = products.find((x) => x._id === line.product_id); if (p) onAdd(p, line.weight, line.quantity); }
-    sessionStorage.setItem("ahf:bulk-checkout", "1");
-    nav("/cart");
-  };
-  return <main className="bulk-order-page"><section className="bulk-order-card">
-    <span className="eyebrow">AMMA HOME FOODS · SANKRANTI 2027</span><h1>Festival Bulk Orders</h1>
-    <p>Order our complete catalogue for family celebrations, schools, offices, retailers and events. Choose direct online ordering or request a customised quotation.</p>
-    <div className="bulk-form-grid">
-      {lines.map((line, index) => { const p = products.find((x) => x._id === line.product_id); const variants = getVariants(p); return <div key={index} className="bulk-line" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:12,gridColumn:"1 / -1",padding:12,border:"1px solid #dfe8df",borderRadius:12}}>
-        <label>Product<select value={line.product_id} onChange={(e) => { const selected = products.find((x) => x._id === e.target.value); updateLine(index,{product_id:e.target.value,weight:getVariants(selected)[0]?.weight || ""}); }}>{products.map((x) => <option key={x._id} value={x._id}>{x.category} · {x.name}</option>)}</select></label>
-        <label>Pack size<select value={line.weight} onChange={(e) => updateLine(index,{weight:e.target.value})}>{variants.map((v) => <option key={v.weight} value={v.weight}>{v.weight} · ₹{v.price}</option>)}</select></label>
-        <label>Quantity (packs)<input type="number" min={10} max={100000} value={line.quantity} onChange={(e) => updateLine(index,{quantity:Math.max(10,Number(e.target.value)||10)})}/><small>Minimum 10 packs</small></label>
-        {lines.length > 1 && <button type="button" onClick={() => setLines((old) => old.filter((_,i) => i !== index))}>Remove product</button>}
-      </div>; })}
-    </div>
-    <button type="button" className="btn" onClick={addLine} disabled={!products.length}>+ Add another product</button>
-    <p><strong>{totalPacks} packs selected</strong> · Prices are validated again by the server at checkout.</p>
-    <button type="button" className="btn primary" onClick={directCheckout} disabled={!products.length}>Direct bulk order · Pay online</button>
-    <hr/>
-    <h2>Request a quotation</h2>
-    <form onSubmit={submitEnquiry}><div className="bulk-form-grid">
-      <label>Full name<input required minLength={2} value={name} onChange={(e)=>setName(e.target.value)}/></label>
-      <label>Mobile number<input required minLength={10} maxLength={15} value={phone} onChange={(e)=>setPhone(e.target.value)}/></label>
-      <label>Email (optional)<input type="email" value={email} onChange={(e)=>setEmail(e.target.value)}/></label>
-      <label>City / delivery location<input required value={city} onChange={(e)=>setCity(e.target.value)}/></label>
-      <label>PIN code<input value={pincode} onChange={(e)=>setPincode(e.target.value)} maxLength={10}/></label>
-      <label>Required delivery date<input type="date" value={requiredDate} onChange={(e)=>setRequiredDate(e.target.value)}/></label>
-      <label style={{gridColumn:"1 / -1"}}>Notes / event requirements<textarea value={notes} onChange={(e)=>setNotes(e.target.value)} maxLength={2000}/></label>
-    </div><button type="submit" disabled={busy || !products.length}>{busy ? "Submitting…" : "Submit bulk enquiry"}</button></form>
-    {message && <p className="bulk-message" role="status">{message}</p>}
-    <small>Direct bulk orders require full online payment before production. Enquiry orders are subject to an admin quotation and confirmation.</small>
-  </section></main>;
+import "./BulkOrder.css";
+type Variant={weight:string;price:number};
+type Product={_id:string;name:string;subtitle?:string;description?:string;category:string;images?:string[];image?:string;prices?:Variant[];variants?:Variant[];is_active?:boolean};
+type Line={product_id:string;weight:string;quantity:number};
+type Campaign={_id?:string;name:string;slug:string;eyebrow:string;hero_title:string;hero_subtitle:string;banner_image?:string;allow_direct_order:boolean;allow_enquiry:boolean;minimum_packs:number;categories?:string[];product_ids?:string[]};
+export default function BulkOrder({onAdd}:{onAdd:(product:any,weight:string,quantity?:number)=>void}){
+ const nav=useNavigate();const[campaign,setCampaign]=useState<Campaign|null>(null);const[products,setProducts]=useState<Product[]>([]);const[selected,setSelected]=useState<Line[]>([]);const[drafts,setDrafts]=useState<Record<string,{weight:string;quantity:number}>>({});const[category,setCategory]=useState("All");const[search,setSearch]=useState("");const[name,setName]=useState("");const[phone,setPhone]=useState("");const[email,setEmail]=useState("");const[city,setCity]=useState("");const[pincode,setPincode]=useState("");const[requiredDate,setRequiredDate]=useState("");const[notes,setNotes]=useState("");const[busy,setBusy]=useState(false);const[message,setMessage]=useState("");const[loading,setLoading]=useState(true);
+ useEffect(()=>{let alive=true;Promise.all([api("/bulk-orders/active-campaign"),api("/bulk-orders/catalogue")]).then(([c,rows])=>{if(!alive)return;const list=Array.isArray(rows)?rows.filter((p:Product)=>p.is_active!==false):[];setCampaign(c||null);setProducts(list);setDrafts(Object.fromEntries(list.map((p:Product)=>{const v=p.prices?.length?p.prices:p.variants||[];return[p._id,{weight:v[0]?.weight||"",quantity:Number(c?.minimum_packs||10)}]})))}).catch((e:any)=>setMessage(e.message||"Unable to load the festival catalogue.")).finally(()=>{if(alive)setLoading(false)});return()=>{alive=false}},[]);
+ const minimum=Math.max(1,Number(campaign?.minimum_packs||10));const getVariants=(p:Product)=>p.prices?.length?p.prices:p.variants||[];
+ const categories=useMemo(()=>["All",...Array.from(new Set(products.filter(p=>!campaign?.categories?.length||campaign.categories.includes(p.category)).map(p=>p.category)))],[products,campaign]);
+ const visible=useMemo(()=>products.filter(p=>{const categoryOk=!campaign?.categories?.length||campaign.categories.includes(p.category);const productOk=!campaign?.product_ids?.length||campaign.product_ids.includes(p._id);const q=search.trim().toLowerCase();return categoryOk&&productOk&&(category==="All"||p.category===category)&&(!q||[p.name,p.category,p.subtitle].some(v=>String(v||"").toLowerCase().includes(q)))}),[products,campaign,category,search]);
+ const totalPacks=selected.reduce((s,x)=>s+x.quantity,0);const estimate=selected.reduce((s,x)=>{const p=products.find(y=>y._id===x.product_id);const v=p&&getVariants(p).find(y=>y.weight===x.weight);return s+Number(v?.price||0)*x.quantity},0);
+ const addSelection=(p:Product)=>{const d=drafts[p._id]||{weight:getVariants(p)[0]?.weight||"",quantity:minimum};if(!d.weight||d.quantity<minimum){setMessage("Each selected product must meet the minimum pack quantity.");return}setSelected(old=>{const i=old.findIndex(x=>x.product_id===p._id&&x.weight===d.weight);return i>=0?old.map((x,j)=>j===i?{...x,quantity:x.quantity+d.quantity}:x):[...old,{product_id:p._id,weight:d.weight,quantity:d.quantity}]});setMessage(p.name+" added to your bulk selection.")};
+ const directCheckout=()=>{if(!campaign?.allow_direct_order||!selected.length||selected.some(x=>x.quantity<minimum)){setMessage("Add products and meet the minimum quantity for each selection.");return}for(const line of selected){const p=products.find(x=>x._id===line.product_id);if(p)onAdd(p,line.weight,line.quantity)}sessionStorage.setItem("ahf:bulk-checkout","1");sessionStorage.setItem("ahf:bulk-campaign",campaign?.name||"Festival Bulk Order");if(campaign?._id)sessionStorage.setItem("ahf:bulk-campaign-id",campaign._id);nav("/cart")};
+ const submitEnquiry=async(e:FormEvent)=>{e.preventDefault();if(!selected.length||selected.some(x=>x.quantity<minimum)){setMessage("Please add products and meet the minimum quantity before submitting.");return}setBusy(true);setMessage("");try{const result=await api("/bulk-orders",{method:"POST",body:JSON.stringify({name,phone,email:email||null,city,pincode,required_date:requiredDate||null,occasion:campaign?.name||"Festival Bulk Order",campaign_id:campaign?._id||null,notes,products:selected})});setMessage(result.message||"Your bulk enquiry has been received.");setSelected([]);setName("");setPhone("");setEmail("");setCity("");setPincode("");setRequiredDate("");setNotes("")}catch(error:any){setMessage(error.message||"Unable to submit your enquiry.")}finally{setBusy(false)}};
+ return <main className="festival-bulk-page">
+  <section className="fb-hero" style={campaign?.banner_image?{backgroundImage:"linear-gradient(90deg,rgba(14,43,29,.88),rgba(14,43,29,.42)),url("+campaign.banner_image+")"}:undefined}><div className="fb-hero-copy"><span>{campaign?.eyebrow||"AMMA HOME FOODS · FESTIVAL SPECIAL"}</span><h1>{campaign?.hero_title||"Festival Bulk Orders"}</h1><p>{campaign?.hero_subtitle||"Explore our complete catalogue and order in bulk for celebrations, schools, offices and events."}</p><div className="fb-hero-points"><span><ShoppingBag size={16}/> Full catalogue</span><span><Truck size={16}/> Bulk delivery</span><span><Check size={16}/> Secure online payment</span></div></div></section>
+  <div className="fb-shell"><div className="fb-section-heading"><div><span>THE FESTIVAL COLLECTION</span><h2>Shop the complete catalogue</h2><p>Choose products and pack sizes. Build one bulk order with multiple products.</p></div><div className="fb-search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search products"/></div></div>
+   <div className="fb-categories">{categories.map(c=><button key={c} className={category===c?"active":""} onClick={()=>setCategory(c)}>{c}</button>)}</div>
+   {loading?<div className="fb-loading">Loading festival catalogue…</div>:visible.length===0?<div className="fb-empty">No products match this selection.</div>:<div className="fb-product-grid">{visible.map(p=>{const variants=getVariants(p);const d=drafts[p._id]||{weight:variants[0]?.weight||"",quantity:minimum};return <article className="fb-product-card" key={p._id}><div className="fb-product-image"><img src={p.images?.[0]||p.image||"/logo.jpg"} alt={p.name} loading="lazy" onError={e=>{e.currentTarget.src="/logo.jpg"}}/><span>{p.category}</span></div><div className="fb-product-info"><h3>{p.name}</h3>{p.subtitle&&<p>{p.subtitle}</p>}<label>Pack size<select value={d.weight} onChange={e=>setDrafts(old=>({...old,[p._id]:{...d,weight:e.target.value}}))}>{variants.map(v=><option key={v.weight} value={v.weight}>{v.weight} · ₹{v.price}</option>)}</select></label><label>Quantity <small>(minimum {minimum})</small><input type="number" min={minimum} max={100000} value={d.quantity} onChange={e=>setDrafts(old=>({...old,[p._id]:{...d,quantity:Math.max(minimum,Number(e.target.value)||minimum)}}))}/></label><button type="button" onClick={()=>addSelection(p)}><Plus size={16}/> Add to bulk order</button></div></article>})}</div>}
+   <section className="fb-order-panel"><div className="fb-panel-title"><div><span>YOUR SELECTION</span><h2>Bulk order summary</h2></div><strong>{totalPacks} packs</strong></div>
+    {!selected.length?<p className="fb-muted">Your selection is empty. Add products from the catalogue above.</p>:<div className="fb-selected-list">{selected.map((line,i)=>{const p=products.find(x=>x._id===line.product_id);const price=p?getVariants(p).find(v=>v.weight===line.weight)?.price||0:0;return <div className="fb-selected-line" key={(p? p._id:"x")+line.weight}><div><strong>{p?.name||"Product"}</strong><small>{line.weight}</small></div><div className="fb-quantity-controls"><button type="button" onClick={()=>setSelected(old=>old.map((x,j)=>j===i?{...x,quantity:Math.max(minimum,x.quantity-1)}:x))}><Minus size={14}/></button><b>{line.quantity}</b><button type="button" onClick={()=>setSelected(old=>old.map((x,j)=>j===i?{...x,quantity:x.quantity+1}:x))}><Plus size={14}/></button></div><strong>₹{(line.quantity*Number(price)).toLocaleString("en-IN")}</strong><button className="fb-remove" type="button" onClick={()=>setSelected(old=>old.filter((_,j)=>j!==i))}>Remove</button></div>})}</div>}
+    <div className="fb-summary-bottom"><div><small>Catalogue estimate</small><strong>₹{estimate.toLocaleString("en-IN")}</strong><small>Final prices are validated by the server. Custom quotations may differ.</small></div>{campaign?.allow_direct_order&&<button type="button" disabled={!selected.length} onClick={directCheckout}>Proceed to online payment <ArrowRight size={17}/></button>}</div>
+   </section>
+   {campaign?.allow_enquiry&&<section className="fb-enquiry"><div className="fb-enquiry-heading"><span><ClipboardList size={17}/> CUSTOM BULK QUOTATION</span><h2>Planning a celebration or large order?</h2><p>Send your selected products and delivery details. Our team will review your request and prepare a quotation.</p></div><form onSubmit={submitEnquiry}><div className="fb-form-grid"><label>Full name<input required minLength={2} value={name} onChange={e=>setName(e.target.value)}/></label><label>Mobile number<input required minLength={10} maxLength={15} value={phone} onChange={e=>setPhone(e.target.value)}/></label><label>Email address (optional)<input type="email" value={email} onChange={e=>setEmail(e.target.value)}/></label><label>City / delivery location<input required value={city} onChange={e=>setCity(e.target.value)}/></label><label>PIN code<input value={pincode} onChange={e=>setPincode(e.target.value)} maxLength={10}/></label><label>Required delivery date<input type="date" value={requiredDate} onChange={e=>setRequiredDate(e.target.value)}/></label><label className="fb-full">Event details / special requirements<textarea value={notes} onChange={e=>setNotes(e.target.value)} maxLength={2000}/></label></div><button type="submit" disabled={busy||!selected.length}>{busy?"Submitting…":"Submit quotation request"} <ArrowRight size={16}/></button></form></section>}
+   <p className="fb-payment-note"><CalendarDays size={16}/> Full payment is required before production begins. Production starts only after payment is verified.</p>{message&&<div className="fb-message" role="status">{message}</div>}
+  </div></main>
 }
