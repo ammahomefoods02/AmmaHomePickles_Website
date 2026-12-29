@@ -35,6 +35,7 @@ from app.admin_auth_challenges import challenge_record_id, challenge_is_active, 
 from app.otp_security import increment_otp_attempt, consume_otp
 from app.proxy_client_ip import resolve_client_ip
 from app.session_security import revoke_user_sessions
+from app.datetime_utils import as_utc_datetime
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 load_dotenv(ENV_FILE)
@@ -795,7 +796,19 @@ def _evolution_go_request(path: str, phone: str, payload: dict) -> bool:
         )
 
         if response.status_code >= 400:
-            print("EVOLUTION GO WhatsApp response=", response.text[:1000])
+            # Provider error bodies can contain phone/device metadata. Log only a
+            # bounded error label, never the complete response payload.
+            error_label = ""
+            try:
+                provider_body = response.json()
+                if isinstance(provider_body, dict):
+                    error_label = str(provider_body.get("error") or provider_body.get("message") or "")[:120]
+            except Exception:
+                pass
+            print(
+                "EVOLUTION GO WhatsApp send rejected",
+                {"status_code": response.status_code, "error": error_label or "provider_error"},
+            )
             return False
 
         return True
@@ -2754,7 +2767,10 @@ def security_event(event_type: str, request: Optional[Request] = None, detail: s
         # into hundreds of admin emails.
         key = dedup_key or f"{event_type}:{ip}"
         recent = db.security_alert_dedup.find_one({"_id": key})
-        if not recent or recent.get("sent_at", datetime.min.replace(tzinfo=timezone.utc)) < now() - timedelta(minutes=15):
+        # PyMongo commonly returns BSON datetimes as naive UTC values. Normalize
+        # legacy and current records before comparing with an aware UTC clock.
+        sent_at = as_utc_datetime((recent or {}).get("sent_at"))
+        if sent_at is None or sent_at < now() - timedelta(minutes=15):
             db.security_alert_dedup.update_one(
                 {"_id": key},
                 {"$set": {"sent_at": now(), "event_type": event_type}},
@@ -3555,7 +3571,7 @@ def forgot_password(x: ForgotPasswordIn):
         "email": email
     })
 
-    db.password_otps.insert_one({
+    otp_result = db.password_otps.insert_one({
         "email": email,
         "otp_hash": otp_digest(email, otp),
         "verification_attempts": 0,
@@ -3631,22 +3647,30 @@ def forgot_password(x: ForgotPasswordIn):
         purpose="security",
     )
 
-    phone = str(user.get("phone") or "").strip()
-    otp_message = f"Amma Home Foods: Your password reset OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
-    whatsapp_sent = True if not phone else send_evolution_text(phone, otp_message)
-    sms_sent = True if not phone else send_textbee_sms(phone, otp_message)
-
-    if not sent or not whatsapp_sent or not sms_sent:
-        db.password_otps.delete_many({"email": email})
-
+    if not sent:
+        # Email is the account's verified recovery channel and the UI's OTP
+        # destination. Do not leave a valid code behind when email dispatch fails.
+        db.password_otps.delete_one({"_id": otp_result.inserted_id})
         raise HTTPException(
             status_code=502,
-            detail="Could not send password recovery OTP. Please try again."
+            detail="Could not send password recovery email. Please try again."
         )
+
+    # WhatsApp and SMS are supplementary notifications. Their provider outages
+    # must not invalidate an OTP already delivered through the primary email
+    # channel; otherwise customers receive a code that the server has deleted.
+    phone = str(user.get("phone") or "").strip()
+    otp_message = f"Amma Home Foods: Your password reset OTP is {otp}. It expires in 10 minutes. Do not share this OTP with anyone."
+    whatsapp_sent = send_evolution_text(phone, otp_message) if phone else False
+    sms_sent = send_textbee_sms(phone, otp_message) if phone else False
+    print(
+        "PASSWORD RESET OTP DELIVERY",
+        {"email": "accepted", "whatsapp": bool(whatsapp_sent), "sms": bool(sms_sent)},
+    )
 
     return {
         "ok": True,
-        "message": "A verification OTP has been sent to your registered email, WhatsApp, and SMS number."
+        "message": "A password reset verification code has been sent to your registered email."
     }
 
 
@@ -3833,6 +3857,26 @@ def products(
     if cache_key is not None:
         _public_catalog_cache_set(cache_key, result)
     return result
+
+
+@app.get("/api/products/new-arrivals")
+def new_arrivals(limit: int = 8):
+    """Return the most recently created active products for the Home screen."""
+    bounded_limit = max(1, min(int(limit or 8), 24))
+    cache_key = f"new-arrivals:{bounded_limit}"
+    cached = _public_catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    result = [
+        clean_doc(item)
+        for item in db.products.find({"is_active": True}).sort(
+            [("created_at", DESCENDING), ("_id", DESCENDING)]
+        ).limit(bounded_limit)
+    ]
+    _public_catalog_cache_set(cache_key, result)
+    return result
+
+
 @app.get("/api/products/home-showcase")
 def home_showcase():
     key = "home-showcase"
@@ -3851,6 +3895,92 @@ def gallery():
     result = [clean_doc(x) for x in db.products.find({"is_active":True,"show_gallery":True}).sort("gallery_order",ASCENDING)]
     _public_catalog_cache_set(key, result)
     return result
+DEFAULT_HOME_CONTENT = {
+    "enabled": True,
+    "carousel_enabled": True,
+    "offers_enabled": True,
+    "new_arrivals_enabled": True,
+    "new_arrivals_title": "Just Arrived",
+    "slides": [{
+        "id": "welcome-banner",
+        "type": "banner",
+        "enabled": True,
+        "image_url": "https://www.ammahomepickles.in/assets/hero-pickles-BoanxIPh.jpg",
+        "badge": "Loved by home-food lovers",
+        "title": "Homemade taste, beautifully packed.",
+        "subtitle": "Authentic Telangana flavours prepared with care.",
+        "cta_text": "Explore Pickles",
+        "target_path": "/pickles",
+    }],
+}
+
+
+def normalize_home_content(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Invalid Home content.")
+    raw_slides = payload.get("slides", DEFAULT_HOME_CONTENT["slides"])
+    if not isinstance(raw_slides, list) or len(raw_slides) > 12:
+        raise HTTPException(400, "Home content can contain up to 12 slides.")
+    slides = []
+    for index, raw in enumerate(raw_slides):
+        if not isinstance(raw, dict):
+            raise HTTPException(400, "Each Home slide must be an object.")
+        slide_type = str(raw.get("type") or "banner").strip().lower()
+        if slide_type not in {"banner", "offer"}:
+            raise HTTPException(400, "Invalid Home slide type.")
+        target = str(raw.get("target_path") or "/pickles").strip()
+        if (
+            not target.startswith("/")
+            or target.startswith("//")
+            or "\\" in target
+            or any(ord(char) < 32 for char in target)
+        ):
+            raise HTTPException(400, "Home slide links must be local application paths.")
+        slides.append({
+            "id": str(raw.get("id") or f"home-slide-{index + 1}")[:80],
+            "type": slide_type,
+            "enabled": bool(raw.get("enabled", True)),
+            "image_url": str(raw.get("image_url") or "")[:2048],
+            "badge": str(raw.get("badge") or "")[:100],
+            "title": str(raw.get("title") or "")[:180],
+            "subtitle": str(raw.get("subtitle") or "")[:500],
+            "cta_text": str(raw.get("cta_text") or "")[:80],
+            "target_path": target[:500],
+        })
+    return {
+        "enabled": bool(payload.get("enabled", DEFAULT_HOME_CONTENT["enabled"])),
+        "carousel_enabled": bool(payload.get("carousel_enabled", DEFAULT_HOME_CONTENT["carousel_enabled"])),
+        "offers_enabled": bool(payload.get("offers_enabled", DEFAULT_HOME_CONTENT["offers_enabled"])),
+        "new_arrivals_enabled": bool(payload.get("new_arrivals_enabled", DEFAULT_HOME_CONTENT["new_arrivals_enabled"])),
+        "new_arrivals_title": str(payload.get("new_arrivals_title") or DEFAULT_HOME_CONTENT["new_arrivals_title"])[:100],
+        "slides": slides,
+    }
+
+
+@app.get("/api/home-content")
+def get_home_content():
+    saved = db.settings.find_one({"key": "home_content"})
+    if not saved:
+        return DEFAULT_HOME_CONTENT
+    return normalize_home_content(saved.get("value") or {})
+
+
+@app.get("/api/admin/home-content")
+def admin_get_home_content(u=Depends(admin_user)):
+    return get_home_content()
+
+
+@app.put("/api/admin/home-content")
+def admin_update_home_content(payload: dict = Body(...), u=Depends(admin_user)):
+    normalized = normalize_home_content(payload)
+    db.settings.update_one(
+        {"key": "home_content"},
+        {"$set": {"key": "home_content", "value": normalized, "updated_at": now()}},
+        upsert=True,
+    )
+    return normalized
+
+
 @app.get("/api/products/{pid}")
 def product(pid:str):
     x = find_product_by_reference(pid, active_only=False)
