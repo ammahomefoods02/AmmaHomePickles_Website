@@ -3886,6 +3886,66 @@ def _read_home_content():
         return normalize_home_content(DEFAULT_HOME_CONTENT)
 
 
+@app.post("/api/admin/home-content/image")
+async def upload_home_content_image(
+    file: UploadFile = File(...),
+    u=Depends(admin_user),
+):
+    """Upload a validated homepage banner image to permanent Cloudinary storage."""
+    ext = Path(file.filename or "").suffix.lower()
+    allowed_extensions = {".jpg", ".jpeg", ".png", ".webp"}
+    if ext not in allowed_extensions:
+        raise HTTPException(400, "Unsupported image format")
+
+    max_upload_bytes = 5 * 1024 * 1024
+    data = await file.read(max_upload_bytes + 1)
+    if not data:
+        raise HTTPException(400, "Uploaded image is empty")
+    if len(data) > max_upload_bytes:
+        raise HTTPException(413, "Image must be 5 MB or smaller")
+
+    extension_by_format = {
+        "JPEG": {".jpg", ".jpeg"},
+        "PNG": {".png"},
+        "WEBP": {".webp"},
+    }
+    try:
+        with Image.open(io.BytesIO(data)) as uploaded_image:
+            actual_format = str(uploaded_image.format or "").upper()
+            width, height = uploaded_image.size
+            if actual_format not in extension_by_format or ext not in extension_by_format[actual_format]:
+                raise HTTPException(400, "Image content does not match its file extension")
+            if width < 1 or height < 1 or width > 8000 or height > 8000 or width * height > 25_000_000:
+                raise HTTPException(400, "Image dimensions are too large")
+            uploaded_image.verify()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "Uploaded file is not a valid supported image")
+
+    if not all(os.getenv(key, "").strip() for key in (
+        "CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET"
+    )):
+        raise HTTPException(503, "Permanent image storage is not configured. Configure Cloudinary in the deployment environment.")
+
+    try:
+        result = cloudinary.uploader.upload(
+            io.BytesIO(data),
+            folder="amma-home-foods/home-banners",
+            public_id=secrets.token_hex(16),
+            resource_type="image",
+            overwrite=False,
+        )
+        url = str(result.get("secure_url") or "").strip()
+        if not url.startswith("https://"):
+            raise RuntimeError("Cloudinary did not return a secure image URL")
+    except Exception as exc:
+        print("CLOUDINARY HOME BANNER UPLOAD ERROR:", type(exc).__name__)
+        raise HTTPException(502, "Banner image upload failed. Please try again.")
+
+    return {"ok": True, "url": url}
+
+
 @app.get("/api/home-content")
 def get_home_content():
     return _read_home_content()
