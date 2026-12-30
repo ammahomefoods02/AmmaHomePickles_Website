@@ -65,6 +65,7 @@ import {
   Monitor,
   ChevronDown,
   Sparkles,
+  WifiOff,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import "./style.css";
@@ -194,7 +195,24 @@ async function api(path: string, opts: any = {}) {
   const headers: Record<string, string> = { ...(opts.headers || {}) };
   if (!(opts.body instanceof FormData) && opts.body !== undefined) headers["Content-Type"] = "application/json";
   if (!["GET", "HEAD", "OPTIONS"].includes(method) && csrfToken) headers["X-CSRF-Token"] = csrfToken;
-  const res = await fetch(`${API}${path}`, { ...opts, headers, credentials: "include" });
+  let res: Response;
+  try {
+    res = await fetch(`${API}${path}`, { ...opts, headers, credentials: "include" });
+  } catch (error) {
+    window.dispatchEvent(new CustomEvent("ahf:network-error", {
+      detail: { message: navigator.onLine
+        ? "Something went wrong connecting to Amma Home Foods. Check your internet or Wi-Fi and try again."
+        : "No internet connection. Please connect to Wi-Fi or mobile data and try again." },
+    }));
+    throw error;
+  }
+  if (res.ok) {
+    window.dispatchEvent(new Event("ahf:network-recovered"));
+  } else if (res.status >= 500) {
+    window.dispatchEvent(new CustomEvent("ahf:network-error", {
+      detail: { message: "Amma Home Foods is temporarily unavailable. Please try again in a moment." },
+    }));
+  }
 
   let data: any = null;
 
@@ -287,6 +305,38 @@ function SiteToast() {
     </AnimatePresence>
   );
 }
+function NetworkStatusBanner() {
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    const offline = () => setMessage("No internet connection. Please connect to Wi-Fi or mobile data and try again.");
+    const online = () => setMessage("");
+    const failed = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail || {};
+      setMessage(detail.message || "Something went wrong connecting to Amma Home Foods. Check your internet connection and try again.");
+    };
+    window.addEventListener("offline", offline);
+    window.addEventListener("online", online);
+    window.addEventListener("ahf:network-error", failed);
+    window.addEventListener("ahf:network-recovered", online);
+    if (!navigator.onLine) offline();
+    return () => {
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("online", online);
+      window.removeEventListener("ahf:network-error", failed);
+      window.removeEventListener("ahf:network-recovered", online);
+    };
+  }, []);
+  if (!message) return null;
+  return (
+    <motion.div initial={{ opacity: 0, y: -14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }}
+      role="alert" style={{ position: "fixed", top: 12, left: 12, right: 12, zIndex: 100001, maxWidth: 560, margin: "0 auto", display: "flex", alignItems: "center", gap: 10, padding: "11px 14px", borderRadius: 14, background: "#fff0ef", border: "1px solid #efb9b5", color: "#9d2925", boxShadow: "0 10px 30px rgba(70,20,20,.16)", fontSize: 13, fontWeight: 700 }}>
+      <WifiOff size={19} style={{ flexShrink: 0 }} />
+      <span style={{ flex: 1, lineHeight: 1.45 }}>{message}</span>
+      <button type="button" aria-label="Dismiss network message" onClick={() => setMessage("")} style={{ padding: 4, border: 0, background: "transparent", color: "inherit" }}><X size={17}/></button>
+    </motion.div>
+  );
+}
+
 function showToast(
   message: string,
   type: "success" | "error" | "info" = "success",
@@ -3734,6 +3784,7 @@ function Account() {
   
   const [savingMarketingConsent, setSavingMarketingConsent] =
     useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
 
   const [orders, setOrders] = useState<any[]>([]);
@@ -3935,7 +3986,30 @@ function Account() {
     }
   };
 
-const updateMarketingConsent = async (enabled: boolean) => {
+const deleteAccount = async () => {
+    if (!window.confirm(
+      "Permanently delete your Amma Home Foods account? Your saved addresses, profile details, device registrations and notifications will be deleted. Completed order records may be retained in anonymized form where legally required. This cannot be undone."
+    )) return;
+    if (deletingAccount) return;
+    setDeletingAccount(true);
+    try {
+      await api("/auth/account/delete", {
+        method: "POST",
+        body: JSON.stringify({ confirmation: "DELETE" }),
+      });
+      localStorage.removeItem("ahf:payment-recovery");
+      localStorage.removeItem("lastOrder");
+      await logout();
+      showToast("Your account has been deleted.");
+      window.location.assign("/");
+    } catch (error: any) {
+      showToast(error?.message || "Unable to delete your account. Please try again.", "error");
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
+
+  const updateMarketingConsent = async (enabled: boolean) => {
   try {
     setSavingMarketingConsent(true);
 
@@ -4057,6 +4131,26 @@ const updateMarketingConsent = async (enabled: boolean) => {
           </button>
 
         </div>
+
+        {user?.role !== "admin" && (
+          <section className="accountcard" style={{ marginBottom: 22, padding: 22, border: "1px solid #f1caca" }}>
+            <h3 style={{ color: "#a83232", marginTop: 0 }}>Delete account</h3>
+            <p style={{ margin: "8px 0 14px", color: "#68756c" }}>
+              Permanently remove your customer account and saved personal information. Completed transaction records may be retained in anonymized form where legally required. Active orders must be completed or cancelled first.
+            </p>
+            <button
+              type="button"
+              onClick={() => void deleteAccount()}
+              disabled={deletingAccount}
+              style={{ minHeight: 44, borderRadius: 10, border: "1px solid #efcaca", background: "#fff3f3", color: "#a83232", padding: "0 16px", fontWeight: 700, opacity: deletingAccount ? 0.6 : 1 }}
+            >
+              {deletingAccount ? "Deleting account…" : "Delete my account"}
+            </button>
+            <p style={{ margin: "10px 0 0", fontSize: 12 }}>
+              <a href="/delete-account" style={{ color: "#286744", textDecoration: "underline" }}>Account deletion instructions</a>
+            </p>
+          </section>
+        )}
 
         {paymentRecovery?.orderId && (
           <section className="accountcard" style={{ marginBottom: 22, padding: 22 }}>
@@ -8219,12 +8313,19 @@ function ProductAdmin({ products, reload }: any) {
   );
 }
 
+function CustomerLoginRoute() {
+  const { user, authReady } = useApp();
+  if (!authReady) return <div style={{ minHeight: "60vh", display: "grid", placeItems: "center" }}>Loading your secure session…</div>;
+  return user ? <Navigate to="/account" replace /> : <Login />;
+}
+
 function BulkOrderRoute() { const { add } = useApp(); return <BulkOrder onAdd={add} />; }
 
 function App() {
   return (
     <Provider>
       <SiteToast />
+      <NetworkStatusBanner />
       <PushOptIn />
       <GlobalFestiveEffects />
       <Routes>
@@ -8235,7 +8336,7 @@ function App() {
           element={<ProductPage category="Pindi Vantalu" />}
         />
         <Route path="/product/:id" element={<ProductDetail />} />
-        <Route path="/login" element={<Login />} />
+        <Route path="/login" element={<CustomerLoginRoute />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/verify-otp" element={<VerifyOTP />} />
         <Route path="/reset-password" element={<ResetPassword />} />
