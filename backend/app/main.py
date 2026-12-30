@@ -3596,9 +3596,10 @@ def delete_customer_account(
         raise HTTPException(400, "Account deletion confirmation is required.")
 
     user_id = u["_id"]
+    owner_ids = [user_id, str(user_id)]
     email = str(u.get("email") or "").strip().lower()
     active_order = db.orders.find_one({
-        "user_id": user_id,
+        "user_id": {"$in": owner_ids},
         "status": {"$in": [
             "pending", "payment_pending", "confirmed", "processing",
             "packed", "ready_to_ship", "shipped", "out_for_delivery",
@@ -3621,20 +3622,20 @@ def delete_customer_account(
     db.sessions.delete_many({"user_id": str(user_id)})
 
     # Remove saved delivery details, device identifiers, notifications and marketing history.
-    db.addresses.delete_many({"user_id": user_id})
+    db.addresses.delete_many({"user_id": {"$in": owner_ids}})
     if email:
         db.signup_otps.delete_many({"email": email})
         db.password_otps.delete_many({"email": email})
-    db.android_push_tokens.delete_many({"user_id": user_id})
-    db.android_push_deliveries.delete_many({"user_id": user_id})
+    db.android_push_tokens.delete_many({"user_id": {"$in": owner_ids}})
+    db.android_push_deliveries.delete_many({"user_id": {"$in": owner_ids}})
     db.customer_notifications.delete_many({"user_id": user_id})
     db.marketing_delivery_logs.delete_many({
         "$or": [{"customer_id": user_id}, {"customer_id": str(user_id)}, {"user_id": user_id}, {"user_id": str(user_id)}],
     })
     db.marketing_message_jobs.update_many(
-        {"customer_ids": user_id},
+        {"customer_ids": {"$in": owner_ids}},
         {
-            "$pull": {"customer_ids": user_id},
+            "$pull": {"customer_ids": {"$in": owner_ids}},
             "$unset": {f"message_overrides.{user_id}": ""},
         },
     )
@@ -3650,7 +3651,7 @@ def delete_customer_account(
     # Preserve legally/financially necessary completed transaction details,
     # but remove the account link and customer-identifying delivery/contact fields.
     db.orders.update_many(
-        {"user_id": user_id},
+        {"user_id": {"$in": owner_ids}},
         {
             "$set": {
                 "user_id": None,
