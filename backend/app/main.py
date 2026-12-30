@@ -3631,6 +3631,13 @@ def delete_customer_account(
     db.marketing_delivery_logs.delete_many({
         "$or": [{"customer_id": user_id}, {"customer_id": str(user_id)}, {"user_id": user_id}, {"user_id": str(user_id)}],
     })
+    db.marketing_message_jobs.update_many(
+        {"customer_ids": user_id},
+        {
+            "$pull": {"customer_ids": user_id},
+            "$unset": {f"message_overrides.{user_id}": ""},
+        },
+    )
 
     # Remove email delivery logs that identify this customer's address.
     if email:
@@ -3638,6 +3645,7 @@ def delete_customer_account(
             {"email": email}, {"to": email}, {"recipient": email},
             {"recipient_email": email},
         ]})
+        db.campaign_email_deliveries.delete_many({"recipient_email": email})
 
     # Preserve legally/financially necessary completed transaction details,
     # but remove the account link and customer-identifying delivery/contact fields.
