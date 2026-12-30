@@ -3622,11 +3622,14 @@ def delete_customer_account(
 
     # Remove saved delivery details, device identifiers, notifications and marketing history.
     db.addresses.delete_many({"user_id": user_id})
+    if email:
+        db.signup_otps.delete_many({"email": email})
+        db.password_otps.delete_many({"email": email})
     db.android_push_tokens.delete_many({"user_id": user_id})
     db.android_push_deliveries.delete_many({"user_id": user_id})
     db.customer_notifications.delete_many({"user_id": user_id})
     db.marketing_delivery_logs.delete_many({
-        "$or": [{"customer_id": user_id}, {"user_id": user_id}],
+        "$or": [{"customer_id": user_id}, {"customer_id": str(user_id)}, {"user_id": user_id}, {"user_id": str(user_id)}],
     })
 
     # Remove email delivery logs that identify this customer's address.
@@ -3665,6 +3668,7 @@ def delete_customer_account(
                 "shipping_address": "",
                 "invoice_email": "",
                 "delivery_instructions": "",
+                "notes": "",
             },
         },
     )
