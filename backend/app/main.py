@@ -288,7 +288,7 @@ def token_for(user):
 
 IS_PRODUCTION = BACKEND_URL.startswith("https://") and os.getenv("ENVIRONMENT", "production").lower() != "development"
 SESSION_COOKIE_NAME = "__Host-ahf_session" if IS_PRODUCTION else "ahf_session"
-SESSION_IDLE_MINUTES = 30
+SESSION_IDLE_MINUTES = 10080  # Keep browser sessions across app/browser restarts; absolute expiry remains SESSION_MAX_DAYS.
 SESSION_MAX_DAYS = int(os.getenv("SESSION_MAX_DAYS", "7"))
 MOBILE_ACCESS_DAYS = max(1, min(int(os.getenv("MOBILE_ACCESS_DAYS", "7")), 7))
 MOBILE_APP_ORIGINS = {"https://localhost", "capacitor://localhost"}
