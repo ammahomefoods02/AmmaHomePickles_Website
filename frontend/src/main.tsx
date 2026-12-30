@@ -3734,6 +3734,7 @@ function Account() {
   
   const [savingMarketingConsent, setSavingMarketingConsent] =
     useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
 
   const [orders, setOrders] = useState<any[]>([]);
@@ -3935,7 +3936,30 @@ function Account() {
     }
   };
 
-const updateMarketingConsent = async (enabled: boolean) => {
+const deleteAccount = async () => {
+    if (!window.confirm(
+      "Permanently delete your Amma Home Foods account? Your saved addresses, profile details, device registrations and notifications will be deleted. Completed order records may be retained in anonymized form where legally required. This cannot be undone."
+    )) return;
+    if (deletingAccount) return;
+    setDeletingAccount(true);
+    try {
+      await api("/auth/account/delete", {
+        method: "POST",
+        body: JSON.stringify({ confirmation: "DELETE" }),
+      });
+      localStorage.removeItem("ahf:payment-recovery");
+      localStorage.removeItem("lastOrder");
+      await logout();
+      showToast("Your account has been deleted.");
+      window.location.assign("/");
+    } catch (error: any) {
+      showToast(error?.message || "Unable to delete your account. Please try again.", "error");
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
+
+  const updateMarketingConsent = async (enabled: boolean) => {
   try {
     setSavingMarketingConsent(true);
 
@@ -4057,6 +4081,26 @@ const updateMarketingConsent = async (enabled: boolean) => {
           </button>
 
         </div>
+
+        {user?.role !== "admin" && (
+          <section className="accountcard" style={{ marginBottom: 22, padding: 22, border: "1px solid #f1caca" }}>
+            <h3 style={{ color: "#a83232", marginTop: 0 }}>Delete account</h3>
+            <p style={{ margin: "8px 0 14px", color: "#68756c" }}>
+              Permanently remove your customer account and saved personal information. Completed transaction records may be retained in anonymized form where legally required. Active orders must be completed or cancelled first.
+            </p>
+            <button
+              type="button"
+              onClick={() => void deleteAccount()}
+              disabled={deletingAccount}
+              style={{ minHeight: 44, borderRadius: 10, border: "1px solid #efcaca", background: "#fff3f3", color: "#a83232", padding: "0 16px", fontWeight: 700, opacity: deletingAccount ? 0.6 : 1 }}
+            >
+              {deletingAccount ? "Deleting account…" : "Delete my account"}
+            </button>
+            <p style={{ margin: "10px 0 0", fontSize: 12 }}>
+              <a href="/delete-account" style={{ color: "#286744", textDecoration: "underline" }}>Account deletion instructions</a>
+            </p>
+          </section>
+        )}
 
         {paymentRecovery?.orderId && (
           <section className="accountcard" style={{ marginBottom: 22, padding: 22 }}>
