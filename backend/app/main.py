@@ -3628,7 +3628,7 @@ def delete_customer_account(
         db.password_otps.delete_many({"email": email})
     db.android_push_tokens.delete_many({"user_id": {"$in": owner_ids}})
     db.android_push_deliveries.delete_many({"user_id": {"$in": owner_ids}})
-    db.customer_notifications.delete_many({"user_id": user_id})
+    db.customer_notifications.delete_many({"user_id": {"$in": owner_ids}})
     db.marketing_delivery_logs.delete_many({
         "$or": [{"customer_id": user_id}, {"customer_id": str(user_id)}, {"user_id": user_id}, {"user_id": str(user_id)}],
     })
