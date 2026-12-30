@@ -3574,6 +3574,122 @@ def logout(request: Request, response: Response, u=Depends(auth)):
     return {"ok": True, "message": "Logged out successfully."}
 
 
+class AccountDeletionIn(BaseModel):
+    confirmation: Literal["DELETE"]
+
+
+@app.post("/api/auth/account/delete")
+def delete_customer_account(
+    payload: AccountDeletionIn,
+    request: Request,
+    response: Response,
+    u=Depends(auth),
+):
+    """
+    Permanently delete a customer account and its directly identifying profile data.
+    Completed order records are retained only as anonymized transaction records.
+    Active orders must be completed or cancelled before deletion can proceed.
+    """
+    if u.get("role") != "customer":
+        raise HTTPException(403, "Only customer accounts can be deleted here.")
+    if payload.confirmation != "DELETE":
+        raise HTTPException(400, "Account deletion confirmation is required.")
+
+    user_id = u["_id"]
+    email = str(u.get("email") or "").strip().lower()
+    active_order = db.orders.find_one({
+        "user_id": user_id,
+        "status": {"$in": [
+            "pending", "payment_pending", "confirmed", "processing",
+            "packed", "ready_to_ship", "shipped", "out_for_delivery",
+        ]},
+    }, {"_id": 1, "order_number": 1, "status": 1})
+    if active_order:
+        raise HTTPException(
+            409,
+            "Your account cannot be deleted while an order is being processed or delivered. "
+            "Wait until the order is delivered or cancelled, then submit the deletion request again.",
+        )
+
+    deleted_at = now()
+
+    # Revoke every browser and Android session before removing the account.
+    db.sessions.update_many(
+        {"user_id": str(user_id), "revoked_at": None},
+        {"$set": {"revoked_at": deleted_at, "revocation_reason": "account_deleted"}},
+    )
+    db.sessions.delete_many({"user_id": str(user_id)})
+
+    # Remove saved delivery details, device identifiers, notifications and marketing history.
+    db.addresses.delete_many({"user_id": user_id})
+    db.android_push_tokens.delete_many({"user_id": user_id})
+    db.android_push_deliveries.delete_many({"user_id": user_id})
+    db.customer_notifications.delete_many({"user_id": user_id})
+    db.marketing_delivery_logs.delete_many({
+        "$or": [{"customer_id": user_id}, {"user_id": user_id}],
+    })
+
+    # Remove email delivery logs that identify this customer's address.
+    if email:
+        db.email_logs.delete_many({"$or": [
+            {"email": email}, {"to": email}, {"recipient": email},
+            {"recipient_email": email},
+        ]})
+
+    # Preserve legally/financially necessary completed transaction details,
+    # but remove the account link and customer-identifying delivery/contact fields.
+    db.orders.update_many(
+        {"user_id": user_id},
+        {
+            "$set": {
+                "user_id": None,
+                "customer_name": "Deleted Customer",
+                "email": "",
+                "phone": "",
+                "shipping": {
+                    "name": "Deleted Customer",
+                    "phone": "",
+                    "address": "",
+                    "city": "",
+                    "state": "",
+                    "pincode": "",
+                },
+                "account_deleted_at": deleted_at,
+                "account_data_anonymized": True,
+            },
+            "$unset": {
+                "customer_email": "",
+                "customer_phone": "",
+                "customer_address": "",
+                "billing_address": "",
+                "shipping_address": "",
+                "invoice_email": "",
+                "delivery_instructions": "",
+            },
+        },
+    )
+
+    # Delete the customer record last so a partial cleanup does not leave an
+    # inaccessible account that can no longer authenticate for a retry.
+    result = db.users.delete_one({"_id": user_id, "role": "customer"})
+    if result.deleted_count != 1:
+        raise HTTPException(409, "The customer account could not be deleted. Please contact support.")
+
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/", secure=IS_PRODUCTION, httponly=True, samesite="lax")
+    response.delete_cookie("ahf_session", path="/", httponly=True, samesite="lax")
+    security_event(
+        "customer_account_deleted",
+        request,
+        "Customer account and directly identifying profile data deleted; completed orders anonymized.",
+        "info",
+        f"account-deleted:{user_id}",
+    )
+    return {
+        "ok": True,
+        "message": "Your Amma Home Foods account has been deleted. Completed transaction records may be retained in anonymized form where required by law.",
+    }
+
+
 # =========================================================
 # FORGOT PASSWORD — SEND OTP
 # =========================================================
