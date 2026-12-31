@@ -1931,10 +1931,22 @@ function Login() {
     authStateRevision += 1;
     setLoading(false);
     if (r.csrf_token) setCsrfToken(r.csrf_token);
-    if (r.user) localStorage.setItem("user", JSON.stringify(r.user));
-    setUser(r.user);
-    showToast(`Welcome back, ${r.user?.name || "Customer"}!`);
-    nav(r.user?.role === "admin" ? "/admin" : "/account");
+
+    // Resolve the final role from the newly-created server session, not the
+    // potentially stale user object returned by the login/2FA response.
+    let authenticatedUser = r.user;
+    try {
+      const session = await api("/auth/me");
+      if (session?.user) authenticatedUser = session.user;
+    } catch (error) {
+      console.error("Could not refresh authenticated user after login:", error);
+    }
+
+    if (!authenticatedUser) throw new Error("The authenticated session could not be loaded.");
+    localStorage.setItem("user", JSON.stringify(authenticatedUser));
+    setUser(authenticatedUser);
+    showToast(`Welcome back, ${authenticatedUser?.name || "Customer"}!`);
+    nav(authenticatedUser?.role === "admin" ? "/admin" : "/account", { replace: true });
 
     // A payment may have been captured even if the browser session expired
     // before the checkout callback could verify it. Reconcile only through
