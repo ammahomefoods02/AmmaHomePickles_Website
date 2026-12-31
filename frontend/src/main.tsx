@@ -8366,7 +8366,7 @@ function ProductAdmin({ products, reload }: any) {
 function CustomerLoginRoute() {
   const { user, authReady } = useApp();
   if (!authReady) return <div style={{ minHeight: "60vh", display: "grid", placeItems: "center" }}>Loading your secure session…</div>;
-  return user ? <Navigate to="/account" replace /> : <Login />;
+  return user ? <Navigate to={user.role === "admin" ? "/admin" : "/account"} replace /> : <Login />;
 }
 
 function BulkOrderRoute() { const { add } = useApp(); return <BulkOrder onAdd={add} />; }
