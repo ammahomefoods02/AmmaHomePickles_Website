@@ -5609,7 +5609,7 @@ function AdminCollectionView({
 }
 
 function Admin() {
-  const { user, logout } = useApp();
+  const { user, setUser, authReady, logout } = useApp();
 
   const [tab, setTab] = useState("dashboard");
   const [mobileAdminOpen, setMobileAdminOpen] = useState(false);
@@ -5637,6 +5637,32 @@ function Admin() {
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
+  const [adminAccessChecked, setAdminAccessChecked] = useState(false);
+
+  // Re-check the server session before redirecting away from /admin.
+  // The server is authoritative; an outdated in-memory customer profile
+  // must not override a valid admin session after 2FA.
+  useEffect(() => {
+    let active = true;
+    if (!authReady) return () => { active = false; };
+    if (user?.role === "admin") {
+      setAdminAccessChecked(true);
+      return () => { active = false; };
+    }
+
+    setAdminAccessChecked(false);
+    api("/auth/me")
+      .then((result: any) => {
+        if (!active) return;
+        if (result?.user) setUser(result.user);
+        setAdminAccessChecked(true);
+      })
+      .catch(() => {
+        if (active) setAdminAccessChecked(true);
+      });
+
+    return () => { active = false; };
+  }, [authReady, user?.role, setUser]);
 
   const load = async () => {
     setLoading(true);
@@ -5710,8 +5736,11 @@ function Admin() {
     return () => clearInterval(timer);
   }, [user]);
 
-  if (!user) return <Navigate to="/login" />;
-  if (user.role !== "admin") return <Navigate to="/account" />;
+  if (!authReady || !adminAccessChecked) {
+    return <div role="status" aria-live="polite" className="loading">Verifying administrator session…</div>;
+  }
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role !== "admin") return <Navigate to="/account" replace />;
 
   const change = async (id: string, status: string) => {
     await api(`/admin/orders/${id}/status`, {
