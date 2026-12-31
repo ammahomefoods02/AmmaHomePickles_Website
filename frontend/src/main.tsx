@@ -1931,16 +1931,26 @@ function Login() {
     authStateRevision += 1;
     setLoading(false);
     if (r.csrf_token) setCsrfToken(r.csrf_token);
-    if (r.user) localStorage.setItem("user", JSON.stringify(r.user));
-    setUser(r.user);
-    showToast(`Welcome back, ${r.user?.name || "Customer"}!`);
-    nav(r.user?.role === "admin" ? "/admin" : "/account");
+
+    // The login/2FA response can contain a stale or incomplete user snapshot.
+    // Resolve the newly issued cookie session before choosing a protected route.
+    let authenticatedUser = r.user || null;
+    try {
+      const currentSession: any = await api("/auth/me");
+      if (currentSession?.user) authenticatedUser = currentSession.user;
+    } catch (error) {
+      console.warn("Could not refresh the authenticated profile after login:", error);
+    }
+    if (authenticatedUser) localStorage.setItem("user", JSON.stringify(authenticatedUser));
+    setUser(authenticatedUser);
+    showToast(`Welcome back, ${authenticatedUser?.name || "Customer"}!`);
+    nav(authenticatedUser?.role === "admin" ? "/admin" : "/account", { replace: true });
 
     // A payment may have been captured even if the browser session expired
     // before the checkout callback could verify it. Reconcile only through
     // the authenticated server endpoint; never trust browser payment status.
     const recoveryKey = "ahf:payment-recovery";
-    if (r.user?.role !== "admin") {
+    if (authenticatedUser?.role !== "admin") {
       let pending: { orderId?: string; orderNumber?: string } | null = null;
       try {
         pending = JSON.parse(localStorage.getItem(recoveryKey) || "null");
@@ -8354,7 +8364,8 @@ function ProductAdmin({ products, reload }: any) {
 function CustomerLoginRoute() {
   const { user, authReady } = useApp();
   if (!authReady) return <div style={{ minHeight: "60vh", display: "grid", placeItems: "center" }}>Loading your secure session…</div>;
-  return user ? <Navigate to="/account" replace /> : <Login />;
+  if (user) return <Navigate to={user.role === "admin" ? "/admin" : "/account"} replace />;
+  return <Login />;
 }
 
 function BulkOrderRoute() { const { add } = useApp(); return <BulkOrder onAdd={add} />; }
