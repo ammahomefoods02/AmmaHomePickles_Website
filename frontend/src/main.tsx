@@ -185,6 +185,8 @@ let csrfToken: string | null = sessionStorage.getItem("ahf:csrf") || null;
 // These flags let protected API requests notify the app when the server session expires.
 let hasAuthenticatedBrowserSession = false;
 let sessionExpiryHandled = false;
+// Prevent an older initial /auth/me request from overwriting a newer login/logout.
+let authStateRevision = 0;
 const notifySessionExpiry = (path: string, status: number) => {
   if (status !== 401 || !hasAuthenticatedBrowserSession || sessionExpiryHandled || path.startsWith("/auth/")) return;
   window.dispatchEvent(new CustomEvent("ahf-session-expired"));
@@ -355,10 +357,11 @@ function Provider({ children }: { children: React.ReactNode }) {
   );
   useEffect(() => {
     let active = true;
+    const restoreRevision = authStateRevision;
     const restoreSession = async () => {
       try {
         const result: any = await api("/auth/me");
-        if (!active) return;
+        if (!active || authStateRevision !== restoreRevision) return;
         if (result?.user && !csrfToken) {
           try {
             const recovered: any = await api("/auth/csrf/recover", { method: "POST" });
@@ -371,7 +374,7 @@ function Provider({ children }: { children: React.ReactNode }) {
         }
         if (active) setUser(result?.user || null);
       } catch (error) {
-        if (active) {
+        if (active && authStateRevision === restoreRevision) {
           const hadStoredUser = Boolean(localStorage.getItem("user"));
           setUser(null);
           if ((error as any)?.status === 401 && hadStoredUser) {
@@ -387,6 +390,7 @@ function Provider({ children }: { children: React.ReactNode }) {
     void restoreSession();
     const onStorage = (event: StorageEvent) => {
       if (event.key === "ahf:logout" && event.newValue) {
+        authStateRevision += 1;
         setUser(null);
         setCsrfToken(null);
         setAuthReady(true);
@@ -403,6 +407,7 @@ function Provider({ children }: { children: React.ReactNode }) {
     const handleSessionExpired = () => {
       if (!hasAuthenticatedBrowserSession || sessionExpiryHandled) return;
       sessionExpiryHandled = true;
+      authStateRevision += 1;
       hasAuthenticatedBrowserSession = false;
       localStorage.removeItem("user");
       setCsrfToken(null);
@@ -448,6 +453,7 @@ function Provider({ children }: { children: React.ReactNode }) {
       ),
     );
   const logout = async () => {
+    authStateRevision += 1;
     hasAuthenticatedBrowserSession = false;
     sessionExpiryHandled = true;
     try { await api("/auth/logout", { method: "POST" }); } catch (error) { console.error("Logout notification failed:", error); }
@@ -1922,6 +1928,7 @@ function Login() {
   const [resending, setResending] = useState(false);
 
   const finishAuth = async (r: any) => {
+    authStateRevision += 1;
     setLoading(false);
     if (r.csrf_token) setCsrfToken(r.csrf_token);
     if (r.user) localStorage.setItem("user", JSON.stringify(r.user));
@@ -2018,6 +2025,7 @@ function Login() {
         setAdmin2faStep("none");
         setAdmin2faSetupToken("");
         setAdmin2faCode("");
+        authStateRevision += 1;
         if (r.csrf_token) setCsrfToken(r.csrf_token);
         if (r.user) localStorage.setItem("user", JSON.stringify(r.user));
         setUser(r.user);
@@ -2100,6 +2108,7 @@ function Login() {
         }
       );
 
+      authStateRevision += 1;
       if (r.csrf_token) setCsrfToken(r.csrf_token);
       if (r.user) localStorage.setItem("user", JSON.stringify(r.user));
       setUser(r.user);
