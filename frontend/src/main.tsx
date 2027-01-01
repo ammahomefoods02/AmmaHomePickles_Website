@@ -7219,10 +7219,30 @@ function OrderDrawer({
       const r = await api(`/admin/orders/${full._id}/shiprocket`, { method: "POST" });
       const latest = r?.order || r;
       setFull((current: any) => ({ ...current, ...latest, shiprocket: r }));
-      setMsg("Shiprocket order created. Assign a courier to generate the AWB.");
+      setMsg(
+        r?.ok === false
+          ? (r?.message || "Shiprocket did not return a complete shipment. Use Recover Existing Shipment; do not create another shipment.")
+          : (r?.message || "Shiprocket shipment created. Assign a courier to generate the AWB.")
+      );
       await reload();
     } catch (e: any) {
       setMsg(e.message || "Could not create the Shiprocket shipment.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const reconcileShipment = async () => {
+    setBusy(true);
+    setMsg("");
+    try {
+      const r = await api(`/admin/orders/${full._id}/shiprocket/reconcile`, {
+        method: "POST",
+      });
+      if (r?.order) setFull((current: any) => ({ ...current, ...r.order }));
+      setMsg(r?.message || "Shiprocket reconciliation completed.");
+      await reload();
+    } catch (e: any) {
+      setMsg(e.message || "Could not recover the existing Shiprocket shipment.");
     } finally {
       setBusy(false);
     }
@@ -7409,10 +7429,20 @@ function OrderDrawer({
             <br />
             Shipment created: {full.shiprocket_created_at ? formatIST(full.shiprocket_created_at) : "_"}
           </p>
-          {!full.shipment_id && (
+          {!full.shipment_id && !full.shiprocket_order_id && !full.shiprocket_created_at && !["created", "order_created"].includes(String(full.shiprocket_status || "").toLowerCase()) && (
             <button className="btn secondary wide" disabled={busy} onClick={ship}>
               Create Shiprocket Shipment
             </button>
+          )}
+          {!full.shipment_id && (full.shiprocket_order_id || full.shiprocket_created_at || ["created", "order_created"].includes(String(full.shiprocket_status || "").toLowerCase())) && (
+            <div className="draweractions" style={{ marginTop: 10 }}>
+              <p role="status">
+                A Shiprocket creation attempt is already recorded, but its shipment ID is missing. Recover the existing record before any further shipment action.
+              </p>
+              <button className="btn secondary wide" disabled={busy} onClick={reconcileShipment}>
+                {busy ? "Checking Shiprocket…" : "Recover Existing Shipment Details"}
+              </button>
+            </div>
           )}
           {full.shipment_id && (
             <>
