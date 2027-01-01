@@ -6506,6 +6506,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
         bulk_campaign = db.bulk_order_campaigns.find_one({"_id": bulk_campaign_oid, "is_active": True})
         if not bulk_campaign:
             raise HTTPException(409, "This festival bulk campaign is no longer active.")
+        if not bulk_campaign.get("storefront_enabled", False):
+            raise HTTPException(409, "Festival bulk ordering has not opened yet.")
         bulk_minimum = max(1, int(bulk_campaign.get("minimum_packs", 10) or 10))
         start_at = parse_offer_datetime(bulk_campaign.get("start_at"))
         end_at = parse_offer_datetime(bulk_campaign.get("end_at"))
@@ -10638,6 +10640,7 @@ class BulkCampaignIn(BaseModel):
     start_at: Optional[str] = Field(default=None, max_length=40)
     end_at: Optional[str] = Field(default=None, max_length=40)
     is_active: bool = False
+    storefront_enabled: bool = False
     allow_direct_order: bool = True
     allow_enquiry: bool = True
     minimum_packs: int = Field(default=1, ge=1, le=10000)
@@ -10668,7 +10671,7 @@ def public_bulk_order_campaign():
             "eyebrow": "AMMA HOME FOODS · FESTIVAL SPECIAL",
             "hero_title": "Festival Bulk Orders",
             "hero_subtitle": "Explore our complete catalogue and order in bulk for celebrations, schools, offices and events.",
-            "is_active": True, "allow_direct_order": True, "allow_enquiry": True,
+            "is_active": False, "storefront_enabled": False, "allow_direct_order": False, "allow_enquiry": False,
             "minimum_packs": 1, "bulk_prices": {}, "categories": [], "product_ids": [],
             "payment_policy": "full_payment_before_production",
         }
@@ -10754,10 +10757,18 @@ class BulkProductionUpdateIn(BaseModel):
 def bulk_order_catalogue():
     """Return active products with campaign-only prices; regular product records remain unchanged."""
     campaign = public_bulk_order_campaign()
+    if not campaign.get("storefront_enabled", False):
+        return []
     bulk_prices = campaign.get("bulk_prices") or {}
     rows = db.products.find({"is_active": True}).sort([("category", ASCENDING), ("name", ASCENDING)])
     result = []
+    allowed_categories = campaign.get("categories") or []
+    allowed_products = [str(value) for value in (campaign.get("product_ids") or [])]
     for row in rows:
+        if allowed_categories and str(row.get("category") or "").casefold() not in {str(value).casefold() for value in allowed_categories}:
+            continue
+        if allowed_products and str(row.get("_id")) not in allowed_products:
+            continue
         product = clean_product_doc(row)
         overrides = bulk_prices.get(str(row.get("_id")), {})
         if overrides:
@@ -10777,6 +10788,8 @@ def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
         raise HTTPException(400, "Enter a valid Indian mobile number.")
     bulk_campaign = None
     bulk_minimum = 1
+    if not payload.campaign_id:
+        raise HTTPException(409, "Festival bulk ordering is currently unavailable.")
     if payload.campaign_id:
         try:
             campaign_oid = __import__("bson").ObjectId(payload.campaign_id)
@@ -10785,6 +10798,8 @@ def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
         bulk_campaign = db.bulk_order_campaigns.find_one({"_id": campaign_oid, "is_active": True})
         if not bulk_campaign:
             raise HTTPException(409, "This festival bulk campaign is no longer active.")
+        if not bulk_campaign.get("storefront_enabled", False):
+            raise HTTPException(409, "Festival bulk ordering has not opened yet.")
         bulk_minimum = max(1, int(bulk_campaign.get("minimum_packs", 10) or 10))
         start_at = parse_offer_datetime(bulk_campaign.get("start_at"))
         end_at = parse_offer_datetime(bulk_campaign.get("end_at"))
