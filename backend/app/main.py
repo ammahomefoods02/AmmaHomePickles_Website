@@ -10676,9 +10676,24 @@ def public_bulk_order_campaign():
 def admin_bulk_campaigns(u=Depends(admin_user)):
     return [clean_doc(x) for x in db.bulk_order_campaigns.find({}).sort([("updated_at", DESCENDING)])]
 
+def validate_bulk_campaign_prices(prices):
+    for variants in (prices or {}).values():
+        if not isinstance(variants, dict):
+            raise HTTPException(400, "Festival bulk prices must be grouped by product and pack size.")
+        for value in variants.values():
+            try:
+                amount = float(value)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "Festival bulk prices must be valid amounts.")
+            if not __import__("math").isfinite(amount) or amount <= 0:
+                raise HTTPException(400, "Festival bulk prices must be greater than zero.")
+    return prices or {}
+
+
 @app.post("/api/admin/bulk-orders/campaigns")
 def admin_create_bulk_campaign(payload: BulkCampaignIn, u=Depends(admin_user)):
     data = payload.model_dump()
+    data["bulk_prices"] = validate_bulk_campaign_prices(data.get("bulk_prices"))
     if data["is_active"]:
         db.bulk_order_campaigns.update_many({}, {"$set": {"is_active": False, "updated_at": now()}})
     stamp = now()
@@ -10696,6 +10711,7 @@ def admin_update_bulk_campaign(campaign_id: str, payload: BulkCampaignIn, u=Depe
     if payload.is_active:
         db.bulk_order_campaigns.update_many({"_id": {"$ne": oid}}, {"$set": {"is_active": False, "updated_at": now()}})
     data = payload.model_dump()
+    data["bulk_prices"] = validate_bulk_campaign_prices(data.get("bulk_prices"))
     data.update({"updated_at": now(), "updated_by": u["_id"]})
     result = db.bulk_order_campaigns.find_one_and_update(
         {"_id": oid}, {"$set": data},
