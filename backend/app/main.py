@@ -53,6 +53,7 @@ MONGO_URI=os.getenv("MONGO_URI","")
 JWT_SECRET=os.getenv("JWT_SECRET","CHANGE_ME")
 FRONTEND_URL=os.getenv("FRONTEND_URL","http://localhost:5173")
 BACKEND_URL=os.getenv("BACKEND_URL","https://api.ammahomepickles.in").rstrip("/")
+IS_PRODUCTION = BACKEND_URL.startswith("https://") and os.getenv("ENVIRONMENT", "production").lower() != "development"
 
 # Permanent product-image storage using Cloudinary.
 def clean_product_doc(document: dict):
@@ -124,17 +125,26 @@ def _public_catalog_cache_set(key: str, value):
     except Exception:
         pass
 
-app=FastAPI(title="Amma Home Foods API", version="5.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=[
-    FRONTEND_URL,
-    "https://ammahomepickles.in",
-    "https://www.ammahomepickles.in",
-    "https://ammahomepickles-website.pages.dev",
-    "https://app.ammahomepickles.in",
-    "http://localhost:5173",
-    "https://localhost",
-    "capacitor://localhost",
-], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+from app.security_config import build_cors_origins
+
+# Interactive API documentation is disabled in production by default.
+# Set API_DOCS_ENABLED=true only when there is an operational need to expose it.
+API_DOCS_ENABLED = os.getenv("API_DOCS_ENABLED", "false").strip().lower() == "true"
+DOCS_ENABLED = (not IS_PRODUCTION) or API_DOCS_ENABLED
+app=FastAPI(
+    title="Amma Home Foods API",
+    version="5.0.0",
+    docs_url="/docs" if DOCS_ENABLED else None,
+    redoc_url="/redoc" if DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if DOCS_ENABLED else None,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=build_cors_origins(FRONTEND_URL, IS_PRODUCTION),
+    allow_credentials=True,
+    allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 def _public_catalog_cache_invalidate():
     """Clear only public catalogue cache entries after product changes."""
@@ -286,7 +296,6 @@ def oid(s): return str(s)
 def token_for(user):
     return jwt.encode({"sub":str(user["_id"]), "role":user.get("role","customer"), "exp":datetime.now(timezone.utc)+timedelta(minutes=int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES","10080")))}, JWT_SECRET, algorithm="HS256")
 
-IS_PRODUCTION = BACKEND_URL.startswith("https://") and os.getenv("ENVIRONMENT", "production").lower() != "development"
 SESSION_COOKIE_NAME = "__Host-ahf_session" if IS_PRODUCTION else "ahf_session"
 SESSION_IDLE_MINUTES = 10080  # Keep browser sessions across app/browser restarts; absolute expiry remains SESSION_MAX_DAYS.
 SESSION_MAX_DAYS = int(os.getenv("SESSION_MAX_DAYS", "7"))

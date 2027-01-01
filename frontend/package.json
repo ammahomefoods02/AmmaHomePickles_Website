@@ -19,7 +19,6 @@
   "devDependencies": {
     "@types/react": "latest",
     "@types/react-dom": "latest",
-    "@vitejs/plugin-react": "latest",
     "typescript": "latest",
     "vite": "^8.3.5"
   }
