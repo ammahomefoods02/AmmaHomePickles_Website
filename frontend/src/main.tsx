@@ -8411,7 +8411,7 @@ function CustomerLoginRoute() {
   return user ? <Navigate to={user.role === "admin" ? "/admin" : "/account"} replace /> : <Login />;
 }
 
-function BulkOrderRoute() { const { add } = useApp(); return <BulkOrder onAdd={add} />; }
+function BulkOrderRoute() { return <BulkOrder />; }
 
 function App() {
   return (
