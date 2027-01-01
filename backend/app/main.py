@@ -8548,24 +8548,35 @@ def shiprocket_create(
         {
             "_id": oid_obj,
 
-            # Still not created.
-            "shiprocket_order_id": {
-                "$exists": False
-            },
-
-            "shipment_id": {
-                "$exists": False
-            },
-
-            # Claim if unlocked, or if a timestamped lock is stale.
-            # A lock with no timestamp is deliberately NOT reclaimed.
-            "$or": [
-                {"shiprocket_create_lock": {"$ne": True}},
+            # Treat missing, null, and empty IDs as not yet created.
+            # MongoDB $exists:false alone does not match fields set to null.
+            "$and": [
                 {
-                    "shiprocket_create_lock": True,
-                    "shiprocket_create_started_at": {
-                        "$lte": stale_lock_before
-                    },
+                    "$or": [
+                        {"shiprocket_order_id": {"$exists": False}},
+                        {"shiprocket_order_id": None},
+                        {"shiprocket_order_id": ""},
+                    ],
+                },
+                {
+                    "$or": [
+                        {"shipment_id": {"$exists": False}},
+                        {"shipment_id": None},
+                        {"shipment_id": ""},
+                    ],
+                },
+                # Claim if unlocked, or if a timestamped lock is stale.
+                # A recent lock remains protected against concurrent creates.
+                {
+                    "$or": [
+                        {"shiprocket_create_lock": {"$ne": True}},
+                        {
+                            "shiprocket_create_lock": True,
+                            "shiprocket_create_started_at": {
+                                "$lte": stale_lock_before
+                            },
+                        },
+                    ],
                 },
             ],
         },
