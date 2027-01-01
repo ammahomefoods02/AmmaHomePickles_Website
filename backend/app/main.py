@@ -6524,7 +6524,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
         if bulk_campaign:
             allowed_categories = bulk_campaign.get("categories") or []
             allowed_products = [str(value) for value in (bulk_campaign.get("product_ids") or [])]
-            if allowed_categories and p.get("category") not in allowed_categories:
+            if allowed_categories and str(p.get("category") or "").casefold() not in {str(value).casefold() for value in allowed_categories}:
                 raise HTTPException(400, "This product is not included in the selected festival catalogue.")
             if allowed_products and str(p.get("_id")) not in allowed_products:
                 raise HTTPException(400, "This product is not included in the selected festival catalogue.")
@@ -10784,7 +10784,7 @@ def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
         if bulk_campaign:
             allowed_categories = bulk_campaign.get("categories") or []
             allowed_products = [str(value) for value in (bulk_campaign.get("product_ids") or [])]
-            if allowed_categories and product.get("category") not in allowed_categories:
+            if allowed_categories and str(product.get("category") or "").casefold() not in {str(value).casefold() for value in allowed_categories}:
                 raise HTTPException(400, "This product is not included in the selected festival catalogue.")
             if allowed_products and str(product.get("_id")) not in allowed_products:
                 raise HTTPException(400, "This product is not included in the selected festival catalogue.")
