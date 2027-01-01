@@ -7833,6 +7833,97 @@ def shiprocket_token():
     return token
 
 
+def shiprocket_find_existing_order(order_number, token):
+    """
+    Read-only recovery lookup. Never creates or modifies a Shiprocket order.
+    Shiprocket's search parameter matches the seller/channel order ID.
+    """
+    try:
+        response = requests.get(
+            "https://apiv2.shiprocket.in/v1/external/orders",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"search": str(order_number), "per_page": 20},
+            timeout=20,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not verify the existing order in Shiprocket. No new shipment was created.",
+        ) from exc
+
+    if not isinstance(payload, dict) or payload.get("success") is False:
+        raise HTTPException(
+            status_code=502,
+            detail="Shiprocket could not confirm the order lookup. No new shipment was created.",
+        )
+
+    records = payload.get("data") or []
+    if isinstance(records, dict):
+        records = [records]
+    if not isinstance(records, list):
+        records = []
+
+    wanted = str(order_number).strip()
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        references = (
+            record.get("channel_order_id"),
+            record.get("custom_order_id"),
+            record.get("api_order_id"),
+        )
+        if not any(str(value or "").strip() == wanted for value in references):
+            continue
+
+        shipments = record.get("shipments") or []
+        if isinstance(shipments, dict):
+            shipments = [shipments]
+        shipment = next(
+            (
+                item for item in shipments
+                if isinstance(item, dict) and (item.get("id") or item.get("shipment_id"))
+            ),
+            {},
+        )
+        awb_data = record.get("awb_data") or {}
+        if not isinstance(awb_data, dict):
+            awb_data = {}
+
+        shipment_id = shipment.get("id") or shipment.get("shipment_id")
+        awb = (
+            shipment.get("awb")
+            or shipment.get("awb_code")
+            or awb_data.get("awb")
+            or awb_data.get("awb_code")
+        )
+        courier = (
+            shipment.get("courier")
+            or shipment.get("courier_name")
+            or awb_data.get("courier_name")
+        )
+        if isinstance(courier, dict):
+            courier = courier.get("name") or courier.get("courier_name")
+
+        shiprocket_order_id = record.get("id") or record.get("order_id")
+        tracking_url = (
+            awb_data.get("tracking_url")
+            or shipment.get("tracking_url")
+            or (f"https://shiprocket.co/tracking/{awb}" if awb else None)
+        )
+        return {
+            "shiprocket_order_id": shiprocket_order_id,
+            "shipment_id": shipment_id,
+            "awb": awb,
+            "courier": courier,
+            "tracking_url": tracking_url,
+            "shiprocket_record": record,
+        }
+
+    return None
+
+
 def shiprocket_create_for_order(o):
     """
     Create exactly one Shiprocket order for an existing Amma Home Foods
@@ -8076,6 +8167,51 @@ def shiprocket_create_for_order(o):
     token = shiprocket_token()
 
     # ---------------------------------------------------------
+    # RECOVER BEFORE CREATE
+    # ---------------------------------------------------------
+    # A previous request may have reached Shiprocket even if our process
+    # failed before saving its response. Search first to avoid duplicates.
+    existing = shiprocket_find_existing_order(
+        order_number_value,
+        token,
+    )
+    if existing:
+        recovered_at = now()
+        recovered_update = {
+            "shiprocket": existing.get("shiprocket_record"),
+            "shiprocket_order_id": existing.get("shiprocket_order_id"),
+            "shipment_id": existing.get("shipment_id"),
+            "awb": existing.get("awb"),
+            "courier": existing.get("courier"),
+            "tracking_url": existing.get("tracking_url"),
+            "shiprocket_status": (
+                "awb_assigned" if existing.get("awb")
+                else "ready_to_ship" if existing.get("shipment_id")
+                else "order_created"
+            ),
+            "shiprocket_created_at": o.get("shiprocket_created_at") or recovered_at,
+            "shiprocket_error": None,
+            "shiprocket_create_lock": False,
+            "updated_at": recovered_at,
+        }
+        db.orders.update_one({"_id": o["_id"]}, {"$set": recovered_update})
+        recovered_order = db.orders.find_one({"_id": o["_id"]}) or o
+        return {
+            "ok": bool(existing.get("shipment_id")),
+            "recovered_existing": True,
+            "message": (
+                "Existing Shiprocket shipment details recovered."
+                if existing.get("shipment_id")
+                else "Shiprocket order exists, but no shipment ID is available yet. Review it in Shiprocket before taking further action."
+            ),
+            **{key: recovered_update.get(key) for key in (
+                "shiprocket_order_id", "shipment_id", "awb",
+                "courier", "tracking_url", "shiprocket_status"
+            )},
+            "order": clean_doc(recovered_order),
+        }
+
+    # ---------------------------------------------------------
     # CREATE SHIPROCKET ORDER
     # ---------------------------------------------------------
     create_url = (
@@ -8188,6 +8324,20 @@ def shiprocket_create_for_order(o):
             f"https://shiprocket.co/tracking/{awb}"
         )
 
+    # If the create response is incomplete, reconcile through Shiprocket's
+    # read-only order search using our exact channel order number.
+    if not shiprocket_order_id or not shipment_id:
+        existing = shiprocket_find_existing_order(
+            order_number_value,
+            token,
+        )
+        if existing:
+            shiprocket_order_id = shiprocket_order_id or existing.get("shiprocket_order_id")
+            shipment_id = shipment_id or existing.get("shipment_id")
+            awb = awb or existing.get("awb")
+            courier = courier or existing.get("courier")
+            tracking_url = tracking_url or existing.get("tracking_url")
+
     if not shiprocket_order_id:
         print(
             "[SHIPROCKET] create response did not contain "
@@ -8214,9 +8364,9 @@ def shiprocket_create_for_order(o):
         "tracking_url": tracking_url,
 
         "shiprocket_status": (
-            "ready_to_ship"
-            if shipment_id
-            else "created"
+            "awb_assigned" if awb
+            else "ready_to_ship" if shipment_id
+            else "order_created"
         ),
 
         "shiprocket_created_at": shiprocket_created_at,
@@ -8266,8 +8416,13 @@ def shiprocket_create_for_order(o):
     )
 
     return {
-        "ok": True,
-        "message": "Shiprocket shipment created successfully",
+        "ok": bool(shiprocket_order_id and shipment_id),
+        "recovered_existing": False,
+        "message": (
+            "Shiprocket shipment created successfully."
+            if shiprocket_order_id and shipment_id
+            else "Shiprocket order was accepted, but the shipment ID is missing. The order was saved for safe reconciliation; do not create another shipment."
+        ),
         "shiprocket_order_id": shiprocket_order_id,
         "shipment_id": shipment_id,
         "awb": awb,
@@ -8542,6 +8697,73 @@ def shiprocket_create(
                 + detail
             ),
         )
+
+
+# =========================================================
+# SHIPROCKET - RECONCILE EXISTING ORDER / SHIPMENT
+# =========================================================
+
+@app.post("/api/admin/orders/{oid}/shiprocket/reconcile")
+def shiprocket_reconcile(
+    oid: str,
+    u=Depends(admin_user),
+):
+    try:
+        oid_obj = __import__("bson").ObjectId(oid)
+    except Exception:
+        raise HTTPException(400, "Invalid order ID")
+
+    order = db.orders.find_one({"_id": oid_obj})
+    if not order:
+        raise HTTPException(404, "Order not found")
+
+    order_number_value = str(order.get("order_number") or "").strip()
+    if not order_number_value:
+        raise HTTPException(400, "Order number is missing")
+
+    token = shiprocket_token()
+    existing = shiprocket_find_existing_order(order_number_value, token)
+    if not existing:
+        return {
+            "ok": False,
+            "found": False,
+            "message": "No matching order was found in Shiprocket. No new shipment was created.",
+            "order": clean_doc(order),
+        }
+
+    stamp = now()
+    shipment_id = existing.get("shipment_id")
+    awb = existing.get("awb")
+    update = {
+        "shiprocket": existing.get("shiprocket_record"),
+        "shiprocket_order_id": existing.get("shiprocket_order_id"),
+        "shipment_id": shipment_id,
+        "awb": awb,
+        "courier": existing.get("courier"),
+        "tracking_url": existing.get("tracking_url"),
+        "shiprocket_status": (
+            "awb_assigned" if awb
+            else "ready_to_ship" if shipment_id
+            else "order_created"
+        ),
+        "shiprocket_created_at": order.get("shiprocket_created_at") or stamp,
+        "shiprocket_error": None,
+        "shiprocket_create_lock": False,
+        "updated_at": stamp,
+    }
+    db.orders.update_one({"_id": oid_obj}, {"$set": update})
+    latest = db.orders.find_one({"_id": oid_obj}) or order
+
+    return {
+        "ok": bool(shipment_id),
+        "found": True,
+        "message": (
+            "Existing Shiprocket shipment recovered. AWB assignment is now available."
+            if shipment_id
+            else "Shiprocket order found, but it has no shipment ID. Check the order in Shiprocket; no new shipment was created."
+        ),
+        "order": clean_doc(latest),
+    }
 
 
 # =========================================================
