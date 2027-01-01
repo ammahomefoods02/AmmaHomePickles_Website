@@ -49,10 +49,10 @@ export default function Checkout() {
   const [couponMessage, setCouponMessage] = useState("");
   const [couponBusy, setCouponBusy] = useState(false);
 
-  const cart: CartItem[] = JSON.parse(
-    localStorage.getItem("cart") || "[]",
-  );
   const isBulkOrder = typeof sessionStorage !== "undefined" && sessionStorage.getItem("ahf:bulk-checkout") === "1";
+  const cart: CartItem[] = JSON.parse(
+    localStorage.getItem(isBulkOrder ? "ahf:bulk-cart" : "cart") || "[]",
+  );
 
   const pricingFor = (item: CartItem) => {
     const variant = item.product.variants?.find((v) => String(v.weight) === String(item.weight));
@@ -177,7 +177,8 @@ const applyCoupon = async () => {
   // Play success sound only for a successfully created COD order
   sessionStorage.setItem(`order_success_sound:${order.id}`, "1");
 
-  localStorage.removeItem("cart");
+  if (isBulkOrder) localStorage.removeItem("ahf:bulk-cart");
+  else localStorage.removeItem("cart");
   localStorage.removeItem("checkoutAddressId");
 
   nav(`/success/${order.id}`);
@@ -218,7 +219,8 @@ const applyCoupon = async () => {
     sessionStorage.setItem(`order_savings:${order.id}`, String(productSavings + couponDiscount));
 
     setLastOrder(order.order_number);
-    localStorage.removeItem("cart");
+    if (isBulkOrder) localStorage.removeItem("ahf:bulk-cart");
+    else localStorage.removeItem("cart");
     localStorage.removeItem("checkoutAddressId");
     sessionStorage.removeItem("ahf:bulk-checkout");
     sessionStorage.removeItem("ahf:bulk-campaign-id");

@@ -2719,7 +2719,7 @@ const grandTotal = total + deliveryCharge;
               </h3>
               <button
                 className="btn primary wide"
-                onClick={() => nav("/checkout")}
+                onClick={() => { sessionStorage.removeItem("ahf:bulk-checkout"); sessionStorage.removeItem("ahf:bulk-campaign-id"); sessionStorage.removeItem("ahf:bulk-campaign"); nav("/checkout"); }}
               >
                 Proceed to Checkout
               </button>
@@ -8411,7 +8411,7 @@ function CustomerLoginRoute() {
   return user ? <Navigate to={user.role === "admin" ? "/admin" : "/account"} replace /> : <Login />;
 }
 
-function BulkOrderRoute() { const { add } = useApp(); return <BulkOrder onAdd={add} />; }
+function BulkOrderRoute() { return <BulkOrder />; }
 
 function App() {
   return (

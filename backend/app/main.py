@@ -6495,7 +6495,9 @@ def create_order(x:OrderIn,u=Depends(auth)):
     if x.is_bulk_order and payment_method != "razorpay":
         raise HTTPException(400, "Bulk orders require full online payment before production.")
     bulk_campaign = None
-    bulk_minimum = 10
+    bulk_minimum = 1
+    if x.is_bulk_order and not x.bulk_campaign_id:
+        raise HTTPException(409, "The festival campaign is unavailable. Please refresh the bulk storefront.")
     if x.is_bulk_order and x.bulk_campaign_id:
         try:
             bulk_campaign_oid = __import__("bson").ObjectId(x.bulk_campaign_id)
@@ -6524,17 +6526,28 @@ def create_order(x:OrderIn,u=Depends(auth)):
         if bulk_campaign:
             allowed_categories = bulk_campaign.get("categories") or []
             allowed_products = [str(value) for value in (bulk_campaign.get("product_ids") or [])]
-            if allowed_categories and p.get("category") not in allowed_categories:
+            if allowed_categories and str(p.get("category") or "").casefold() not in {str(value).casefold() for value in allowed_categories}:
                 raise HTTPException(400, "This product is not included in the selected festival catalogue.")
             if allowed_products and str(p.get("_id")) not in allowed_products:
                 raise HTTPException(400, "This product is not included in the selected festival catalogue.")
         variant=next((v for v in product_catalog_variants(p) if str(v.get("weight"))==str(it.weight)),None)
         if not variant: raise HTTPException(400,f"Variant unavailable: {p['name']} {it.weight}")
         pricing=variant_price_snapshot(p,variant)
-        price=float(pricing["price"])
-        regular=float(pricing["regular_price"])
-        line_discount=float(pricing["discount"])*it.quantity if pricing["offer_applied"] else 0.0
-        items.append({"product_id":p["_id"],"name":p["name"],"weight":it.weight,"quantity":it.quantity,"price":price,"regular_price":regular,"product_discount":round(line_discount,2),"offer_applied":pricing["offer_applied"],"offer_label":pricing["offer_label"]})
+        custom_bulk_price = ((bulk_campaign or {}).get("bulk_prices") or {}).get(str(p["_id"]), {}).get(str(it.weight))
+        if x.is_bulk_order and custom_bulk_price is not None:
+            try:
+                price = round_rupees(custom_bulk_price)
+            except ValueError:
+                raise HTTPException(503, "Festival bulk price configuration is invalid.")
+            if price <= 0:
+                raise HTTPException(400, "Festival bulk prices must be greater than zero.")
+            regular = price
+            line_discount = 0.0
+        else:
+            price=float(pricing["price"])
+            regular=float(pricing["regular_price"])
+            line_discount=float(pricing["discount"])*it.quantity if pricing["offer_applied"] else 0.0
+        items.append({"product_id":p["_id"],"name":p["name"],"weight":it.weight,"quantity":it.quantity,"price":price,"regular_price":regular,"product_discount":round(line_discount,2),"offer_applied":bool(pricing["offer_applied"]) and custom_bulk_price is None,"offer_label":pricing["offer_label"] if custom_bulk_price is None else ""})
         subtotal+=price*it.quantity
         regular_subtotal+=regular*it.quantity
         product_discount+=line_discount
@@ -10627,7 +10640,8 @@ class BulkCampaignIn(BaseModel):
     is_active: bool = False
     allow_direct_order: bool = True
     allow_enquiry: bool = True
-    minimum_packs: int = Field(default=10, ge=1, le=10000)
+    minimum_packs: int = Field(default=1, ge=1, le=10000)
+    bulk_prices: dict[str, dict[str, float]] = Field(default_factory=dict)
     payment_policy: Literal["full_payment_before_production"] = "full_payment_before_production"
     categories: list[str] = Field(default_factory=list, max_length=30)
     product_ids: list[str] = Field(default_factory=list, max_length=500)
@@ -10655,7 +10669,7 @@ def public_bulk_order_campaign():
             "hero_title": "Festival Bulk Orders",
             "hero_subtitle": "Explore our complete catalogue and order in bulk for celebrations, schools, offices and events.",
             "is_active": True, "allow_direct_order": True, "allow_enquiry": True,
-            "minimum_packs": 10, "categories": [], "product_ids": [],
+            "minimum_packs": 1, "bulk_prices": {}, "categories": [], "product_ids": [],
             "payment_policy": "full_payment_before_production",
         }
     return clean_doc(chosen)
@@ -10664,9 +10678,24 @@ def public_bulk_order_campaign():
 def admin_bulk_campaigns(u=Depends(admin_user)):
     return [clean_doc(x) for x in db.bulk_order_campaigns.find({}).sort([("updated_at", DESCENDING)])]
 
+def validate_bulk_campaign_prices(prices):
+    for variants in (prices or {}).values():
+        if not isinstance(variants, dict):
+            raise HTTPException(400, "Festival bulk prices must be grouped by product and pack size.")
+        for value in variants.values():
+            try:
+                amount = float(value)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "Festival bulk prices must be valid amounts.")
+            if not __import__("math").isfinite(amount) or amount <= 0:
+                raise HTTPException(400, "Festival bulk prices must be greater than zero.")
+    return prices or {}
+
+
 @app.post("/api/admin/bulk-orders/campaigns")
 def admin_create_bulk_campaign(payload: BulkCampaignIn, u=Depends(admin_user)):
     data = payload.model_dump()
+    data["bulk_prices"] = validate_bulk_campaign_prices(data.get("bulk_prices"))
     if data["is_active"]:
         db.bulk_order_campaigns.update_many({}, {"$set": {"is_active": False, "updated_at": now()}})
     stamp = now()
@@ -10684,6 +10713,7 @@ def admin_update_bulk_campaign(campaign_id: str, payload: BulkCampaignIn, u=Depe
     if payload.is_active:
         db.bulk_order_campaigns.update_many({"_id": {"$ne": oid}}, {"$set": {"is_active": False, "updated_at": now()}})
     data = payload.model_dump()
+    data["bulk_prices"] = validate_bulk_campaign_prices(data.get("bulk_prices"))
     data.update({"updated_at": now(), "updated_by": u["_id"]})
     result = db.bulk_order_campaigns.find_one_and_update(
         {"_id": oid}, {"$set": data},
@@ -10722,16 +10752,31 @@ class BulkProductionUpdateIn(BaseModel):
 
 @app.get("/api/bulk-orders/catalogue")
 def bulk_order_catalogue():
-    """Return the live active catalogue; never duplicate product records."""
+    """Return active products with campaign-only prices; regular product records remain unchanged."""
+    campaign = public_bulk_order_campaign()
+    bulk_prices = campaign.get("bulk_prices") or {}
     rows = db.products.find({"is_active": True}).sort([("category", ASCENDING), ("name", ASCENDING)])
-    return [clean_product_doc(row) for row in rows]
+    result = []
+    for row in rows:
+        product = clean_product_doc(row)
+        overrides = bulk_prices.get(str(row.get("_id")), {})
+        if overrides:
+            variants = product_catalog_variants(row)
+            for variant in variants:
+                custom = overrides.get(str(variant.get("weight")))
+                if custom is not None:
+                    variant["price"] = round_rupees(custom)
+            product["prices"] = variants
+            product["variants"] = variants
+        result.append(product)
+    return result
 
 @app.post("/api/bulk-orders")
 def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
     if not normalize_indian_mobile(payload.phone):
         raise HTTPException(400, "Enter a valid Indian mobile number.")
     bulk_campaign = None
-    bulk_minimum = 10
+    bulk_minimum = 1
     if payload.campaign_id:
         try:
             campaign_oid = __import__("bson").ObjectId(payload.campaign_id)
@@ -10757,7 +10802,7 @@ def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
         if bulk_campaign:
             allowed_categories = bulk_campaign.get("categories") or []
             allowed_products = [str(value) for value in (bulk_campaign.get("product_ids") or [])]
-            if allowed_categories and product.get("category") not in allowed_categories:
+            if allowed_categories and str(product.get("category") or "").casefold() not in {str(value).casefold() for value in allowed_categories}:
                 raise HTTPException(400, "This product is not included in the selected festival catalogue.")
             if allowed_products and str(product.get("_id")) not in allowed_products:
                 raise HTTPException(400, "This product is not included in the selected festival catalogue.")
@@ -10765,11 +10810,15 @@ def create_bulk_enquiry(payload: BulkEnquiryIn, request: Request):
         if not variant:
             raise HTTPException(400, f"Selected pack size is unavailable for {product.get('name', 'product')}.")
         pricing = variant_price_snapshot(product, variant)
+        custom_bulk_price = ((bulk_campaign or {}).get("bulk_prices") or {}).get(str(product["_id"]), {}).get(str(row.weight))
+        catalogue_price = float(custom_bulk_price) if custom_bulk_price is not None else float(pricing["price"])
+        if catalogue_price <= 0:
+            raise HTTPException(400, "Festival bulk prices must be greater than zero.")
         snapshots.append({
             "product_id": product["_id"], "name": product.get("name", ""),
             "category": product.get("category", ""), "images": product.get("images") or [],
             "weight": row.weight, "quantity": row.quantity,
-            "catalogue_price": float(pricing["price"]),
+            "catalogue_price": catalogue_price,
         })
     now_at = now()
     doc = {
