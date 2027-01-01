@@ -143,7 +143,7 @@ app.add_middleware(
     allow_origins=build_cors_origins(FRONTEND_URL, IS_PRODUCTION),
     allow_credentials=True,
     allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Requested-With"],
+    allow_headers=["*"],
 )
 
 def _public_catalog_cache_invalidate():
