@@ -8538,6 +8538,12 @@ def shiprocket_create(
     # ---------------------------------------------------------
     # ATOMIC ADMIN CREATION LOCK
     # ---------------------------------------------------------
+    # A process can crash after setting the lock, leaving the order
+    # permanently blocked. Only reclaim a lock whose start timestamp
+    # is older than the bounded recovery window. A recent lock remains
+    # protected so concurrent Admin clicks cannot create duplicates.
+    lock_now = now()
+    stale_lock_before = lock_now - timedelta(minutes=10)
     claimed = db.orders.find_one_and_update(
         {
             "_id": oid_obj,
@@ -8551,15 +8557,22 @@ def shiprocket_create(
                 "$exists": False
             },
 
-            # Another Admin click is not already creating it.
-            "shiprocket_create_lock": {
-                "$ne": True
-            },
+            # Claim if unlocked, or if a timestamped lock is stale.
+            # A lock with no timestamp is deliberately NOT reclaimed.
+            "$or": [
+                {"shiprocket_create_lock": {"$ne": True}},
+                {
+                    "shiprocket_create_lock": True,
+                    "shiprocket_create_started_at": {
+                        "$lte": stale_lock_before
+                    },
+                },
+            ],
         },
         {
             "$set": {
                 "shiprocket_create_lock": True,
-                "shiprocket_create_started_at": now(),
+                "shiprocket_create_started_at": lock_now,
             }
         },
         return_document=__import__(
