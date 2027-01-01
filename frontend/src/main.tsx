@@ -7442,6 +7442,18 @@ function OrderDrawer({
               <button className="btn secondary wide" disabled={busy} onClick={reconcileShipment}>
                 {busy ? "Checking Shiprocket…" : "Recover Existing Shipment Details"}
               </button>
+              <button
+                className="btn secondary wide"
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm(
+                    "Retry creating this Shiprocket order using the SAME Amma Home Foods order reference? Shiprocket's adhoc-order API is idempotent for the same order_id: it returns the existing order if present, otherwise creates it. No courier or AWB will be assigned by this action."
+                  )) return;
+                  void ship();
+                }}
+              >
+                {busy ? "Submitting safely…" : "Retry Shiprocket Order (Same Order Reference)"}
+              </button>
             </div>
           )}
           {full.shipment_id && (
