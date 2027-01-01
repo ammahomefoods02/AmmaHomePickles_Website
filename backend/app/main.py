@@ -6496,6 +6496,8 @@ def create_order(x:OrderIn,u=Depends(auth)):
         raise HTTPException(400, "Bulk orders require full online payment before production.")
     bulk_campaign = None
     bulk_minimum = 1
+    if x.is_bulk_order and not x.bulk_campaign_id:
+        raise HTTPException(409, "The festival campaign is unavailable. Please refresh the bulk storefront.")
     if x.is_bulk_order and x.bulk_campaign_id:
         try:
             bulk_campaign_oid = __import__("bson").ObjectId(x.bulk_campaign_id)
@@ -6545,7 +6547,7 @@ def create_order(x:OrderIn,u=Depends(auth)):
             price=float(pricing["price"])
             regular=float(pricing["regular_price"])
             line_discount=float(pricing["discount"])*it.quantity if pricing["offer_applied"] else 0.0
-        items.append({"product_id":p["_id"],"name":p["name"],"weight":it.weight,"quantity":it.quantity,"price":price,"regular_price":regular,"product_discount":round(line_discount,2),"offer_applied":pricing["offer_applied"],"offer_label":pricing["offer_label"]})
+        items.append({"product_id":p["_id"],"name":p["name"],"weight":it.weight,"quantity":it.quantity,"price":price,"regular_price":regular,"product_discount":round(line_discount,2),"offer_applied":bool(pricing["offer_applied"]) and custom_bulk_price is None,"offer_label":pricing["offer_label"] if custom_bulk_price is None else ""})
         subtotal+=price*it.quantity
         regular_subtotal+=regular*it.quantity
         product_discount+=line_discount
