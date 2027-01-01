@@ -2719,7 +2719,7 @@ const grandTotal = total + deliveryCharge;
               </h3>
               <button
                 className="btn primary wide"
-                onClick={() => nav("/checkout")}
+                onClick={() => { sessionStorage.removeItem("ahf:bulk-checkout"); sessionStorage.removeItem("ahf:bulk-campaign-id"); sessionStorage.removeItem("ahf:bulk-campaign"); nav("/checkout"); }}
               >
                 Proceed to Checkout
               </button>
